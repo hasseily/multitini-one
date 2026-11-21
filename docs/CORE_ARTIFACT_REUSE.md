@@ -86,6 +86,24 @@ it also checks the selected firmware's ABI and PS7/FSBL configuration. Matching
 effective source inputs alone do not establish platform compatibility. Different
 PS7 settings require explicit qualification rather than an assumed superset.
 
+For new releases, apply the
+[two-archive publication policy](../MULTITINI_ONE_PLAN.md#build-package-and-validation).
+The runtime ZIP contains only firmware and SD data. Put reused images' original
+source archives, identities and signoff evidence in the required companion ZIP.
+Retain the complete staging directory for audits; splitting the downloads does
+not change the artifact checks or the duty to publish exact corresponding source.
+
+The core release scripts and `scripts/package_firmware_release.py` create both
+archives and checksum files by default. For baseline reuse, select the complete
+staging directory or extract the source and evidence companion. To finalize
+another audited staging directory, run:
+
+```powershell
+python scripts/release_archives.py build/<release>
+```
+
+Add `--check-only` to verify existing downloads.
+
 Reproduce the orchestration checks with:
 
 ```powershell

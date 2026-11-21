@@ -20,6 +20,7 @@ import zipfile
 import audit_vectrex_package as payload
 import image_manifest
 import package_cpu1_video_test as p
+import release_archives
 
 ROOT = p.ROOT
 CORE_BITS = {
@@ -225,17 +226,11 @@ def complete_check(out, baseline, old, cpu, args, compare_zip=True):
     audit = audit_payload(out, cpu, args.version, args.build_id, manifest["hardware_firmware_id"], args.vitis)
     p.require(audit == json.loads((out / "evidence/payload-audit.json").read_text()),
               "Firmware payload audit differs")
-    if compare_zip:
-        with zipfile.ZipFile(Path(str(out) + ".zip")) as archive:
-            files = inventory(out)
-            names = archive.namelist()
-            p.require(len(names) == len(set(names)) and set(names) == set(files) and archive.testzip() is None,
-                      "Release ZIP membership/integrity differs")
-            p.require(all(p.digest(archive.read(name)) == record["sha256"] for name, record in files.items()),
-                      "Release ZIP differs from directory")
+    archives = release_archives.verify_release_archives(out) if compare_zip else None
     return {"status": "PASS", "firmware_version": args.version,
             "firmware": p.describe(out / p.FIRMWARE_NAME),
-            "bundle": p.describe(Path(str(out) + ".zip")) if compare_zip else None,
+            "bundle": p.describe(release_archives.plan_paths(out).primary) if compare_zip else None,
+            "archives": archives,
             "output": str(out), "cores_rebuilt": False, "board_validation": False}
 
 
@@ -270,7 +265,10 @@ def main():
     if args.check_only:
         print(json.dumps(complete_check(out, baseline, old, cpu, args), indent=2))
         return 0
-    p.require(not out.exists() and not Path(str(out) + ".zip").exists(), "Output or ZIP already exists")
+    archive_paths = release_archives.plan_paths(out)
+    p.require(not out.exists() and not any(path.exists() for path in
+        (archive_paths.primary, archive_paths.companion,
+         archive_paths.primary_checksum, archive_paths.companion_checksum)), "Release output already exists")
     source = p.source_inventory(cpu["record"]["files"])
     verify_hardware_source(old_source, source)
     for evidence in args.evidence:
@@ -343,7 +341,7 @@ def main():
     checksums = inventory(out)
     (out / "SHA256SUMS.txt").write_text("".join(f"{r['sha256']}  {n}\n" for n, r in checksums.items()), encoding="ascii")
     complete_check(out, baseline, old, cpu, args, compare_zip=False)
-    p.archive_files(Path(str(out) + ".zip"), {n: out / n for n in inventory(out)})
+    release_archives.write_release_archives(out)
     print(json.dumps(complete_check(out, baseline, old, cpu, args), indent=2))
     return 0
 

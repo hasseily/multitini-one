@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -14,6 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_firmware_release as release
+import package_phos1
 import promote_current_release as promote
 import serial_firmware_update as upload
 
@@ -185,6 +187,68 @@ class FirmwareReleaseTests(unittest.TestCase):
         for unsafe in ("../escape", "/absolute", "a\\b", "C:/drive", ""):
             with self.assertRaisesRegex(ValueError, "Unsafe package member"):
                 release.safe(unsafe)
+
+    def test_full_core_builder_checks_both_archives_before_a_build(self):
+        output = self.root / "build/next-release"
+        output.parent.mkdir()
+        companion = release.release_archives.plan_paths(output).companion
+        companion.write_bytes(b"keep existing source archive")
+        arguments = ["package", "--hardware", str(self.root / "hardware"),
+                     "--workspace", str(self.root / "workspace"), "--output", str(output),
+                     "--public-release"]
+        with patch.object(package_phos1, "ROOT", self.root), \
+             patch.object(package_phos1.package, "ABI", package_phos1.package.ABI), \
+             patch.object(package_phos1.package, "verify_cpu_images") as verify_cpu, \
+             patch.object(sys, "argv", arguments):
+            with self.assertRaisesRegex(ValueError, "Release output already exists"):
+                package_phos1.main()
+        verify_cpu.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertEqual(companion.read_bytes(), b"keep existing source archive")
+
+    def test_named_release_final_gate_accepts_split_archives_and_checks_companion(self):
+        out, baseline = self.root / "release", self.root / "baseline"
+        out.mkdir()
+        baseline.mkdir()
+        (baseline / "manifest.json").write_text("{}")
+        (out / "sd").mkdir()
+        for name in ("FIRMWARE-MULTITINI.BIN", "sd/FIRMWARE-MULTITINI.BIN"):
+            (out / name).write_bytes(b"selected firmware")
+        sources = {"hdl/core.sv": release.p.digest(b"selected source")}
+        (out / "source-manifest.json").write_text(json.dumps(sources))
+        with zipfile.ZipFile(out / "source.zip", "w") as archive:
+            archive.writestr("hdl/core.sv", b"selected source")
+        (out / "evidence").mkdir()
+        payload_audit = {"status": "PASS"}
+        (out / "evidence/payload-audit.json").write_text(json.dumps(payload_audit))
+        manifest = {
+            "firmware_version": "M0.8.4", "firmware_id": "0x4D000884",
+            "hardware_firmware_id": "0x4D000883", "abi": "0.28",
+            "provenance": {"baseline_name": baseline.name,
+                "baseline_manifest_sha256": release.p.sha(baseline / "manifest.json"),
+                "cores_rebuilt": False, "supervisor_rebuilt": False,
+                "cpu1_payload_changed": False, "board_validation": False, "retained_files": {}},
+            "files": release.inventory(out),
+        }
+        release.p.write_json(out / "manifest.json", manifest)
+        (out / "SHA256SUMS.txt").write_text("".join(
+            f"{record['sha256']}  {name}\n" for name, record in release.inventory(out).items()))
+        release.release_archives.write_release_archives(out)
+        args = SimpleNamespace(version="M0.8.4", build_id="4D000884", vitis=self.root)
+        old = {"firmware_id": "0x4D000883", "abi": "0.28"}
+        cpu = {"record": {"files": sources}}
+        with patch.object(release, "retained_members", return_value={}), \
+             patch.object(release.p, "verify_sources"), \
+             patch.object(release, "baseline_hardware_sources", return_value=sources), \
+             patch.object(release, "audit_payload", return_value=payload_audit):
+            result = release.complete_check(out, baseline, old, cpu, args)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual(result["archives"]["primary"]["members"], 2)
+            companion = release.release_archives.plan_paths(out).companion
+            with zipfile.ZipFile(companion, "a") as archive:
+                archive.writestr("unreviewed.txt", b"extra file")
+            with self.assertRaisesRegex(ValueError, "membership"):
+                release.complete_check(out, baseline, old, cpu, args)
 
     def test_cpu1_retains_only_exact_original_with_build_id_only_rebuild(self):
         note = struct.pack("<III", 4, 20, 3) + b"GNU\0"

@@ -15,6 +15,7 @@ import audit_vectrex_package as payload
 import image_manifest
 import core_artifacts
 import private_core_roms
+import release_archives
 from build_phos1 import MATRIX, BUILD_ID
 
 ROOT = package.ROOT
@@ -330,10 +331,13 @@ def main():
     package.ABI = f"0.{args.abi_minor}"
     output = args.output or ROOT / ("build/firmware-" + args.suffix)
     workspace, out, vitis = args.workspace.resolve(), output.resolve(), args.vitis.resolve()
+    archive_paths = release_archives.plan_paths(out)
     package.require(out.is_relative_to(ROOT / "build") and out != ROOT / "build", "Output must stay under build/")
     if not args.check_only:
         package.require(not out.exists(), "Output directory already exists: " + str(out))
-        package.require(not out.with_suffix(".zip").exists(), "Output ZIP already exists: " + str(out.with_suffix(".zip")))
+        for path in (archive_paths.primary, archive_paths.companion,
+                     archive_paths.primary_checksum, archive_paths.companion_checksum):
+            package.require(not path.exists(), "Release output already exists: " + str(path))
     firmware_name = package.FIRMWARE_NAME
     identity = bytes.fromhex(args.build_id).decode("ascii", errors="replace")
     if not re.fullmatch(r"[A-Z0-9]+", identity):
@@ -612,9 +616,10 @@ def main():
         "delivery_guide_files": delivery_guides, "files": files})
     files["manifest.json"] = package.describe(out / "manifest.json")
     (out / "SHA256SUMS.txt").write_text("".join(f"{v['sha256']}  {n}\n" for n, v in sorted(files.items())), encoding="ascii")
-    package.archive_files(out.with_suffix(".zip"), {p.relative_to(out).as_posix(): p for p in out.rglob("*") if p.is_file()})
+    archives = release_archives.write_release_archives(out)
     print(json.dumps({"status": "PASS", "firmware": package.describe(out / firmware_name),
-                      "bundle": package.describe(out.with_suffix(".zip")), "output": str(out)}, indent=2))
+                      "bundle": package.describe(archive_paths.primary),
+                      "archives": archives, "output": str(out)}, indent=2))
     return 0
 
 

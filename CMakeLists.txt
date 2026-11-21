@@ -324,6 +324,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 add_test(NAME text_document COMMAND test_text_document)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME release_archives COMMAND ${Python3_EXECUTABLE}
+    -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p test_release_archives.py)
+add_test(NAME firmware_release_package COMMAND ${Python3_EXECUTABLE}
+    -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p test_firmware_release_package.py)
 add_test(NAME amiga_serial COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/test_amiga_serial.py" --cc "${CMAKE_C_COMPILER}"
     --build-dir "${CMAKE_BINARY_DIR}/amiga-serial-tests")

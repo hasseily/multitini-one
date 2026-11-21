@@ -149,6 +149,16 @@ Vitis captures actual application and BSP inputs, including the CPU1 worker
 embedded in CPU0. On Windows, use `scripts/run_native_tool.py` for guarded
 native tool launches.
 
+Each new release publishes two ZIPs. `<name>.zip` contains only
+`FIRMWARE-MULTITINI.BIN` at its root and the `sd/` tree.
+`<name>-sources-and-build-evidence.zip` contains the exact corresponding
+sources, licenses and credits, manifests, build settings and signoff evidence.
+Publish both ZIPs with their SHA-256 checksums and link both downloads and
+checksums on the release page. Users can download only the runtime ZIP;
+publication of its source and evidence companion is required.
+Keep the complete staging directory, including all manifests, source archives
+and evidence, for package audits.
+
 1. Run relevant host tests, deterministic port/import checks and small HDL
    simulations before a full build. Test malformed content, interrupted I/O,
    reset and failure paths alongside normal operation.
@@ -166,9 +176,10 @@ native tool launches.
    (use `--include-nes` for the complete image set). Reused images retain their
    own build IDs, ABI, source archives and timing evidence. Verify platform
    compatibility; never substitute an arbitrary bitstream or relabel old output.
-6. Audit the final ZIP, manifests, hashes, source bundles, ROM placement and
-   firmware payload. Install matching ARM, IIgs FPGA, `core.cfg` and slot ROM
-   together when their machine interface changes.
+6. Audit both ZIPs against the complete staging directory, including manifests,
+   hashes, source bundles, ROM placement and firmware payload. Install matching
+   ARM, IIgs FPGA, `core.cfg` and slot ROM together when their machine interface
+   changes.
 7. Test the actual package on hardware: boot/reset, core switching, video,
    audio, input, media writes/eject and recovery. Host tests, simulation and
    timing closure are separate evidence from board acceptance.

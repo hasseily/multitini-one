@@ -25,6 +25,8 @@ The pinned MIT SameBoy bootstrap, its deterministic memory representation, and
 the licensed overlay font remain redistributable source-built assets. The IIgs
 HDD bootstrap is built from its GPL source. Keep their exact licenses and
 provenance. These open assets are distinct from user-supplied system ROMs.
+For public releases, publish their notices and exact corresponding sources in
+the required [source and evidence companion](../MULTITINI_ONE_PLAN.md#build-package-and-validation).
 
 ROM preparation, fast-ROM patching and simulator tools read the private
 `MULTITINI_ROM_SOURCE` collection (or explicit file arguments). Generated
