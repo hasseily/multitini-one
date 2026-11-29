@@ -192,6 +192,12 @@ all 1,920 native RAM and colour writes across both standards. With the
 VIC active, the guest CRC loop delivered 102.11 million cycles/s on PAL
 and 106.01 million on NTSC in simulation.
 
+After promotion to the normal build path, all 340 measured rate rows
+matched the frozen C906 run. The production bus-ordering fixture checked
+32,708 bus cycles across 68 cases, including the 64× and 128× settings.
+The standalone VICE comparison passed 688 PAL and NTSC cases covering
+91,904 memory accesses.
+
 On November 29, the board operator reported **124.14 million 6510-equivalent
 cycles/s** on the PAL RAM loop at the 126.1 MHz setting, with badline timing
 and disk auto-slow both off. The [benchmark](../tests/c64_6510_timing/board/README.md)

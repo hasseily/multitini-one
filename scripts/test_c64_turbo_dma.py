@@ -98,7 +98,9 @@ def main():
         snap=lambda s:out/'sources'/s.relative_to(ROOT)
         v=Path(os.environ.get('XILINX_VIVADO','C:/Xilinx/2025.2/Vivado'))/'bin'
         def run(name,args):
-            r=subprocess.run([sys.executable,ROOT/'scripts/run_native_tool.py','--cwd',out,'--',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=900)
+            # All 24 DMA cases wait for native raster boundaries at the 4x island clock.
+            timeout = 1800 if name == 'simulate' else 900
+            r=subprocess.run([sys.executable,ROOT/'scripts/run_native_tool.py','--cwd',out,'--',*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=timeout)
             (out/(name+'.log')).write_text(r.stdout,encoding='utf-8')
             if r.returncode or re.search(r'\b(?:ERROR|FATAL|FAIL)\s*:|\bFatal:',r.stdout,re.I):raise RuntimeError(f'{name} failed; see log')
             return r.stdout
