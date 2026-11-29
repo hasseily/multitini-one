@@ -25,7 +25,10 @@ module prtc(
 );
 
 reg old_strobe;
-reg [7:0] pram [255:0];
+// Each port writes one LUTRAM. Their XOR is the logical byte at each address.
+// Both addresses can be read asynchronously and written on the same clock.
+(* ram_style="distributed" *) reg [7:0] guest_pram [0:255];
+(* ram_style="distributed" *) reg [7:0] backup_pram [0:255];
 reg [31:0] clock_data;
 reg [7:0] c033, c034;
 
@@ -35,16 +38,18 @@ reg [15:0] prtc_txn_count = 0;
 `endif
 
 initial begin
-  // Invalid blank PRAM makes the user's IIgs ROM install its own defaults.
-  // No Apple/MAME PRAM bytes are embedded. Runtime bk_* restores saved PRAM.
-  for (integer index=0; index<256; index=index+1) pram[index]=0;
+  // A blank PRAM makes the guest ROM install its defaults. Warm reset preserves it.
+  for (integer index=0; index<256; index=index+1) begin
+    guest_pram[index] = 0;
+    backup_pram[index] = 0;
+  end
 
 `ifdef DEBUG_PRTC
   // Debug: verify PRAM initialization
   $display("PRTC INIT: pram[00]=%02x pram[03]=%02x pram[06]=%02x pram[07]=%02x",
-           pram[8'h00], pram[8'h03], pram[8'h06], pram[8'h07]);
+           (guest_pram[8'h00] ^ backup_pram[8'h00]), (guest_pram[8'h03] ^ backup_pram[8'h03]), (guest_pram[8'h06] ^ backup_pram[8'h06]), (guest_pram[8'h07] ^ backup_pram[8'h07]));
   $display("PRTC INIT: pram[F0]=%02x pram[F7]=%02x pram[FC]=%02x pram[FF]=%02x",
-           pram[8'hF0], pram[8'hF7], pram[8'hFC], pram[8'hFF]);
+           (guest_pram[8'hF0] ^ backup_pram[8'hF0]), (guest_pram[8'hF7] ^ backup_pram[8'hF7]), (guest_pram[8'hFC] ^ backup_pram[8'hFC]), (guest_pram[8'hFF] ^ backup_pram[8'hFF]));
 `endif
 
 `ifdef DEBUG_VERBOSE
@@ -57,8 +62,6 @@ initial begin
 `endif
 end
 
-// calculate checksum, not tested!!
-// it will start when checksum_state = 1;
 
 parameter
   IDLE = 3'd0,
@@ -75,10 +78,6 @@ reg [24:0] clock_counter2;
 
 
 reg [2:0] state;
-reg [1:0] checksum_state;
-reg [1:0] checksum_writes;
-reg [31:0] checksum;
-reg [7:0] counter;
 reg [7:0] clk_reg1;
 
 // Flag to indicate a read result is pending (needs one cycle to propagate to c033)
@@ -88,8 +87,8 @@ reg [7:0] read_result = 8'h00;
 // Combinational signals to detect read-in-progress and provide immediate data
 wire pram_read_now = strobe && cen && (addr == 1'b1) && ~rw && din[7] && (state == PRAM) && din[6];
 wire clock_read_now = strobe && cen && (addr == 1'b1) && ~rw && din[7] && (state == CLOCK) && din[6];
-wire [7:0] pram_read_data = pram[clk_reg1];
-assign bk_q = pram[bk_addr];
+wire [7:0] pram_read_data = guest_pram[clk_reg1] ^ backup_pram[clk_reg1];
+assign bk_q = guest_pram[bk_addr] ^ backup_pram[bk_addr];
 wire [7:0] clock_read_data = clock_data[clk_reg1[1:0]*8+:8];
 
 // Combinational output for dout - must be available immediately, not registered
@@ -141,10 +140,6 @@ always @(posedge CLK_14M) begin
     c033 <= 8'd0;
     c034 <= 8'd0;
     state <= IDLE;
-    checksum_state <= 2'd0;
-    checksum_writes <= 2'd0;
-    checksum <= 32'd0;
-    counter <= 8'd0;
     clk_reg1 <= 8'd0;
     clock_counter <= 25'd0;
     clock_counter2 <= 25'd0;
@@ -189,32 +184,6 @@ begin
 	qtrsecond_irq<=1;
 	// Note: Quarter-second IRQ fires - omitting log to reduce noise
 end
-
-
-  case (checksum_state)
-    2'd1: begin
-      checksum_state <= 2'd2;
-      checksum <= 32'd0;
-      counter <= 8'd250;
-      checksum_writes <= 2'd0;
-    end
-    2'd2: begin
-      checksum <= {16'd0, checksum[31:16]} + {16'd0, checksum[14:0], 1'b0} + {16'd0, pram[counter+1], pram[counter]};
-      if (counter == 8'd0) begin
-        checksum <= { checksum[15:0] ^ 16'haaaa, checksum[15:0] };
-        checksum_state <= 2'd3;
-      end
-      else begin
-        counter <= counter - 8'd1;
-      end
-    end
-    2'd3: begin
-      pram[8'd252 + {6'd0, checksum_writes}] <= checksum[({3'd0, checksum_writes}*8)-1+:8];
-      checksum_writes <= checksum_writes + 2'd1;
-      if (checksum_writes == 2'd3) checksum_state <= 2'd0;
-    end
-    default: ;
-  endcase
 
 
   // c033 (DATA) - dout is now combinationally driven, only handle state updates here
@@ -369,18 +338,19 @@ end
             state <= IDLE;
             if (din[6]) begin // read (c034 bit 6 = 1)
               // Set read_result and flag so CPU can read immediately
-              read_result <= pram[clk_reg1];
+              read_result <= pram_read_data;
               read_pending <= 1'b1;
 `ifdef DEBUG_PRTC
               $display("PRTC [%0d] PRAM EXECUTE READ: addr=$%02x -> data=$%02x (setting read_pending=1)",
-                       prtc_txn_count, clk_reg1, pram[clk_reg1]);
+                       prtc_txn_count, clk_reg1, pram_read_data);
 `endif
             end else begin
 `ifdef DEBUG_PRTC
               $display("PRTC [%0d] PRAM EXECUTE WRITE: addr=$%02x <- data=$%02x (was $%02x)",
-                       prtc_txn_count, clk_reg1, c033, pram[clk_reg1]);
+                       prtc_txn_count, clk_reg1, c033, pram_read_data);
 `endif
-              pram[clk_reg1] <= c033;
+              if (!bk_wr || bk_addr != clk_reg1)
+                guest_pram[clk_reg1] <= c033 ^ backup_pram[clk_reg1];
             end
           end
 
@@ -427,10 +397,8 @@ end
 
   end // else !reset
 
-  // NVRAM backup load (SD -> pram). Last assignment in the block so it wins
-  // over a same-cycle protocol/checksum write (loads happen at mount/OSD time
-  // while the machine is idle, so collisions are theoretical anyway).
-  if (bk_wr) pram[bk_addr] <= bk_data;
+  // A backup write also works during reset and wins a same-address collision.
+  if (bk_wr) backup_pram[bk_addr] <= bk_data ^ guest_pram[bk_addr];
 
 end
 

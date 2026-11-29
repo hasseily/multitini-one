@@ -22,6 +22,9 @@
 module woz_floppy_controller #(
     parameter integer CLOCK_MULTIPLIER = 1, // controller clock / 14.318MHz
     parameter IS_35_INCH = 0,
+    // The IIgs adapter drains each asserted drive write on a backend edge.
+    // Other users may pause a write by withholding the bit-clock enable.
+    parameter DRAINED_BIT_WRITES=0,
     parameter BRAM_ADDR_WIDTH = IS_35_INCH ? 16 : 15  // 64KB for 3.5", 32KB for 5.25" (supports FLUX tracks)
 ) (
     input             clk,
@@ -55,6 +58,7 @@ module woz_floppy_controller #(
     input             active,        // Motor active (used for save triggers)
 
     // Bitstream Interface (to IWM)
+    output wire [65:0] track_length_sources,
     output wire [31:0] bit_count,    // Number of bits in current track (combinational mux)
     input      [15:0] bit_addr,      // Read address (16-bit for FLUX tracks up to 64KB)
     input             stable_side,   // Stable side for data reads (captured when motor starts)
@@ -140,6 +144,21 @@ module woz_floppy_controller #(
     wire [7:0]  track_ram_dout1;
     wire [7:0]  bit_data0;
     wire [7:0]  bit_data1;
+    wire [7:0]  bit_raw0, bit_raw1;
+    reg [7:0]   bit_saved0 = 0, bit_saved1 = 0;
+    reg         bit_read_q = 1'b1;
+    // Port B may read ahead when only the backend advances. On the first
+    // such edge capture the last visible raw byte on each side. The side
+    // selector remains live even while the bit clock is held.
+    always @(posedge clk) if (CLOCK_ENABLE) begin
+        bit_read_q <= BIT_CLOCK_ENABLE;
+        if (bit_read_q) begin
+            bit_saved0 <= bit_raw0;
+            bit_saved1 <= bit_raw1;
+        end
+    end
+    assign bit_data0 = bit_read_q ? bit_raw0 : bit_saved0;
+    assign bit_data1 = bit_read_q ? bit_raw1 : bit_saved1;
     reg         load_side;   // Which side is currently being DMA-loaded/saved (3.5" only)
     reg         track_load_side; // Side captured with track_load_* for synchronous BRAM write
 
@@ -198,11 +217,11 @@ module woz_floppy_controller #(
         .q_a(track_ram_dout0),
 
         .clock_b(clk),
-        .enable_b(CLOCK_ENABLE && BIT_CLOCK_ENABLE),
+        .enable_b(CLOCK_ENABLE),
         .address_b(bram_addr_b[BRAM_ADDR_WIDTH-1:0]),
-        .wren_b(mapped_bit_we && (!IS_35_INCH || (track_id[0] == 1'b0))),
+        .wren_b((DRAINED_BIT_WRITES || BIT_CLOCK_ENABLE) && mapped_bit_we && (!IS_35_INCH || (track_id[0] == 1'b0))),
         .data_b(bit_data_in),
-        .q_b(bit_data0)
+        .q_b(bit_raw0)
     );
 
     // Dual port RAM for Track Data (Side 1) — 3.5" only (double-sided)
@@ -217,15 +236,15 @@ module woz_floppy_controller #(
                 .q_a(track_ram_dout1),
 
                 .clock_b(clk),
-        .enable_b(CLOCK_ENABLE && BIT_CLOCK_ENABLE),
+        .enable_b(CLOCK_ENABLE),
                 .address_b(bram_addr_b),
-                .wren_b(mapped_bit_we && (track_id[0] == 1'b1)),
+                .wren_b((DRAINED_BIT_WRITES || BIT_CLOCK_ENABLE) && mapped_bit_we && (track_id[0] == 1'b1)),
                 .data_b(bit_data_in),
-                .q_b(bit_data1)
+                .q_b(bit_raw1)
             );
         end else begin : gen_no_side1
             assign track_ram_dout1 = 8'd0;
-            assign bit_data1 = 8'd0;
+            assign bit_raw1 = 8'd0;
         end
     endgenerate
 
@@ -267,6 +286,11 @@ module woz_floppy_controller #(
     // If we're loading the other side, keep using selected_bit_count to avoid glitches.
     wire loading_matches_stable = (!IS_35_INCH) || (load_side == stable_side);
     wire [31:0] loading_bit_count = (trk_bit_count > 0 && loading_matches_stable) ? trk_bit_count : selected_bit_count;
+    // Both candidate lengths feed the double-sided rotational arithmetic.
+    // The late ID comparison selects its result after the address calculation.
+    wire use_pending_length=!selected_track_match && is_loading && loading_matches_stable && (|trk_bit_count);
+    assign track_length_sources={woz_valid && !use_pending_length,woz_valid && use_pending_length,
+                                 trk_bit_count,selected_bit_count};
     assign bit_count = woz_valid ? (selected_track_match ? selected_bit_count :
                                     (is_loading ? loading_bit_count : selected_bit_count)) : 32'd0;
 
@@ -431,6 +455,8 @@ module woz_floppy_controller #(
     reg request_issued;
 
     always @(posedge clk) begin
+        if (state == S_IDLE)
+            blocks_processed <= 0;
         if (CLOCK_ENABLE) begin
         old_ack <= sd_ack;
 
@@ -753,7 +779,6 @@ module woz_floppy_controller #(
                     if (dirty_flush_timer == 1 && (dirty_side0 || dirty_side1) && woz_valid) begin
                         state <= S_SAVE_TRACK;
                         busy <= 1;
-                        blocks_processed <= 0;
                         old_ack <= sd_ack;
                         transfer_active <= 1'b0;
                         request_issued <= 1'b0;
@@ -782,7 +807,6 @@ module woz_floppy_controller #(
                     if ((force_flush || (prev_active && !active)) && (dirty_side0 || dirty_side1) && woz_valid) begin
                         state <= S_SAVE_TRACK;
                         busy <= 1;
-                        blocks_processed <= 0;
                         old_ack <= sd_ack;
                         transfer_active <= 1'b0;
                         request_issued <= 1'b0;
@@ -871,7 +895,6 @@ module woz_floppy_controller #(
                             if ((dirty_side0 || dirty_side1) && woz_valid) begin
                                 state <= S_SAVE_TRACK;
                                 busy <= 1;
-                                blocks_processed <= 0;
                                 old_ack <= sd_ack;  // Prevent spurious falling edge detection
                                 // Save side 0 first if dirty, else side 1
                                 if (dirty_side0) begin
@@ -894,7 +917,6 @@ module woz_floppy_controller #(
                             end else begin
                                 state <= S_SEEK_LOOKUP;
                                 busy <= 1;
-                                blocks_processed <= 0;
                             end
                         end
                         // else: both sides cached, SEL toggle just uses mux - no action needed
@@ -917,7 +939,6 @@ module woz_floppy_controller #(
                                 saving_second_side <= 1'b0;
                                 sd_lba <= {16'b0, trk_start_block_side0};
                                 trk_block_count <= trk_block_count_side0;
-                                blocks_processed <= 0;
                                 old_ack <= sd_ack;  // Prevent spurious falling edge detection
                                 sd_wr <= 1;
                                 save_is_flush <= 1'b0;
@@ -925,7 +946,6 @@ module woz_floppy_controller #(
                             end else begin
                                 state <= S_SEEK_LOOKUP;
                                 busy <= 1;
-                                blocks_processed <= 0;
                             end
                         end
                     end

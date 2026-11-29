@@ -10,10 +10,32 @@ module tb_apple_iigs_mcode;
     always #5 clk=~clk;
     mcode port(.CLK(clk),.RST_N(reset_n),.EN(enable),.IR(opcode),.STATE(state),.M(actual));
     mcode_reference original(.CLK(clk),.RST_N(reset_n),.EN(enable),.IR(opcode),.STATE(state),.M(expected));
+    reg select_l0=0;
+    wire fetch=state==1;
+    wire force_brk=fetch && opcode==0;
+    wire [7:0] l0_byte=(select_l0 && !force_brk) ? opcode : ~opcode;
+    wire [7:0] other_byte=(!select_l0 && !force_brk) ? opcode : ~opcode;
+    MCode_r fetch_actual;
+    wire [9:0] selected_mode;
+    mcode #(.FETCH_LANES(1)) fetch_port(.CLK(clk),.RST_N(reset_n),.EN(enable),
+        .IR(fetch ? ~opcode : opcode),.STATE(state),.M(fetch_actual),.FETCH(fetch),
+        .FORCE_BRK(force_brk),.USE_L0(select_l0),.OP_L0(l0_byte),.OP_OTHER(other_byte),.LOW_MODE(selected_mode));
+    function automatic logic [9:0] address_mode(input MCode_r micro);
+        case(micro.ADDR_BUS)
+            0: return 10'd1;
+            1,2,5,6: return 10'd2 << micro.ADDR_INC;
+            3,7: return 10'd16 << micro.ADDR_INC;
+            8,12: return 10'd128;
+            15: return 10'd512;
+            default: return 10'd0;
+        endcase
+    endfunction
     task check;
         begin
             #1;
             if(actual!==expected)$fatal(1,"Microcode mismatch IR=%x STATE=%x EN=%b reset=%b actual=%x expected=%x",opcode,state,enable,reset_n,actual,expected);
+            if(fetch_actual!==expected || selected_mode!==address_mode(expected))
+                $fatal(1,"Fetch lanes or registered address predecode differ: op=%02x state=%x select=%b",opcode,state,select_l0);
             checks=checks+1;
         end
     endtask
@@ -29,6 +51,10 @@ module tb_apple_iigs_mcode;
                 @(negedge clk);enable=1;
                 @(posedge clk);check();
             end
+        end
+        for(integer op=0;op<256;op=op+1)begin
+            @(negedge clk);select_l0=1;state=1;opcode=op;enable=1;
+            @(posedge clk);check();
         end
         // Assert reset between edges after a non-default lookup.
         @(negedge clk);enable=1;opcode=8'h69;state=1;

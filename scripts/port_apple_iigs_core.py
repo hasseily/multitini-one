@@ -85,14 +85,15 @@ end""")
     return text
 
 def external_cpu_port(text: str) -> str:
-    text=replace(text,"module iigs\n", "module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter integer MAX_ACCEL_SPEED=6)\n")
+    text=replace(text,"module iigs\n", "module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter SPLIT_READ=0, parameter integer MAX_ACCEL_SPEED=6)\n")
     text=replace(text,"   parameter RAMSIZE = 128; // 16x64k = 1MB, max = 127x64k = 8MB", "   // RAMSIZE is retained as a configurable module parameter above.")
     text=replace(text,"output cpu_valid,", """// External CPU mode uses the primary clock. The adapter holds the native
 // bus stable, commits it once on CLK_14M, then consumes the return toggle.
 input CPU_CLK=1'b0,
 input CPU_CE=1'b0,
 input CPU_PUBLISH=1'b0,
-input [7:0] CPU_DIN=8'hFF,
+input [7:0] CPU_DIN=8'hFF, CPU_DIN_L0=0, CPU_DIN_OTHER=0,
+input CPU_DIN_USE_L0=0,
 input NATIVE_COMMIT=1'b0,
 output [2:0] cpu_speed,
 output cpu_fast_cycle,
@@ -144,31 +145,41 @@ assign cpu_logical_addr = cpu_addr;
 assign cpu_vector_n = cpu_vpb;
 assign cpu_local_read = IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011);
 assign cpu_local_data = zip_rdata;
-// External slot registers/ROMs are native peripherals even when an MMU ROM
-// enable overlaps their address. Shadow RAM writes still update main memory.
-// Native IRQ dispatch at C071-C07F returns mapped system ROM through din.
-// Its IO cycle still needs a memory lookup before the native commit.
-wire cpu_irq_dispatch_read = IO && !we && addr_bef[15:0]>=16'hc071 && addr_bef[15:0]<=16'hc07f;
-assign cpu_memory_cycle = cpu_valid && (fastram_ce || (rom_ce && !we)) &&
-    (hdd_dma || ((!IO || cpu_irq_dispatch_read) && !EXTERNAL_IO && !(|device_select) && !(|io_select) && !slot_ce && !hdd_expansion_select));
-// Use the current MMU classification, not CLK14's delayed slowMem register:
-// Shadow reads select fast RAM even when the mirror enable is also asserted.
-// Slot/IO and Mega II $C000-$CFFF use the native bridge. Direct E0/E1 RAM
-// ($0000-$BFFF, $D000-$FFFF with aux/ALTZP/LC/bank-latch mapping already in
-// the physical address) and every slow-RAM write (E0/E1 or shadow copy) use
-// the primary-clock slow-RAM port. E0/E1 LC ROM reads use the ROM cache.
-wire cpu_plain_bus = !IO && !EXTERNAL_IO && !(|device_select) && !(|io_select) && !slot_ce && !hdd_expansion_select;
-wire cpu_mega2_bank = bank_bef == 8'hE0 || bank_bef == 8'hE1;
-wire cpu_mega2_window = cpu_mega2_bank && (addr_bef < 16'hC000 || addr_bef >= 16'hD000);
-assign cpu_slowram_read = EXTERNAL_CPU && !hdd_dma && valid && !we && cpu_plain_bus &&
-    cpu_mega2_window && slowram_ce && !fastram_ce && !rom_ce && !twgs_sel;
-assign cpu_slowram_write = EXTERNAL_CPU && !hdd_dma && valid && we && cpu_plain_bus &&
-    slowram_ce && (cpu_mega2_window || fastram_ce);
-wire cpu_mega2_rom_read = EXTERNAL_CPU && !hdd_dma && valid && !we && cpu_plain_bus &&
-    cpu_mega2_bank && addr_bef >= 16'hD000 && rom_ce;
+// CPU retirement depends on the logical bank and window. The physical MMU
+// separately chooses aux and LC bank, translates A12 and selects shadow
+// copies. None of those choices changes whether an installed RAM access can
+// execute at CPU speed. Keep them off the live CPU enable path.
+wire cpu_installed_ram = cpu_addr[23:16] < RAMSIZE && cpu_addr[23:16] < 8'he0;
+wire cpu_mega2_bank = cpu_addr[23:17] == 7'h70;
+wire cpu_ram_bank = cpu_installed_ram || cpu_mega2_bank;
+wire cpu_iolc_bank = cpu_mega2_bank || (!shadow[6] &&
+    (cpu_addr[23:17] == 0 || (CYAREG[4] && cpu_installed_ram)));
+wire cpu_cxxx = cpu_addr[15:12] == 4'hc;
+wire cpu_lc_window = cpu_addr[15:14] == 2'b11 && !cpu_cxxx;
+wire cpu_lc_rom = RDROM || !cpu_vpb;
+// All mapped Cxxx cycles go through the native bridge, including internal
+// slot ROM and CFFF. The ZIP register read and fast IWM have their own gates.
+wire cpu_direct_ram = cpu_ram_bank && !(cpu_iolc_bank &&
+    (cpu_cxxx || (cpu_lc_window && !cpu_we_n && !LC_WE)));
+wire cpu_direct_rom = cpu_addr[23:17] == 7'h7f ||
+    (!rom_select && cpu_addr[23:17] == 7'h7e) ||
+    (cpu_iolc_bank && cpu_lc_window && cpu_lc_rom);
+// The read-only CPU decode supplies ROM eligibility even on native cycles
+// that fetch DDR data: internal slot ROM, C800 and IRQ dispatch at C071-C07F.
+// An external slot response never selects any MMU ROM. Only the DMA master
+// uses the physical-bus decode while it owns the bus.
+wire cpu_ddr_request = (cpu_direct_ram && !cpu_mega2_bank) || (cpu_we_n && (|cpu_peek_rom));
+assign cpu_memory_cycle = cpu_valid && ((EXTERNAL_CPU && !hdd_dma) ?
+    cpu_ddr_request : (fastram_ce || (rom_ce && !we)));
+assign cpu_slowram_read = EXTERNAL_CPU && !hdd_dma && valid && cpu_we_n && cpu_mega2_bank &&
+    !cpu_cxxx && !(cpu_lc_window && cpu_lc_rom) && !twgs_sel;
+// Every MMU-selected slow-RAM store is either direct Mega II RAM or an
+// actual shadow copy. Only this side-effect strobe needs the physical decode.
+assign cpu_slowram_write = EXTERNAL_CPU && !hdd_dma && valid && !cpu_we_n && slowram_ce;
+wire cpu_legacy_fast_memory = !mapped_cxxx && (!slowram_ce || (!we && fastram_ce)) &&
+    (fastram_ce || rom_ce);
 assign cpu_fast_cycle = !hdd_dma && (!valid || cpu_local_read ||
-    (cpu_plain_bus && (!slowram_ce || (!we && fastram_ce)) && (fastram_ce || rom_ce)) ||
-    cpu_slowram_read || cpu_slowram_write || cpu_mega2_rom_read);
+    (EXTERNAL_CPU ? (cpu_direct_ram || cpu_direct_rom) : cpu_legacy_fast_memory));
 // hdd.sv registers slot ROM twice (address -> rom_dout -> D_OUT) and its
 // register mirror once. Without the 1 MHz sync the native bridge must give
 // these reads a second preparation edge before its capture edge.
@@ -325,6 +336,8 @@ wire floppy_timing_hold = EXTERNAL_CPU &&
     text=replace(text,"              .CLK(CLK_14M),", "              .CLK(EXTERNAL_CPU ? CPU_CLK : CLK_14M),")
     text=replace(text,"              .CE(bus_phi2),", "              .CE(EXTERNAL_CPU ? CPU_CE : bus_phi2),")
     text=replace(text,"              .RDY_IN(~hdd_dma & ~mem_stall),", "              .RDY_IN(~hdd_dma & (EXTERNAL_CPU | ~mem_stall)),")
+    text=replace(text,"P65C816 cpu(", """P65C816 #(.SPLIT_READ(SPLIT_READ)) cpu(
+              .DIN_L0(CPU_DIN_L0),.DIN_OTHER(CPU_DIN_OTHER),.DIN_USE_L0(CPU_DIN_USE_L0),""")
     text=replace(text,"              .D_IN(cpu_din),", "              .D_IN(EXTERNAL_CPU ? CPU_DIN : cpu_din),")
     text=replace(text,"  always @(posedge CLK_14M) if (bus_phi2) cpu_last_bus <= we ? dout : cpu_din;", """  generate if (EXTERNAL_CPU) begin : external_last_bus
     // The floating CPU bus follows actual completed CPU transfers, including
@@ -374,6 +387,36 @@ wire floppy_timing_hold = EXTERNAL_CPU &&
   wire native_prtc_sel = IO && (addr_bef[7:0]==8'h33 || addr_bef[7:0]==8'h34);
   wire native_scc_sel = IO && (addr_bef[7:2]==6'h0E);
   wire native_snd_sel = IO && (addr_bef[7:2]==6'h0F);
+
+  // CPU_PUBLISH follows the native edge. A CPU access must survive this
+  // preparation edge before it can commit. HDD DMA also drives its address
+  // from native registers. Publish both portions of the C03C-C03F decode
+  // separately to keep the late CPU address off the DOC oscillator controls.
+  reg native_snd_cxxx_q, native_snd_match_q, native_snd_write_q;
+  reg native_scc_match_q;
+  reg [1:0] native_snd_addr_q;
+  reg [7:0] native_snd_data_q;
+  always @(posedge CPU_CLK) begin
+    if (CPU_PUBLISH) begin
+      native_snd_cxxx_q <= mapped_cxxx;
+      native_snd_match_q <= addr_bef[11:2] == 10'h00f;
+      native_scc_match_q <= addr_bef[11:2] == 10'h00e;
+      native_snd_write_q <= we;
+      native_snd_addr_q <= addr_bef[1:0];
+      native_snd_data_q <= cpu_dout;
+    end
+  end
+  wire published_snd_sel = native_snd_cxxx_q && native_snd_match_q;
+  // A native CPU transaction is held from publication through its commit.
+  // DMA can change its cursor on a native edge. Keep its live decode
+  // independent of the CPU address and use the original bus during DMA.
+  wire dma_scc_bank = hdd_dma_addr[23:17]==7'h70 || (!shadow[6] &&
+      (hdd_dma_addr[23:17]==0 || (CYAREG[4] && hdd_dma_addr[23:16]<RAMSIZE && hdd_dma_addr[23:16]<8'he0)));
+  wire dma_scc_sel = dma_scc_bank && hdd_dma_addr[15:2]==14'h300e;
+  wire scc_bus_select = hdd_dma ? dma_scc_sel : (native_snd_cxxx_q && native_scc_match_q);
+  wire scc_cpu_commit = !hdd_dma && bus_phi2;
+  // Between transactions the SCC exposes a live register/data peek.
+  wire [1:0] scc_bus_addr = scc_cpu_commit ? native_snd_addr_q : addr_bef[1:0];
   wire [7:0] snd_read_peek;
   wire snd_busy;""")
     text=replace(text,"          .addr(adb_addr_mux),", "          .addr(EXTERNAL_CPU ? addr_bef[7:0] : adb_addr_mux),")
@@ -383,22 +426,26 @@ wire floppy_timing_hold = EXTERNAL_CPU &&
     text=replace(text,"            .din(prtc_din),", "            .din(EXTERNAL_CPU ? cpu_dout : prtc_din),")
     text=replace(text,"            .rw(prtc_rw),", "            .rw(EXTERNAL_CPU ? ~(native_prtc_sel && we && bus_phi2) : prtc_rw),")
     text=replace(text,"            .strobe(prtc_strobe),", "            .strobe(EXTERNAL_CPU ? (native_prtc_sel && bus_phi2) : prtc_strobe),")
-    text=replace(text,"            .cs(scc_cs),", "            .cs(EXTERNAL_CPU ? (native_scc_sel && bus_phi2) : scc_cs),")
-    text=replace(text,"            .we(scc_we),", "            .we(EXTERNAL_CPU ? we : scc_we),")
-    text=replace(text,"            .rs(scc_rs),", "            .rs(EXTERNAL_CPU ? addr_bef[1:0] : scc_rs),")
-    text=replace(text,"            .wdata(scc_din),", "            .wdata(EXTERNAL_CPU ? cpu_dout : scc_din),")
-    text=replace(text,"            .select(snd_strobe),", "            .select(EXTERNAL_CPU ? (native_snd_sel && bus_phi2) : snd_strobe),")
+    text=replace(text,"            .cs(scc_cs),", "            .cs(EXTERNAL_CPU ? (scc_bus_select && bus_phi2) : scc_cs),")
+    text=replace(text,"            .we(scc_we),", "            .we(EXTERNAL_CPU ? (hdd_dma ? we : native_snd_write_q) : scc_we),")
+    text=replace(text,"            .rs(scc_rs),", "            .rs(EXTERNAL_CPU ? scc_bus_addr : scc_rs),")
+    text=replace(text,"            .wdata(scc_din),", "            .wdata(EXTERNAL_CPU ? (hdd_dma ? cpu_dout : native_snd_data_q) : scc_din),")
+    text=replace(text,"            .select(snd_strobe),", "            .select(EXTERNAL_CPU ? (published_snd_sel && bus_phi2) : snd_strobe),")
     text=replace(text,"  sound snd(\n            .ca(),",
                  "  sound snd(\n            .invert_local_7m(!rom_select),\n            .ca(),")
-    text=replace(text,"            .wr(snd_rw),", "            .wr(EXTERNAL_CPU ? we : snd_rw),")
-    text=replace(text,"            .host_addr(snd_addr),", "            .host_addr(EXTERNAL_CPU ? addr_bef[1:0] : snd_addr),")
-    text=replace(text,"            .host_data_in(snd_din),", "            .host_data_in(EXTERNAL_CPU ? cpu_dout : snd_din),")
+    text=replace(text,"            .wr(snd_rw),", "            .wr(EXTERNAL_CPU ? native_snd_write_q : snd_rw),")
+    text=replace(text,"            .host_addr(snd_addr),", "            .host_addr(EXTERNAL_CPU ? native_snd_addr_q : snd_addr),")
+    text=replace(text,"            .host_data_in(snd_din),", "            .host_data_in(EXTERNAL_CPU ? native_snd_data_q : snd_din),")
     text=replace(text,"            .host_data_out(snd_dout),", "            .host_data_out(snd_dout),\n            .host_read_peek(snd_read_peek),\n            .host_busy(snd_busy),")
     text=replace(text,"  wire [7:0] cpu_din = IO ? ((adb_read ? adb_dout : (iwm_strobe ? iwm_dout : io_dout)))", """  wire [7:0] external_io_din = adb_read ? adb_dout :
       native_prtc_sel ? prtc_dout : native_scc_sel ? scc_dout :
       native_snd_sel ? snd_read_peek : (addr_bef[7:4]==4'hE) ? iwm_dout : io_dout;
   wire [7:0] cpu_din = IO ? (EXTERNAL_CPU ? external_io_din : (adb_read ? adb_dout : (iwm_strobe ? iwm_dout : io_dout)))""")
     text=replace(text,"   assign top_dout = dout;", "   assign top_dout = EXTERNAL_CPU ? cpu_bus_write_byte : dout;")
+    # Only writes clock the ZipGS software port. A DMA read returns memory
+    # through dout for the HDD, independently of the ZipGS write data.
+    text=replace(text,"    .wr_addr(addr_bef[2:0]),\n    .wr_data(dout),",
+                 "    .wr_addr(addr_bef[2:0]),\n    .wr_data(EXTERNAL_CPU ? cpu_bus_write_byte : dout),")
     text=replace(text,"zipgs_regs zipgs (", "zipgs_regs #(.MAX_SPEED_CODE(MAX_ACCEL_SPEED)) zipgs (")
     text=replace(text,"    hdd hdd(", "    hdd #(.EXTERNAL_BUS(EXTERNAL_CPU)) hdd(")
     text=replace(text,"? (4'd4 - {1'b0, eff_speed_code})", "? ((eff_speed_code>=3'd4) ? 4'd0 : (4'd4 - {1'b0, eff_speed_code}))")
@@ -569,7 +616,8 @@ def generate_zipgs() -> str:
       3: rate_units=30;
       4: rate_units=60;
       5: rate_units=120;
-      default: rate_units=240;
+      6: rate_units=240;
+      default: rate_units=420;
     endcase
   endfunction
   function automatic [2:0] sp_to_code(input [3:0] s);
@@ -828,7 +876,7 @@ module hdd #(parameter EXTERNAL_BUS=0)(
     reg [31:0] hdd_size[0:7];
     reg [8:0] a2_ram_addr;
     reg [2:0] active_unit;
-    reg [23:0] active_buffer;
+    reg [23:0] dma_cursor;
     reg active_smart;
     reg [31:0] active_sector;
     wire [2:0] hdd_unit=reg_command[7] ? reg_unit[2:0]-3'd1 : {2'd0,reg_unit[7]};
@@ -860,8 +908,8 @@ module hdd #(parameter EXTERNAL_BUS=0)(
     wire dma_req_rd=DEVICE_SELECT && RD && A[3:0]==0 && phi0 && reg_command[5:0]==1;
     wire [7:0] sector_dout,sector_dma_q,rom_dout;
     wire a2_ram_we=(dma_state==ST_WR_PRE || dma_state==ST_WR_A2);
-    wire [15:0] legacy_dma_offset=active_buffer[15:0]+{7'd0,a2_ram_addr};
-    assign DMA_ADDR=active_smart ? active_buffer+{15'd0,a2_ram_addr} : {active_buffer[23:16],legacy_dma_offset};
+    wire [23:0] next_cursor=dma_cursor+24'd1;
+    assign DMA_ADDR=dma_cursor;
     assign sector=active_sector;
     wire [7:0] completion_error=(sd_error==8'h28 || sd_error==8'h2b || sd_error==8'h2d || sd_error==8'h2f) ? sd_error : sd_error==0 ? 8'd0 : 8'h27;
     // A native bus byte retires only on phi0; read/BRAM pipelines remain
@@ -869,10 +917,22 @@ module hdd #(parameter EXTERNAL_BUS=0)(
     always @(posedge CLK_14M)begin
         if(RESET)begin
             dma_state<=ST_IDLE;DMA<=0;DMA_WE<=0;sd_rd<=0;sd_wr<=0;
-            a2_ram_addr<=0;active_unit<=0;active_buffer<=0;active_sector<=0;active_smart<=0;
+            a2_ram_addr<=0;active_unit<=0;dma_cursor<=0;active_sector<=0;active_smart<=0;
             reg_status<=0;reg_command<=0;reg_unit<=0;reg_mem_l<=0;reg_mem_h<=0;reg_mem_bank<=0;
             reg_block_l<=0;reg_block_h<=0;reg_block_u<=0;reg_block_v<=0;
         end else begin
+            // Hold the published bus address between native byte retirements.
+            // Command registers are stable until IDLE. Restore the base when
+            // the sector offset wraps, including the wait for a write ACK.
+            if(phi0 && (dma_state==ST_RD_A2 || dma_state==ST_WR_A2))begin
+                if(a2_ram_addr==511)begin
+                    dma_cursor[15:0]<={reg_mem_h,reg_mem_l};
+                    if(active_smart)dma_cursor[23:16]<=reg_mem_bank;
+                end else begin
+                    dma_cursor[15:0]<=next_cursor[15:0];
+                    if(active_smart)dma_cursor[23:16]<=next_cursor[23:16];
+                end
+            end
             case(dma_state)
                 ST_RD_ACK:if(sd_ack[active_unit])begin sd_rd[active_unit]<=0;dma_state<=ST_RD_HPS;end
                 ST_RD_HPS:if(!sd_ack[active_unit] && phi0)begin
@@ -917,7 +977,7 @@ module hdd #(parameter EXTERNAL_BUS=0)(
                     else if(reg_command[5:0]==2 && current_unit_protect)reg_status<=8'h2b;
                     else begin
                         reg_status<=8'h80;active_unit<=hdd_unit;active_sector<=block_number;active_smart<=reg_command[7];
-                        active_buffer<={reg_command[7] ? reg_mem_bank : DMA_BANK,reg_mem_h,reg_mem_l};
+                        dma_cursor<={reg_command[7] ? reg_mem_bank : DMA_BANK,reg_mem_h,reg_mem_l};
                         a2_ram_addr<=0;DMA<=1;DMA_WE<=0;
                         if(reg_command[5:0]==1)begin sd_rd[hdd_unit]<=1;dma_state<=ST_RD_ACK;end
                         else dma_state<=ST_WR_PRE;
@@ -976,8 +1036,39 @@ endmodule
 def generate_prtc() -> str:
     text = upstream("rtl/prtc.v")
     text = replace(text, "module prtc(\n", NOTICE + "module prtc(\n")
+    text = replace(text, "reg [7:0] pram [255:0];", """// Each port writes one LUTRAM. Their XOR is the logical byte at each address.
+// Both addresses can be read asynchronously and written on the same clock.
+(* ram_style="distributed" *) reg [7:0] guest_pram [0:255];
+(* ram_style="distributed" *) reg [7:0] backup_pram [0:255];""")
     before = text[text.index("  // Initialize PRAM from hex file"):text.index("\n`ifdef DEBUG_PRTC", text.index("initial begin"))]
-    text = replace(text, before, "  // Invalid blank PRAM makes the user's IIgs ROM install its own defaults.\n  // No Apple/MAME PRAM bytes are embedded. Runtime bk_* restores saved PRAM.\n  for (integer index=0; index<256; index=index+1) pram[index]=0;\n")
+    text = replace(text, before, """  // A blank PRAM makes the guest ROM install its defaults. Warm reset preserves it.
+  for (integer index=0; index<256; index=index+1) begin
+    guest_pram[index] = 0;
+    backup_pram[index] = 0;
+  end
+""")
+    for address in ("00", "03", "06", "07", "F0", "F7", "FC", "FF"):
+        index = f"[8'h{address}]"
+        text = replace(text, "pram" + index, f"(guest_pram{index} ^ backup_pram{index})")
+    # The upstream checksum machine has no transition from its reset state to
+    # state 1. No input or register write can start it.
+    before = text[text.index("  case (checksum_state)"):text.index("  // c033 (DATA)")]
+    text = replace(text, before, "")
+    text = replace(text, "// calculate checksum, not tested!!\n// it will start when checksum_state = 1;\n", "")
+    text = replace(text, text[text.index("reg [1:0] checksum_state;"):text.index("reg [7:0] clk_reg1;")], "")
+    text = replace(text, text[text.index("    checksum_state <= 2'd0;"):text.index("    clk_reg1 <= 8'd0;")], "")
+    text = replace(text, "wire [7:0] pram_read_data = pram[clk_reg1];",
+                   "wire [7:0] pram_read_data = guest_pram[clk_reg1] ^ backup_pram[clk_reg1];")
+    text = replace(text, "assign bk_q = pram[bk_addr];",
+                   "assign bk_q = guest_pram[bk_addr] ^ backup_pram[bk_addr];")
+    text = replace(text, "pram[clk_reg1] <= c033;", """if (!bk_wr || bk_addr != clk_reg1)
+                guest_pram[clk_reg1] <= c033 ^ backup_pram[clk_reg1];""")
+    text = replace(text, "read_result <= pram[clk_reg1];", "read_result <= pram_read_data;")
+    text = replace(text, ", pram[clk_reg1]);", ", pram_read_data);", 2)
+    before = text[text.index("  // NVRAM backup load"):text.index("\nend\n", text.index("  // NVRAM backup load"))]
+    text = replace(text, before, """  // A backup write also works during reset and wins a same-address collision.
+  if (bk_wr) backup_pram[bk_addr] <= bk_data ^ guest_pram[bk_addr];
+""")
     return normalize(text)
 
 def generate_clock_divider() -> str:
@@ -1489,12 +1580,340 @@ def generate_cpu() -> str:
     end=text.index("            endcase",start)+len("            endcase")
     before=text[start:end]
     text=replace(text,before,before+"\n            // Preserve full intermediate stack arithmetic for long pushes/pulls,\n            // but architectural S is always page $01 when E=1.\n            if (EF && LAST_CYCLE) SP[15:8] <= 8'h01;")
+    text=replace(text, "logic  [7:0]   RTL_SPW0;", "logic  [3:0]   RTL_PageCarry;")
+    text=replace(text, "RTL_SPW0 <= 8'h00;", "RTL_PageCarry <= 4'b0000;")
+    snapshot = """RTL_PageCarry <= {SPW[7:0] == 8'hff, SPW[7:0] >= 8'hfc,
+                                SPW[7:0] >= 8'hfd, SPW[7:0] >= 8'hfe};"""
+    text=replace(text, "RTL_SPW0 <= SPW[7:0];", snapshot, 2)
+    start=text.index("                     // RTL reads: low byte")
+    end=text.index("                  end else if",start)
+    text=text[:start]+"""                     // Precompute the page carries when the pull sequence starts.
+                     // Offsets 0,1,2,3 add 2,3,4,1 to the saved stack low byte.
+                     logic carry_page;
+                     carry_page = RTL_SeqActive ? RTL_PageCarry[RTL_Offset] : SPW[7:0] == 8'hff;
+                     ADDR_BUS = {8'h00, (carry_page ? 8'h02 : 8'h01), SP[7:0]};
+"""+text[end:]
+    text=replace(text,"module P65C816\n","module P65C816 #(parameter SPLIT_READ=0)\n")
+    text=replace(text,"   output logic  I_FLAG","   input [7:0] DIN_L0=0, DIN_OTHER=0,\n   input DIN_USE_L0=0,\n   output logic  I_FLAG")
+    start=text.index("   assign DB =")
+    end=text.index("   assign MF =",start)
+    text=text[:start]+"""   assign DB = (MC.BUS_CTRL[2:0] == 3'b000) ? {8'h00, D_IN} :
+               (MC.BUS_CTRL[2:0] == 3'b001) ? {D_IN, DR} :
+               (MC.BUS_CTRL[2:0] == 3'b010) ? SB :
+               (MC.BUS_CTRL[2:0] == 3'b011) ? D :
+               (MC.BUS_CTRL[2:0] == 3'b100) ? T :
+               (MC.BUS_CTRL[2:0] == 3'b101) ? 16'h0001 :
+               16'h0000;
+
+
+   logic [15:0] db_l0, db_other;
+   assign db_l0 = (MC.BUS_CTRL[2:0] == 3'b000) ? {8'h00, DIN_L0} :
+               (MC.BUS_CTRL[2:0] == 3'b001) ? {DIN_L0, DR} :
+               (MC.BUS_CTRL[2:0] == 3'b010) ? SB :
+               (MC.BUS_CTRL[2:0] == 3'b011) ? D :
+               (MC.BUS_CTRL[2:0] == 3'b100) ? T :
+               (MC.BUS_CTRL[2:0] == 3'b101) ? 16'h0001 :
+               16'h0000;
+
+
+   assign db_other = (MC.BUS_CTRL[2:0] == 3'b000) ? {8'h00, DIN_OTHER} :
+               (MC.BUS_CTRL[2:0] == 3'b001) ? {DIN_OTHER, DR} :
+               (MC.BUS_CTRL[2:0] == 3'b010) ? SB :
+               (MC.BUS_CTRL[2:0] == 3'b011) ? D :
+               (MC.BUS_CTRL[2:0] == 3'b100) ? T :
+               (MC.BUS_CTRL[2:0] == 3'b101) ? 16'h0001 :
+               16'h0000;
+
+
+
+   if (SPLIT_READ) begin : split_exec
+      logic [35:0] l0_result, other_result;
+   ALU #(.CPU_CONTROL_TABLE(1)) l0_alu(.CTRL(MC.ALU_CTRL), .L(SB), .R(db_l0), .w16(w16), .BCD(P[3]), .CI(P[0]), .VI(P[6]), .SI(P[7]), .CO(l0_result[35]), .VO(l0_result[34]), .SO(l0_result[33]), .ZO(l0_result[32]), .RES(l0_result[31:16]), .IntR(l0_result[15:0]));
+   ALU #(.CPU_CONTROL_TABLE(1)) other_alu(.CTRL(MC.ALU_CTRL), .L(SB), .R(db_other), .w16(w16), .BCD(P[3]), .CI(P[0]), .VI(P[6]), .SI(P[7]), .CO(other_result[35]), .VO(other_result[34]), .SO(other_result[33]), .ZO(other_result[32]), .RES(other_result[31:16]), .IntR(other_result[15:0]));
+      assign {CO,VO,SO,ZO,AluR,AluIntR} = DIN_USE_L0 ? l0_result : other_result;
+   end else begin : single_exec
+   ALU #(.CPU_CONTROL_TABLE(1)) ALU(.CTRL(MC.ALU_CTRL), .L(SB), .R(DB), .w16(w16), .BCD(P[3]), .CI(P[0]), .VI(P[6]), .SI(P[7]), .CO(CO), .VO(VO), .SO(SO), .ZO(ZO), .RES(AluR), .IntR(AluIntR));
+   end
+
+"""+text[end:]
+    text=replace(text,'   mcode MCode(.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(NextIR), .STATE(NextState), .M(MC));',"""   wire [9:0] low_mode;
+   mcode MCode(.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(NextIR), .STATE(NextState), .M(MC));""")
+    text=replace(text,"   assign A_OUT = ADDR_BUS;","""   wire [5:0] pld_low = !EF ? SP[5:0] :
+       (PLD_Addr0_Valid ? PLD_Low0[5:0]+6'd1 : SPW[5:0]+6'd1);
+   wire [2:0] vector_select = IsResetInterrupt ? 3'b110 :
+       IsABORTInterrupt ? 3'b100 : IsNMIInterrupt ? 3'b101 :
+       IsIRQInterrupt ? 3'b111 : IsCOPInterrupt ? 3'b010 : {EF,2'b11};
+   wire [5:0] quick_low =
+       ({6{low_mode[0]}} & PC[5:0]) |
+       ({6{low_mode[1]}} & AA[5:0]) | ({6{low_mode[2]}} & (AA[5:0]+6'd1)) |
+       ({6{low_mode[3]}} & (AA[5:0]+6'd2)) | ({6{low_mode[4]}} & DX[5:0]) |
+       ({6{low_mode[5]}} & (DX[5:0]+6'd1)) | ({6{low_mode[6]}} & (DX[5:0]+6'd2)) |
+       ({6{low_mode[7]}} & SP[5:0]) | ({6{low_mode[8]}} & pld_low) |
+       ({6{low_mode[9]}} & {1'b1,EF,vector_select,MC.ADDR_INC[0]});
+   assign A_OUT = {ADDR_BUS[23:6],quick_low};
+`ifdef VERILATOR
+   always @(negedge CLK)
+      if (RST_N && quick_low != ADDR_BUS[5:0])
+         $fatal(1,"low address differs: IR=%h state=%d, %h vs %h",IR,STATE,quick_low,ADDR_BUS[5:0]);
+`endif""")
+    text=replace(text,'   mcode MCode(.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(NextIR), .STATE(NextState), .M(MC));',
+                 '   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));')
+    # PLD's two pull addresses follow the same full-width SP which LOAD_SP
+    # increments on the preceding accepted cycles. At the end of the opcode
+    # the core already restores the emulation stack page.
+    start=text.index("         // Latch SP low at first PLD")
+    end=text.index("         // Track PER/PEI",start)
+    text=text[:start]+text[end:]
+    start=text.index("                      // PLD reads:")
+    end=text.index("                  end else if (IR == 8'h6B)",start)
+    text=text[:start]+"                     ADDR_BUS = {8'h00, SP};\n"+text[end:]
+    start=text.index("   wire [5:0] pld_low =")
+    end=text.index("   wire [2:0] vector_select",start)
+    text=text[:start]+text[end:]
+    text=text.replace(" | ({6{low_mode[8]}} & pld_low)","")
+    text="\n".join(line for line in text.split("\n") if "PLD_" not in line)
+    # During opcode fetch, the public register view forwards the completed
+    # result. Other microcycles consume values committed at the fetch edge.
+    def stored_registers(line):
+        code,sep,comment=line.partition("//")
+        return re.sub(r"(?<!\.)\b(A|P|X|Y)\b",
+                      lambda m:m[0].lower()+"_store",code)+sep+comment
+    text="\n".join(stored_registers(line) for line in text.split("\n"))
+    start=text.index("   logic [15:0] db_l0, db_other;")
+    end=text.index("   assign MF =",start)
+    text=text[:start]+"""   // Immediate ALU destinations use only internal registers or constant one.
+   wire [15:0] internal_r = MC.BUS_CTRL[2:0]==2 ? SB :
+       MC.BUS_CTRL[2:0]==3 ? D : MC.BUS_CTRL[2:0]==4 ? T :
+       MC.BUS_CTRL[2:0]==5 ? 16'd1 : 16'd0;
+   ALU #(.CPU_CONTROL_TABLE(1), .FETCH_WRITEBACK(SPLIT_READ)) ALU(.CTRL(MC.ALU_CTRL),.L(SB),
+       .R(SPLIT_READ ? internal_r : DB),.w16(w16),.BCD(p_store[3]),.CI(p_store[0]),
+       .VI(p_store[6]),.SI(p_store[7]),.CO(CO),.VO(VO),.SO(SO),.ZO(ZO),.RES(AluR),.IntR(AluIntR));
+   wire memory_arith = SPLIT_READ && MC.LOAD_P==1 &&
+       (MC.BUS_CTRL[2:1]==0) && MC.LOAD_AXY!=0;
+   logic writeback;
+   logic [2:0] wb_dest, wb_op;
+   logic wb_bit;
+   logic wb_wide, wb_add, wb_decimal, wb_carry, wb_hi, wb_hit;
+   logic [15:0] wb_l;
+   logic [7:0] wb_dr, wb_l0, wb_other;
+   always @(posedge CLK or negedge RST_N)
+      if (!RST_N) writeback<=0;
+      else if (EN) writeback<=memory_arith && LAST_CYCLE;
+   // Every arithmetic memory instruction that updates A/P retires directly
+   // into the opcode-fetch microinstruction. Capture operands on that edge.
+   always @(posedge CLK)
+      if (EN && memory_arith && LAST_CYCLE) begin
+         wb_dest<=MC.LOAD_AXY;
+         wb_op<=MC.ALU_CTRL.secOp;
+         wb_bit<=MC.ALU_CTRL.secOp==1 && MC.ALU_CTRL.fc;
+         wb_wide<=w16;
+         wb_add<=!MC.ALU_CTRL.secOp[2];
+         wb_decimal<=p_store[3] && MC.ALU_CTRL.secOp[0];
+         wb_carry<=p_store[0] || !MC.ALU_CTRL.secOp[0];
+         wb_hi<=MC.BUS_CTRL[0];
+         wb_l<=SB;
+         wb_dr<=DR;
+         wb_l0<=DIN_L0;
+         wb_other<=DIN_OTHER;
+         wb_hit<=DIN_USE_L0;
+      end
+   wire [7:0] wb_byte=wb_hit ? wb_l0 : wb_other;
+   wire [15:0] wb_r=wb_hi ? {wb_byte,wb_dr} : {8'd0,wb_byte};
+   logic [15:0] wb_sum;
+   wire [15:0] wb_arith;
+   wire wb_c,wb_v,wb_z;
+   AddSubBCD writeback_alu(.A(wb_l),.B(wb_r),.CI(wb_carry),.ADD(wb_add),
+       .BCD(wb_decimal),.w16(wb_wide),.S(wb_arith),.CO(wb_c),.VO(wb_v),.ZO(wb_z));
+   always_comb case(wb_op)
+      3'b000: wb_sum=wb_l | wb_r;
+      3'b001: wb_sum=wb_l & wb_r;
+      3'b010: wb_sum=wb_l ^ wb_r;
+      3'b100: wb_sum=wb_r;
+      default: wb_sum=wb_arith;
+   endcase
+   wire wb_arithmetic=wb_op==3 || wb_op==6 || wb_op==7;
+   wire wb_negative=wb_bit ? (wb_wide ? wb_r[15] : wb_r[7]) : (wb_wide ? wb_sum[15] : wb_sum[7]);
+   wire wb_overflow=wb_bit ? (wb_wide ? wb_r[14] : wb_r[6]) :
+       ((wb_op==3 || wb_op==7) ? wb_v : p_store[6]);
+   wire wb_zero=wb_arithmetic ? wb_z : ((wb_sum[7:0]==0) && (!wb_wide || wb_sum[15:8]==0));
+   wire [15:0] A /*verilator public_flat*/ = writeback && wb_dest==5 ?
+       (wb_wide ? wb_sum : {a_store[15:8],wb_sum[7:0]}) : a_store;
+   wire [15:0] X /*verilator public_flat*/ = writeback && wb_dest==6 ?
+       (wb_wide ? wb_sum : {8'd0,wb_sum[7:0]}) : x_store;
+   wire [15:0] Y /*verilator public_flat*/ = writeback && wb_dest==7 ?
+       (wb_wide ? wb_sum : {8'd0,wb_sum[7:0]}) : y_store;
+   wire [8:0] P /*verilator public_flat*/ = writeback ?
+       {p_store[8],wb_negative,wb_overflow,p_store[5:2],wb_zero,
+       wb_arithmetic ? wb_c : p_store[0]} : p_store;
+`ifdef VERILATOR
+   always @(negedge CLK)
+       if (RST_N && writeback && STATE!=0) $fatal(1,"arithmetic writeback outside opcode fetch");
+`endif
+"""+text[end:]
+    text=replace(text,"            if (MC.LOAD_AXY == 3'b110)", "            if (writeback && wb_dest==5) a_store <= A;\n            if (writeback && wb_dest==6) x_store <= X;\n            if (writeback && wb_dest==7) y_store <= Y;\n            if (MC.LOAD_AXY == 3'b110 && !memory_arith)")
+    text=replace(text,"if (MC.LOAD_AXY == 3'b101)", "if (MC.LOAD_AXY == 3'b101 && !memory_arith)")
+    text=replace(text,"if (MC.LOAD_AXY == 3'b111)", "if (MC.LOAD_AXY == 3'b111 && !memory_arith)")
+    text=replace(text,'                  p_store <= p_store;', '                  p_store <= P;')
+    text=replace(text,'                        p_store[1:0] <= {ZO, CO};\n                        p_store[7:6] <= {SO, VO};', '                        if (!memory_arith) begin\n                           p_store[1:0] <= {ZO, CO};\n                           p_store[7:6] <= {SO, VO};\n                        end')
+    text=replace(text,'p_store[1] <= ZO;', 'p_store[1] <= SPLIT_READ ? ((DB[7:0] & a_store[7:0])==0 && (!w16 || (DB[15:8] & a_store[15:8])==0)) : ZO;')
+    text=replace(text,"wire [9:0] low_mode;", "wire [9:0] low_mode;\n   wire [3:0] bank_mode;")
+    text=replace(text,".LOW_MODE(low_mode)",".BANK_MODE(bank_mode),.LOW_MODE(low_mode)")
+    text=replace(text,"   assign A_OUT = {ADDR_BUS[23:6],quick_low};", """   // The microstore selects +0/+1/+2 only. Compute the addends beside
+   // its decoded selects; direct-page emulation can wrap the low byte.
+   wire [15:0] aa1=AA[15:0]+16'd1, aa2=AA[15:0]+16'd2;
+   wire [15:0] dx1=DX+16'd1, dx2=DX+16'd2;
+   wire dp_wrap=EF && bank_mode[3] && D[7:0]==0;
+   wire [9:0] dx1_upper={dp_wrap ? DX[15:8] : dx1[15:8],dx1[7:6]};
+   wire [9:0] dx2_upper={dp_wrap ? DX[15:8] : dx2[15:8],dx2[7:6]};
+   wire aa_carry=(( &AA[15:0]) && low_mode[2]) || (( &AA[15:1]) && low_mode[3]);
+   wire [7:0] cur_dbr=aa_carry ? DBR+8'd1 : DBR;
+   wire [7:0] cur_ab=AA[16] ? (aa_carry ? AB+8'd2 : AB+8'd1) : (aa_carry ? AB+8'd1 : AB);
+   wire [7:0] bank = ({8{bank_mode[0]}} & PBR) |
+      ({8{bank_mode[1]}} & cur_dbr) | ({8{bank_mode[2]}} & cur_ab);
+   logic [7:0] stack_page;
+   always_comb begin
+      if (!EF) stack_page=SP[15:8];
+      else if (MC.ADDR_BUS[2] || IR==0 || IR==2) stack_page=1;
+      else if (MC.OUT_BUS==0) begin
+         case (IR)
+            8'h2b: stack_page=SP[15:8];
+            8'h6b: stack_page=(RTL_SeqActive ? RTL_PageCarry[RTL_Offset] : SPW[7:0]==8'hff) ? 2 : 1;
+            8'hab: stack_page=SP[7:0]==0 ? 2 : 1;
+            default: stack_page=SP[8] ? 2 : 1;
+         endcase
+      end else if (IR==8'h22 && MC.OUT_BUS==2) stack_page=(JSRL_WrapFF || SP[7:0]==8'hff) ? 0 : 1;
+      else if (MC.OUT_BUS==4 || MC.BYTE_SEL[1]) stack_page=1;
+      else stack_page=SP[7:0]==8'hff ? 0 : 1;
+   end
+   wire [9:0] word_addr=({10{low_mode[0]}} & PC[15:6]) |
+       ({10{low_mode[1]}} & AA[15:6]) | ({10{low_mode[2]}} & aa1[15:6]) |
+       ({10{low_mode[3]}} & aa2[15:6]) | ({10{low_mode[4]}} & DX[15:6]) |
+       ({10{low_mode[5]}} & dx1_upper) | ({10{low_mode[6]}} & dx2_upper) |
+       ({10{low_mode[7]}} & {stack_page,SP[7:6]}) | {10{low_mode[9]}};
+   assign A_OUT={bank,word_addr,quick_low};""")
+    text=replace(text,"quick_low != ADDR_BUS[5:0]", "A_OUT != ADDR_BUS")
+    text=replace(text,"IR,STATE,quick_low,ADDR_BUS[5:0]","IR,STATE,A_OUT,ADDR_BUS")
+    # In state one, the only VA=00 rows that finish the instruction have
+    # state control 010. All 31 are implied instructions. Branch operand
+    # fetches already assert VPA through VA, independent of page carry.
+    text=replace(text,"if (LAST_CYCLE == 1'b1 & STATE == 1 & MC.VA == 2'b00)",
+        "if (MC.STATE_CTRL == 3'b010 && STATE == 1 && MC.VA == 2'b00)")
+    text=replace(text,"   assign RDY_OUT = EN;", """`ifdef VERILATOR
+   always @(negedge CLK)
+      if (RST_N && STATE == 1 && MC.VA == 0 &&
+          LAST_CYCLE != (MC.STATE_CTRL == 3'b010))
+         $fatal(1,"interrupt bus classification differs at opcode %h",IR);
+`endif
+   assign RDY_OUT = EN;""")
     return normalize(text)
+
+def generate_addsub_bcd() -> str:
+    text = upstream("rtl/65C816/AddSubBCD.sv")
+    text = replace(text, "module AddSubBCD", NOTICE + "module AddSubBCD")
+    text=replace(text,"   output        VO","   output        ZO,\n   output        VO")
+    start = text.index("   wire          VO0;")
+    return normalize(text[:start] + """   wire [15:0] operand = B ^ {16{~ADD}};
+   wire [3:0] generate_carry, propagate_carry, decimal_carry, decimal_equal;
+   wire [4:0] carry;
+   wire [3:0] overflow, digit_zero;
+   assign carry[0] = CI;
+   genvar digit;
+   for (digit=0; digit<4; digit=digit+1) begin : digits
+      wire [3:0] a = A[digit*4+:4];
+      wire [3:0] b = B[digit*4+:4];
+      wire [3:0] z = operand[digit*4+:4];
+      // Four-input pair comparisons generate the decimal carry in parallel
+      // for each digit, including invalid packed BCD inputs.
+      wire [2:0] high_pair = {1'b0,a[3:2]} + {1'b0,b[3:2]};
+      wire [2:0] low_pair  = {1'b0,a[1:0]} + {1'b0,b[1:0]};
+      assign decimal_carry[digit] = (high_pair >= 3) ||
+          (high_pair == 2 && low_pair >= 2) || (high_pair == 1 && low_pair >= 6);
+      assign decimal_equal[digit] = (high_pair == 2 && low_pair == 1) ||
+          (high_pair == 1 && low_pair == 5);
+      assign generate_carry[digit] = (BCD && ADD) ? decimal_carry[digit] : (a > ~z);
+      assign propagate_carry[digit] = (BCD && ADD) ? decimal_equal[digit] : (&(a ^ z));
+      // Correct both local sums while the preceding digits resolve carry.
+      wire [3:0] sum0 = a + z;
+      wire [3:0] sum1 = a + z + 4'd1;
+      wire correction0 = BCD && (generate_carry[digit] == ADD);
+      wire correction1 = BCD && ((generate_carry[digit] || propagate_carry[digit]) == ADD);
+      wire [3:0] bias = ADD ? 4'd6 : 4'd10;
+      (* keep="true" *) wire [3:0] result0 = correction0 ? sum0 + bias : sum0;
+      (* keep="true" *) wire [3:0] result1 = correction1 ? sum1 + bias : sum1;
+      assign S[digit*4+:4] = carry[digit] ? result1 : result0;
+      wire [3:0] sum = carry[digit] ? sum1 : sum0;
+      // With the incoming carry fixed, a binary zero digit has one
+      // matching B. A decimal addition is zero at sums 0, 10 or 26.
+      // Decimal subtraction is zero at raw sums 6 or 16 (A+~B+C).
+      wire zero_c0_add = BCD ? ((a==0 && b==0) || b==(4'd10-a)) : (b==(4'd0-a));
+      wire zero_c1_add = BCD ? (b==(4'd9-a)) : (b==~a);
+      wire zero_c0_sub = BCD ? ((a!=0 && b==(a-4'd1)) || (a<=6 && b==(a+4'd9)))
+                             : (b==(a-4'd1));
+      wire zero_c1_sub = (b==a) || (BCD && a<=5 && b==(a+4'd10));
+      wire zero_c0 = ADD ? zero_c0_add : zero_c0_sub;
+      wire zero_c1 = ADD ? zero_c1_add : zero_c1_sub;
+      assign digit_zero[digit] = carry[digit] ? zero_c1 : zero_c0;
+      assign overflow[digit] = ~(a[3] ^ z[3]) & (a[3] ^ sum[3]);
+   end
+   // Group and digit carries do not depend on any digit's corrected sum.
+   assign carry[1] = generate_carry[0] | (propagate_carry[0] & CI);
+   assign carry[2] = generate_carry[1] | (propagate_carry[1] & generate_carry[0]) |
+                     ((&propagate_carry[1:0]) & CI);
+   assign carry[3] = generate_carry[2] | (propagate_carry[2] & carry[2]);
+   assign carry[4] = generate_carry[3] | (propagate_carry[3] & generate_carry[2]) |
+                     ((&propagate_carry[3:2]) & carry[2]);
+   assign CO = w16 ? carry[4] : carry[2];
+   assign ZO = (&digit_zero[1:0]) && (!w16 || (&digit_zero[3:2]));
+   assign VO = w16 ? overflow[3] : overflow[1];
+endmodule
+""")
+
+
+def generate_alu() -> str:
+    text = upstream("rtl/65C816/ALU.sv")
+    text = replace(text, "module ALU", NOTICE + "module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)")
+    text = replace(text, "  logic                AddVO;", "  logic                AddVO, AddZO;")
+    text = replace(text, "     .VO   (AddVO)", "     .ZO   (AddZO),\n     .VO   (AddVO)")
+    text=replace(text,"     .B    (R),","     .B    (FETCH_WRITEBACK ? 16'd1 : R),")
+    start = text.index("  assign ZO =")
+    end = text.index("  assign RES =", start)
+    return normalize(text[:start] + """  // Generate flags beside the result mux. The fixed ALU control table uses
+  // an unmodified R for all arithmetic and logic instructions. Only the
+  // pass-through operation selects the shifter or incrementer.
+  wire zero8 = (R[7:0] == 8'h00);
+  wire upper_zero = (R[15:8] == 8'h00);
+  logic unary_zero;
+  always_comb begin
+    case (CTRL.fstOp)
+      3'b000, 3'b001: unary_zero =
+          ((w16 ? R[14:0] : {8'h00,R[6:0]}) == 15'b0) && (!CTRL.fstOp[0] || !CI);
+      3'b010, 3'b011: unary_zero =
+          ((w16 ? R[15:1] : {8'h00,R[7:1]}) == 15'b0) && (!CTRL.fstOp[0] || !CI);
+      3'b100: unary_zero = zero8 && (!w16 || upper_zero);
+      3'b101: unary_zero = upper_zero && (!w16 || zero8);
+      3'b110: unary_zero = R[7:0] == 8'h01 && (!w16 || upper_zero);
+      3'b111: unary_zero = (&R[7:0]) && (!w16 || (&R[15:8]));
+    endcase
+    case (CTRL.secOp)
+      3'b000: ZO = ((L[7:0] | R[7:0]) == 0) && (!w16 || ((L[15:8] | R[15:8]) == 0));
+      3'b001, 3'b101: ZO = ((L[7:0] & R[7:0]) == 0) && (!w16 || ((L[15:8] & R[15:8]) == 0));
+      3'b010: ZO = (L[7:0] == R[7:0]) && (!w16 || (L[15:8] == R[15:8]));
+      3'b100: ZO = unary_zero;
+      default: ZO = AddZO;
+    endcase
+    // Standalone ALU callers can combine an arbitrary first and second
+    // operation. CPU microcode only transforms R for the pass operation.
+    if (!CPU_CONTROL_TABLE && CTRL.fstOp!=3'b100 && CTRL.secOp!=3'b100)
+      ZO = CTRL.secOp==3'b101 ? ZR : (w16 ? Result16==0 : Result8==0);
+  end
+
+""" + text[end:])
+
 
 def generate_mcode() -> str:
     text=upstream("rtl/65C816/mcode.sv")
-    text=replace(text,"module mcode\n",NOTICE+"// Synchronous block-ROM lookup retains the original one-edge microcode\n// timing; only its small default-word selector has asynchronous reset.\nmodule mcode\n")
-    text=replace(text,"localparam logic [52:0] M_TAB[0:2047]",'(* rom_style="block" *) logic [52:0] M_TAB[0:2047]')
+    text=replace(text,"module mcode\n",NOTICE+"// Registered LUT decode retains the original one-edge microcode\n// timing; only its small default-word selector has asynchronous reset.\nmodule mcode\n")
+    text=replace(text,"localparam logic [52:0] M_TAB[0:2047]",'(* rom_style="distributed" *) logic [52:0] M_TAB[0:2047]')
     start=text.index("   always @(posedge CLK or negedge RST_N)")
     end=text.index("\n   assign M =",start)
     original=text[start:end]
@@ -1512,6 +1931,56 @@ def generate_mcode() -> str:
    assign MI=use_default ? DEFAULT_WORD : rom_word;
 """
     text=replace(text,original,port)
+    text=replace(text,"   output MCode_r   M","   output logic [9:0] LOW_MODE,\n   output MCode_r   M")
+    start=text.index("   always @(posedge CLK) if (EN)")
+    text=text[:start]+"""   // Address sources for A[5:0], predecoded at the same clock edge as M.
+   // The two stack modes always use zero increment in the pinned ROM. The
+   // only emulation stack operation with a different low byte is PLD.
+   function automatic logic [9:0] low_mode(input MicroInst_r op, input [7:0] opcode);
+      case (op.addrBus)
+         4'h0: low_mode=10'b1;
+         4'h1,4'h2,4'h5,4'h6: low_mode=10'd2 << op.addrInc;
+         4'h3,4'h7: low_mode=10'd16 << op.addrInc;
+         4'h8: low_mode=10'd128;
+         4'hc: low_mode=10'd128;
+         4'hf: low_mode=10'd512;
+         default: low_mode=0;
+      endcase
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) LOW_MODE <= 10'd1;
+      else if (EN) LOW_MODE <= STATE==0 ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+   end
+"""+text[start:]
+    text=replace(text,"module mcode\n","module mcode #(parameter FETCH_LANES=0)\n")
+    text=replace(text,"   input [7:0] IR,", """   input FETCH=0, FORCE_BRK=0, USE_L0=0,
+   input [7:0] OP_L0=0, OP_OTHER=0,
+   input [7:0] IR,""")
+    text=replace(text,"LOW_MODE <= STATE==0 ?", "LOW_MODE <= STATE==0 || (FETCH_LANES && FETCH) ?")
+    start=text.index("   always @(posedge CLK) if (EN)")
+    end=text.index("   always @(posedge CLK or negedge RST_N)",start)
+    text=text[:start]+"""   if (FETCH_LANES) begin
+      always @(posedge CLK) if (EN) begin
+         if (FETCH)
+            rom_word <= FORCE_BRK ? M_TAB[0] :
+                        USE_L0 ? M_TAB[{OP_L0,3'b000}] : M_TAB[{OP_OTHER,3'b000}];
+         else
+            rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+      end
+   end else begin
+      always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+   end
+"""+text[end:]
+    text=replace(text,"output logic [9:0] LOW_MODE,", "output logic [3:0] BANK_MODE,\n   output logic [9:0] LOW_MODE,")
+    start=text.index("   always @(posedge CLK or negedge RST_N) begin\n      if (!RST_N) LOW_MODE")
+    text=text[:start]+"""   function automatic logic [3:0] bank_mode(input MicroInst_r op);
+      return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) BANK_MODE<=1;
+      else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
+   end
+"""+text[start:]
     return normalize(text)
 
 def generate_scc() -> str:
@@ -1542,14 +2011,17 @@ def generate_uart(name: str) -> str:
 def add_cpu_peek_iigs(text: str) -> str:
     block=re.search(r'  mmu #\(\.RAMSIZE\(RAMSIZE\)\) mmu_inst \(.*?\n  \);',text,re.S).group()
     peek=block.replace('mmu_inst','cpu_peek_mmu').replace('.bank_log(bank_bef)','.bank_log(cpu_addr[23:16])').replace('.addr_log(addr_bef)','.addr_log(cpu_addr[15:0])').replace('.we(we)','.we(~cpu_we_n)')
+    peek_outputs = {"IO": "cpu_peek_io", "rom1_ce": "cpu_peek_rom[0]",
+                    "rom2_ce": "cpu_peek_rom[1]", "romc_ce": "cpu_peek_rom[2]",
+                    "romd_ce": "cpu_peek_rom[3]", "slot_internalrom_ce": "cpu_peek_rom[4]"}
     output=False
     lines=[]
     for line in peek.splitlines():
         if '.addr_bus(' in line:output=True
-        if output:line=re.sub(r'\.(\w+)\([^)]*\)',lambda m:'.'+m[1]+'('+('cpu_peek_io' if m[1]=='IO' else '')+')',line)
+        if output:line=re.sub(r'\.(\w+)\([^)]*\)',lambda m:'.'+m[1]+'('+peek_outputs.get(m[1], '')+')',line)
         lines.append(line)
     peek='\n'.join(lines)
-    text=replace(text,block,block+'\n\n  // The primary CPU read overlay never decodes the HDD DMA bus.\n  wire cpu_peek_io;\n  generate if (EXTERNAL_CPU) begin : g_cpu_peek\n'+peek+'\n  end else begin : g_cpu_peek_legacy\n    assign cpu_peek_io=IO;\n  end endgenerate')
+    text=replace(text,block,block+'\n\n  // The primary CPU read overlay never decodes the HDD DMA bus.\n  wire cpu_peek_io;\n  wire [4:0] cpu_peek_rom;\n  generate if (EXTERNAL_CPU) begin : g_cpu_peek\n'+peek+'\n  end else begin : g_cpu_peek_legacy\n    assign cpu_peek_io=IO;\n    assign cpu_peek_rom=0;\n  end endgenerate')
     text=replace(text,'wire [7:0] zip_rdata;','wire [7:0] zip_rdata;\nwire [7:0] zip_peek_data;')
     text=replace(text,'    .rd_data(zip_rdata),','    .rd_data(zip_rdata),\n    .peek_addr(cpu_addr[2:0]),\n    .peek_data(zip_peek_data),')
     text=replace(text,"assign cpu_local_read = IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011);", "assign cpu_local_read = EXTERNAL_CPU ? (cpu_peek_io && cpu_we_n && zip_unlocked && (cpu_addr[7:3]==5'b01011)) :\n    (IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011));")
@@ -2011,6 +2483,7 @@ output fast_floppy_active,
 output floppy_engine_ce,
 output floppy_backend_ce,
 output cpu_floppy_access,
+output floppy_iwm_native_pending,
 output cpu_floppy_guard,
 output cpu_floppy_slow,
 // Captured Fast IWM bus and its separate registered-response path.
@@ -2028,11 +2501,23 @@ output floppy_write_drain,""")
   wire iwm_drive_media, iwm_motor_command, iwm_write_timing, iwm_smartport_mode;
   // A native access already published before eligibility rises must still
   // commit once on its native edge, before any captured Fast bus can own it.
-  wire iwm_native_pending = EXTERNAL_CPU && NATIVE_COMMIT && IO && addr_bef[7:4]==4'hE;
+  // Native IWM transactions are held across CPU_PUBLISH before NATIVE_COMMIT.
+  // The Fast path already has its own request registers. Present a registered
+  // bus to the disk in both cases, including its same-cycle mode-write decode.
+  reg native_iwm_select_q, native_iwm_read_q;
+  reg [7:0] native_iwm_addr_q, native_iwm_data_q;
+  always @(posedge CPU_CLK) if (CPU_PUBLISH) begin
+      native_iwm_select_q <= IO && addr_bef[7:4]==4'hE;
+      native_iwm_read_q <= cpu_we_n;
+      native_iwm_addr_q <= cpu_addr[7:0];
+      native_iwm_data_q <= cpu_dout;
+  end
+  wire iwm_native_pending = EXTERNAL_CPU && NATIVE_COMMIT && native_iwm_select_q;
+  assign floppy_iwm_native_pending = iwm_native_pending;
   wire iwm_bus_commit = CPU_FLOPPY_PENDING ? CPU_FLOPPY_REQUEST :
       (EXTERNAL_CPU ? (NATIVE_COMMIT && !hdd_dma && NATIVE_EDGE) : bus_phi2);
   wire iwm_bus_select = CPU_FLOPPY_PENDING ? 1'b1 :
-      (fast_floppy_active ? (IO && addr_bef[7:4]==4'hE) : iwm_device_select);
+      (EXTERNAL_CPU ? native_iwm_select_q : iwm_device_select);
   assign cpu_floppy_data = iwm_dout;
   // Finish a captured bus at its original rate before changing eligibility.
   // The CPU cannot start a SmartPort packet until this bounded access retires.
@@ -2054,9 +2539,9 @@ output floppy_write_drain,""")
     instance = replace(instance, '.CLK_7M_EN(clk_7M_en),', '.CLK_7M_EN(fast_floppy_clock_active ? floppy_7m_phase : clk_7M_en),')
     instance = replace(instance, '.PH2(bus_phi2),', '.PH2(iwm_bus_commit),')
     instance = replace(instance, '.DEVICE_SELECT(iwm_device_select),', '.DEVICE_SELECT(iwm_bus_select),')
-    instance = replace(instance, '.WR_CYCLE(cpu_we_n),', '.WR_CYCLE(CPU_FLOPPY_PENDING ? CPU_FLOPPY_READ : cpu_we_n),')
-    instance = replace(instance, '.A({8\'b0, cpu_addr[7:0]}),', '.A({8\'b0, CPU_FLOPPY_PENDING ? CPU_FLOPPY_ADDR : cpu_addr[7:0]}),')
-    instance = replace(instance, '.D_IN(cpu_dout),', '.D_IN(CPU_FLOPPY_PENDING ? CPU_FLOPPY_DATA : cpu_dout),')
+    instance = replace(instance, '.WR_CYCLE(cpu_we_n),', '.WR_CYCLE(CPU_FLOPPY_PENDING ? CPU_FLOPPY_READ : (EXTERNAL_CPU ? native_iwm_read_q : cpu_we_n)),')
+    instance = replace(instance, '.A({8\'b0, cpu_addr[7:0]}),', '.A({8\'b0, CPU_FLOPPY_PENDING ? CPU_FLOPPY_ADDR : (EXTERNAL_CPU ? native_iwm_addr_q : cpu_addr[7:0])}),')
+    instance = replace(instance, '.D_IN(cpu_dout),', '.D_IN(CPU_FLOPPY_PENDING ? CPU_FLOPPY_DATA : (EXTERNAL_CPU ? native_iwm_data_q : cpu_dout)),')
     instance = replace(instance, '.WRITE_TIMING_ACTIVE(iwm_write_timing)', '.WRITE_TIMING_ACTIVE(iwm_write_timing),\n      .SMARTPORT_MODE(iwm_smartport_mode),\n      .WRITE_PIPELINE_PENDING(floppy_write_pending)')
     text = text[:start] + instance + text[end:]
     text = replace(text, 'always @(posedge CLK_14M) begin\n  if (reset)\n    iwm_holdoff <= 15\'d0;',
@@ -2084,7 +2569,7 @@ end
 assign floppy_write_drain=fast_floppy_clock_active || (floppy_fast_history && (|floppy_write_pending));
 assign floppy_engine_ce = EXTERNAL_CPU && (fast_floppy_clock_active ? !fast_floppy_stall : NATIVE_EDGE);
 assign floppy_backend_ce = EXTERNAL_CPU && (floppy_write_drain || NATIVE_EDGE);
-assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && IO && addr_bef[7:4]==4'hE;
+assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && cpu_peek_io && cpu_addr[7:4]==4'hE;
 assign cpu_floppy_guard = fast_floppy_active &&
     ((iwm_holdoff!=0 && iwm_selected_media) || floppy_timing_hold);
 assign cpu_floppy_slow = !CYAREG[7] ||
@@ -2133,14 +2618,39 @@ def generate_enabled_floppy(text: str, name: str) -> str:
     if name=='woz_floppy_controller':
         text = replace(text, "    input wire CLOCK_ENABLE=1'b1,", "    input wire CLOCK_ENABLE=1'b1,\n    input wire BIT_CLOCK_ENABLE=1'b1,\n    input wire WRITE_PENDING=1'b0,")
         text = text.replace(".enable_a(1'b1)", '.enable_a(CLOCK_ENABLE)').replace(".enable_b(1'b1)", '.enable_b(CLOCK_ENABLE)')
-        # Track port B belongs to virtual mechanics. It must pause with its
-        # RMW source while port A/controller continue servicing ARM and SD.
-        text = replace(text, '.enable_b(CLOCK_ENABLE)', '.enable_b(CLOCK_ENABLE && BIT_CLOCK_ENABLE)', 3)
-        # The first B port is metadata, read by the backend FSM rather than
-        # the mechanics. Keep it running while a track is loading.
-        text = text.replace('.enable_b(CLOCK_ENABLE && BIT_CLOCK_ENABLE)', '.enable_b(CLOCK_ENABLE)', 1)
+        # The track port runs on the backend clock. The mechanics see the
+        # last enabled byte on each side, including when SEL changes in a stall.
+        text = replace(text, '    wire [7:0]  bit_data1;', """    wire [7:0]  bit_data1;
+    wire [7:0]  bit_raw0, bit_raw1;
+    reg [7:0]   bit_saved0 = 0, bit_saved1 = 0;
+    reg         bit_read_q = 1'b1;
+    // Port B may read ahead when only the backend advances. On the first
+    // such edge capture the last visible raw byte on each side. The side
+    // selector remains live even while the bit clock is held.
+    always @(posedge clk) if (CLOCK_ENABLE) begin
+        bit_read_q <= BIT_CLOCK_ENABLE;
+        if (bit_read_q) begin
+            bit_saved0 <= bit_raw0;
+            bit_saved1 <= bit_raw1;
+        end
+    end
+    assign bit_data0 = bit_read_q ? bit_raw0 : bit_saved0;
+    assign bit_data1 = bit_read_q ? bit_raw1 : bit_saved1;""")
+        text = replace(text, '.wren_b(mapped_bit_we &&', '.wren_b(BIT_CLOCK_ENABLE && mapped_bit_we &&', count=2)
+        text = replace(text, '.q_b(bit_data0)', '.q_b(bit_raw0)')
+        text = replace(text, '.q_b(bit_data1)', '.q_b(bit_raw1)')
+        text = replace(text, "assign bit_data1 = 8'd0;", "assign bit_raw1 = 8'd0;")
         # Save/load admission is fenced until every already-emitted bit has
         # reached track RAM. In-flight SD service remains fully enabled.
+        # Every IDLE exit that consumes blocks_processed starts from zero.
+        # Its RAM address is selected only in SAVE_TRACK. Clear it in idle
+        # so a new IWM write strobe does not feed this wide synchronous reset.
+        first=text.index('                S_IDLE: begin')
+        last=text.index('                // Lookup FLUX',first)
+        idle,removed=re.subn(r'^[ \t]*blocks_processed <= 0;\n','',text[first:last],flags=re.MULTILINE)
+        if removed!=6:
+            raise ValueError("WOZ idle block counter initialization changed")
+        text=text[:first]+idle+text[last:]
         text = replace(text, '                S_IDLE: begin', '                S_IDLE: begin\n                    if (!WRITE_PENDING) begin')
         text = replace(text, '                // Lookup FLUX (if available) then TMAP, then TRKS',
                        '                    end // pending serial/RMW writes have drained\n\n                // Lookup FLUX (if available) then TMAP, then TRKS')
@@ -2148,6 +2658,11 @@ def generate_enabled_floppy(text: str, name: str) -> str:
         # The SD-facing block RAM has a separate write always block too.
         text = NOTICE + text
     text = enable_clocked_blocks(text, clock, 'CLOCK_ENABLE')
+    if name=='woz_floppy_controller':
+        text=replace(text,'        if (CLOCK_ENABLE) begin\n        old_ack <= sd_ack;',"""        if (state == S_IDLE)
+            blocks_processed <= 0;
+        if (CLOCK_ENABLE) begin
+        old_ack <= sd_ack;""")
     if name=='flux_drive':
         text = replace(text, '    reg [31:0] write_count;  // Debug counter for writes\n', """    reg drain_strobe_seen,drain_phase_pending;
     wire accepted_write_strobe=WRITE_STROBE && !drain_strobe_seen;
@@ -2254,12 +2769,6 @@ always @(posedge CLK_14M) begin
     end
 end
 """ + text[end:]
-    text = replace(text, "wire cpu_plain_bus = !IO",
-                   "// All mapped C1-CF accesses retire through the native bridge, including\n"
-                   "// internal ROM reads. This clocks C3/CFFF ownership once at every speed.\n"
-                   "wire cpu_mapped_slot_bus = mapped_cxxx &&\n"
-                   "    addr_bef>=16'hc100 && addr_bef<=16'hcfff;\n"
-                   "wire cpu_plain_bus = !cpu_mapped_slot_bus && !IO")
     text = replace(text,
                    "// Floating bus: reads from non-existent RAM banks return the bank number\n"
                    "wire [7:0] floating_bus = (bank_bef >= RAMSIZE && bank_bef < 8'hE0) ? bank_bef : 8'h80;",
@@ -2303,23 +2812,16 @@ def generate_mmu() -> str:
   wire flat_low = low_bank && shadow[6];
 
   // SPEED.4 extends aux switches and video shadowing to installed fast banks.
-  wire [7:0] bank_eff = (bank_log == 8'he1 && !bank_latch) ? 8'he0 : bank_log;
-  wire switched_bank = !bank_eff[0] && (fast_mapped_bank || slow_bank);
-  always_comb begin
-    aux = 1'b0;
-    if (switched_bank) begin
-      if (addr_log < 16'h0200 || addr_log >= 16'hc000)
-        // Low-bank IOLC-inhibited Cxxx bypasses ALTZP.
-        aux = ALTZP && !(flat_low && addr_log[15:12] == 4'hc);
-      else if (STORE80 && (addr_log >= 16'h0400 && addr_log < 16'h0800 ||
-               HIRES_MODE && addr_log >= 16'h2000 && addr_log < 16'h4000))
-        aux = PAGE2;
-      else
-        aux = we ? RAMWRT : RAMRD;
-    end else if (bank_eff == 8'h01 || bank_eff == 8'he1)
-      aux = 1'b1;
-  end
-  wire [7:0] bank_phys = {bank_eff[7:1], bank_eff[0] | aux};
+  // Address switches and bank eligibility settle independently.
+  wire main_aux_page = addr_log < 16'h0200 || addr_log >= 16'hc000;
+  wire display_aux_page = STORE80 && (addr_log >= 16'h0400 && addr_log < 16'h0800 ||
+                           HIRES_MODE && addr_log >= 16'h2000 && addr_log < 16'h4000);
+  wire page_aux = main_aux_page ? ALTZP : display_aux_page ? PAGE2 : (we ? RAMWRT : RAMRD);
+  wire selectable_aux = (fast_mapped_bank || slow_bank) && page_aux &&
+                        !(flat_low && addr_log[15:12] == 4'hc);
+  wire original_odd = bank_log[0] && (!slow_bank || bank_latch);
+  assign aux = (!original_odd && selectable_aux) || (original_odd && (low_bank || slow_bank));
+  wire [7:0] bank_phys = {bank_log[7:1], original_odd || selectable_aux};
 
   // LC bank 1 is backed at Cxxx, bank 2 at Dxxx.
   // IOLC inhibit swaps C/D, exposing bank 2 at Cxxx and bank 1 at Dxxx.
@@ -2400,6 +2902,144 @@ endmodule
 """)
 
 
+def parallel_flux_position(text: str) -> str:
+    start=text.index('    wire        pos_exceeds_1x =')
+    end=text.index('    task automatic load_bit_timers',start)
+    text=text[:start]+"""    // Test the three possible rotational ranges in parallel. The previous
+    // implementation subtracted the track length twice in series and then
+    // checked the result again for BRAM clamping and read-ahead wrap.
+    wire [17:0] twice_track = {track_bit_count_17,1'b0};
+    wire [18:0] three_tracks = {1'b0,twice_track} + {2'b0,track_bit_count_17};
+    wire [17:0] position_plus_one = {1'b0,bit_position} + 18'd1;
+    wire [17:0] minus_one_track = {1'b0,bit_position} - {1'b0,track_bit_count_17};
+    wire [16:0] minus_two_tracks = bit_position - twice_track[16:0];
+    wire past_one = !minus_one_track[17];
+    wire past_two = {1'b0,bit_position} >= twice_track;
+    wire [16:0] effective_bit_position =
+        past_two ? minus_two_tracks : past_one ? minus_one_track[16:0] : bit_position;
+
+    // Calculate the lookahead byte in each candidate range before the range
+    // select; no increment of a late selected position remains.
+    wire [15:0] prebyte0={2'b00,bit_position[16:3]}+16'd1;
+    wire [15:0] prebyte1={2'b00,minus_one_track[16:3]}+16'd1;
+    wire [15:0] prebyte2={2'b00,minus_two_tracks[16:3]}+16'd1;
+    wire [15:0] prebyte=past_two ? prebyte2 : past_one ? prebyte1 : prebyte0;
+"""+text[end:]
+    start=text.index('    wire [15:0] byte_index =')
+    end=text.index('    wire [2:0]  bit_shift',start)
+    text=text[:start]+"""    // The 16-bit max byte address uses count[18:0]. If either upper
+    // bit [18:17] is set, the limit always covers a 17-bit position.
+    // Otherwise the effective address only reaches its bound past 3 lengths.
+    wire clamp_byte = TRACK_BIT_COUNT[18:17]==0 && track_bit_count_17!=0 &&
+                      {2'b0,bit_position} >= three_tracks;
+    wire [15:0] byte_index = TRACK_BIT_COUNT==0 ? 0 : clamp_byte ? max_byte_index : raw_byte_index;
+"""+text[end:]
+    start=text.index('    wire        wrap_next_bit =')
+    end=text.index('    // Skip position advance',start)
+    text=text[:start]+"""    wire wrap_next_bit = TRACK_BIT_COUNT!=0 &&
+        (position_plus_one=={1'b0,track_bit_count_17} || position_plus_one==twice_track ||
+         {1'b0,position_plus_one}>=three_tracks);
+    wire need_prefetch = about_to_advance && motor_spinning && TRACK_LOADED && (at_byte_end || wrap_next_bit);
+    // A prefetch without wrap is strictly within this track's last byte.
+    wire [15:0] prefetch_byte_index = (wrap_next_bit || TRACK_BIT_COUNT==0) ? 0 : prebyte;
+
+"""+text[end:]
+    text=text.replace("effective_bit_position + 1 >= track_bit_count_17","wrap_next_bit")
+    return text.replace("effective_bit_position+1>=track_bit_count_17","wrap_next_bit")
+
+def generate_track_length_geometry(ports: dict[str, str]) -> None:
+    # Introduce the optional double-sided track geometry path at the adapter interface.
+    flux=ports["flux_drive.sv"]
+    flux=replace(flux,"module flux_drive (","module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (\n    input wire [65:0] TRACK_LENGTH_SOURCES=66'd0,")
+    angular_start=flux.index("    wire [17:0] twice_track")
+    angular_end=flux.index("    task automatic load_bit_timers;",angular_start)
+    byte_start=flux.index("    wire [15:0] raw_byte_index",angular_end)
+    byte_end=flux.index("    wire [2:0]  bit_shift",byte_start)
+    wrap_start=flux.index("    wire wrap_next_bit =",byte_end)
+    wrap_end=flux.index("    wire need_prefetch =",wrap_start)
+    lookahead_start=flux.index("    wire [15:0] prefetch_byte_index =",wrap_end)
+    lookahead_end=flux.index(";",lookahead_start)+1
+    geometry="""    function automatic [49:0] angular_geometry(input logic [16:0] position, input logic [31:0] length);
+        logic [17:0] twice_track;
+        logic [18:0] three_tracks;
+        logic [17:0] position_plus_one;
+        logic [17:0] minus_one_track;
+        logic [16:0] minus_two_tracks;
+        logic past_one;
+        logic past_two;
+        logic [16:0] effective_position;
+        logic [15:0] prebyte0;
+        logic [15:0] prebyte1;
+        logic [15:0] prebyte2;
+        logic [15:0] prebyte;
+        logic [15:0] raw_byte_index;
+        logic [15:0] max_byte_index;
+        logic clamp_byte;
+        logic [15:0] byte_index;
+        logic wrap_next_bit;
+        logic [15:0] prefetch_byte_index;
+        begin
+            twice_track = {length[16:0],1'b0};
+            three_tracks = {1'b0,twice_track} + {2'b0,length[16:0]};
+            position_plus_one = {1'b0,position} + 18'd1;
+            minus_one_track = {1'b0,position} - {1'b0,length[16:0]};
+            minus_two_tracks = position - twice_track[16:0];
+            past_one = !minus_one_track[17];
+            past_two = {1'b0,position} >= twice_track;
+            effective_position = past_two ? minus_two_tracks : past_one ? minus_one_track[16:0] : position;
+            prebyte0 = {2'b00,position[16:3]}+16'd1;
+            prebyte1 = {2'b00,minus_one_track[16:3]}+16'd1;
+            prebyte2 = {2'b00,minus_two_tracks[16:3]}+16'd1;
+            prebyte = past_two ? prebyte2 : past_one ? prebyte1 : prebyte0;
+            raw_byte_index = {2'b00, effective_position[16:3]};
+            max_byte_index = (length > 0) ? 16'((length - 32'd1) >> 3) : 16'd0;
+            clamp_byte = length[18:17]==0 && length[16:0]!=0 &&
+                      {2'b0,position} >= three_tracks;
+            byte_index = length==0 ? 0 : clamp_byte ? max_byte_index : raw_byte_index;
+            wrap_next_bit = length!=0 &&
+        (position_plus_one=={1'b0,length[16:0]} || position_plus_one==twice_track ||
+         {1'b0,position_plus_one}>=three_tracks);
+            prefetch_byte_index = (wrap_next_bit || length==0) ? 0 : prebyte;
+            angular_geometry = {effective_position,byte_index,prefetch_byte_index,wrap_next_bit};
+        end
+    endfunction
+    wire [49:0] geometry;
+    generate if (SPLIT_TRACK_LENGTH) begin: g_selected_track_geometry
+        wire [49:0] cached_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[31:0]);
+        wire [49:0] pending_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[63:32]);
+        wire cached=TRACK_LENGTH_SOURCES[65],pending=TRACK_LENGTH_SOURCES[64];
+        assign geometry=(cached_geometry & {50{cached}}) | (pending_geometry & {50{pending}}) |
+                        ({bit_position,33'b0} & {50{!cached && !pending}});
+    end else begin: g_track_geometry
+        assign geometry=angular_geometry(bit_position,TRACK_BIT_COUNT);
+    end endgenerate
+    wire [16:0] effective_bit_position=geometry[49:33];
+    wire [15:0] byte_index=geometry[32:17],prefetch_byte_index=geometry[16:1];
+    wire wrap_next_bit=geometry[0];
+"""
+    ports["flux_drive.sv"]=flux[:angular_start]+geometry+flux[angular_end:byte_start]+flux[byte_end:wrap_start]+flux[wrap_end:lookahead_start]+flux[lookahead_end:]
+    woz=ports["woz_floppy_controller.sv"]
+    woz=replace(woz,"    output wire [31:0] bit_count,","    output wire [65:0] track_length_sources,\n    output wire [31:0] bit_count,")
+    woz=replace(woz,"    assign bit_count =", """    // Both candidate lengths feed the double-sided rotational arithmetic.
+    // The late ID comparison selects its result after the address calculation.
+    wire use_pending_length=!selected_track_match && is_loading && loading_matches_stable && (|trk_bit_count);
+    assign track_length_sources={woz_valid && !use_pending_length,woz_valid && use_pending_length,
+                                 trk_bit_count,selected_bit_count};
+    assign bit_count =""")
+    ports["woz_floppy_controller.sv"]=woz
+    iwm=replace(ports["iwm_woz.sv"],"module iwm_woz (","module iwm_woz #(parameter SPLIT_TRACK_LENGTH=0) (")
+    iwm=replace(iwm,"    input  [31:0]   WOZ_TRACK3_BIT_COUNT,","    input wire [65:0] WOZ_TRACK3_LENGTH_SOURCES=66'd0,\n    input  [31:0]   WOZ_TRACK3_BIT_COUNT,")
+    iwm=replace(iwm,"    input  [31:0]   WOZ_TRACK1_BIT_COUNT,","    input wire [65:0] WOZ_TRACK1_LENGTH_SOURCES=66'd0,\n    input  [31:0]   WOZ_TRACK1_BIT_COUNT,")
+    iwm=replace(iwm,"    flux_drive drive525 (","    flux_drive #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) drive525 (\n        .TRACK_LENGTH_SOURCES(WOZ_TRACK1_LENGTH_SOURCES),")
+    ports["iwm_woz.sv"]=replace(iwm,"    flux_drive drive35 (","    flux_drive #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) drive35 (\n        .TRACK_LENGTH_SOURCES(WOZ_TRACK3_LENGTH_SOURCES),")
+    iigs=ports["iigs.sv"]
+    iigs=replace(iigs,"parameter integer MAX_ACCEL_SPEED=6)","parameter integer MAX_ACCEL_SPEED=6, parameter SPLIT_TRACK_LENGTH=0)")
+    iigs=replace(iigs,"   input  [31:0]      WOZ_TRACK3_BIT_COUNT,","   input wire [65:0] WOZ_TRACK3_LENGTH_SOURCES=66'd0,\n   input  [31:0]      WOZ_TRACK3_BIT_COUNT,")
+    iigs=replace(iigs,"   input  [31:0]      WOZ_TRACK1_BIT_COUNT,","   input wire [65:0] WOZ_TRACK1_LENGTH_SOURCES=66'd0,\n   input  [31:0]      WOZ_TRACK1_BIT_COUNT,")
+    iigs=replace(iigs,"      .WOZ_TRACK1_BIT_COUNT(WOZ_TRACK1_BIT_COUNT),","      .WOZ_TRACK1_LENGTH_SOURCES(WOZ_TRACK1_LENGTH_SOURCES),\n      .WOZ_TRACK1_BIT_COUNT(WOZ_TRACK1_BIT_COUNT),")
+    ports["iigs.sv"]=replace(iigs,"  iwm_woz iwmc (","  iwm_woz #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) iwmc (\n      .WOZ_TRACK3_LENGTH_SOURCES(WOZ_TRACK3_LENGTH_SOURCES),")
+
+
 def outputs() -> dict[str, str]:
     result = {"iigs.sv": generate_fast_floppy_iigs(generate_iigs()), "vgc.sv": generate_vgc(), "adb.sv": generate_adb(),
             "hdd.sv": generate_hdd(), "prtc.sv": generate_prtc(), "bram.sv": generate_bram(),
@@ -2409,12 +3049,125 @@ def outputs() -> dict[str, str]:
             "es5503.sv": generate_es5503(), "scc8530.sv": generate_scc(),
             "rxuart.sv": generate_uart("rxuart"), "txuart.sv": generate_uart("txuart"),
             "P65C816.sv": generate_cpu(), "mcode.sv": generate_mcode(),
+            "AddSubBCD.sv": generate_addsub_bcd(), "ALU.sv": generate_alu(),
             "zipgs_regs.sv": generate_zipgs(), "sound.sv": generate_sound(), "soundglu.sv": generate_soundglu(),
             "flux_drive.sv": generate_flux_drive(), "iwm_flux.sv": generate_iwm_flux(),
             "iwm_woz.sv": generate_iwm_woz(), "mmu.sv": generate_mmu(),
             "smartport_dev.sv": upstream('rtl/smartport_dev.v')}
     for name in ('iwm_woz','iwm_flux','flux_drive','woz_floppy_controller','smartport_dev'):
         result[name+'.sv']=generate_enabled_floppy(result[name+'.sv'],name)
+    result["flux_drive.sv"]=parallel_flux_position(result["flux_drive.sv"])
+    generate_track_length_geometry(result)
+
+    # Publish each memory-to-sector DMA byte before the gated native RAM edge.
+    # The controller still writes the sector RAM at its original phi0 strobe.
+    hdd=replace(result["hdd.sv"], "parameter EXTERNAL_BUS=0", "parameter EXTERNAL_BUS=0, parameter STAGE_DMA_DATA=0")
+    hdd=replace(hdd, "input CLK_14M,phi0,", "input [7:0] dma_read_data=8'd0, input CLK_14M,phi0,")
+    result["hdd.sv"]=replace(hdd, ".data_b(D_IN)", ".data_b(STAGE_DMA_DATA ? dma_read_data : D_IN)")
+    iigs=replace(result["iigs.sv"], "    hdd #(.EXTERNAL_BUS(EXTERNAL_CPU)) hdd(", """    reg [7:0] hdd_dma_read_q;
+    always @(posedge CPU_CLK)
+        if (EXTERNAL_CPU && hdd_dma && !NATIVE_EDGE) hdd_dma_read_q<=cpu_din;
+    hdd #(.EXTERNAL_BUS(EXTERNAL_CPU),.STAGE_DMA_DATA(EXTERNAL_CPU)) hdd(
+        .dma_read_data(hdd_dma_read_q),""")
+    # Peripheral writes need only the CPU or HDD write driver. The original
+    # bidirectional bus also carries memory and SCC data during DMA reads.
+    # Keep those read drivers connected to HDD and all other read consumers.
+    iigs=replace(iigs,"  // IO side effects (reset, write, address-sensitive)", """  wire [7:0] io_write_data = EXTERNAL_CPU ? cpu_bus_write_byte : dout;
+
+  // IO side effects (reset, write, address-sensitive)""")
+    start=iigs.index("      if (we)\n        // write")
+    end=iigs.index("      else\n        begin\n          // read",start)
+    writes=iigs[start:end]
+    writes=re.sub(r'("[^"\n]*"|//[^\n]*$)|\bdout\b',
+                  lambda m:m[1] if m[1] is not None else "io_write_data",writes,flags=re.MULTILINE)
+    result["iigs.sv"]=iigs[:start]+writes+iigs[end:]
+
+    cpu=result["P65C816.sv"]
+    cpu=replace(cpu,'parameter SPLIT_READ=0','parameter SPLIT_READ=0, STAGE_ADDRESS=0')
+    cpu=replace(cpu,'   input DIN_USE_L0=0,','   input DIN_USE_L0=0,\n   output ADDRESS_READY,')
+    cpu=replace(cpu,'   assign A_OUT={bank,word_addr,quick_low};', """   wire [23:0] full_addr={bank,word_addr,quick_low};
+   if (STAGE_ADDRESS) begin : g_staged_address
+      // Program fetches and unadjusted data addresses feed the bus directly.
+      // For an increment, stack or vector cycle, the memory system waits for
+      // the complete address register before it begins a transaction.
+      wire direct=low_mode[0] || low_mode[4] || (low_mode[1] && (!bank_mode[2] || !AA[16]));
+      // A carried AB:AA is deliberately unready on its first edge. The
+      // stalled edge samples its bank. A ready first edge always uses AB;
+      // every held edge uses the bank of that same, stable transaction.
+      // The carry never selects the 24-bit address before the L0 lookup.
+      reg captured;
+      reg [7:0] held_long_bank;
+      always @(posedge CLK) held_long_bank<=AA[16] ? AB+8'd1 : AB;
+      wire [7:0] selected_ab=captured ? held_long_bank : AB;
+      wire [7:0] direct_bank=({8{bank_mode[0]}} & PBR) |
+          ({8{bank_mode[1]}} & DBR) | ({8{bank_mode[2]}} & selected_ab);
+      wire direct_offset_mode=low_mode[0] || low_mode[1] || low_mode[4];
+      wire [15:0] direct_offset=({16{low_mode[0]}} & PC) |
+          ({16{low_mode[1]}} & AA[15:0]) | ({16{low_mode[4]}} & DX);
+      reg [23:0] computed_addr;
+      // A raw AB:AA access with idle address-generator controls leaves AA,
+      // its bank carry and AB intact. While that byte is on the direct bus,
+      // its registered neighbor can serve the following AB:AA+1 cycle.
+      wire first_long_byte = low_mode[1] && bank_mode[2] && !AA[16] &&
+          MC.ADDR_CTRL==0 && !MC.IND_CTRL[1];
+      reg previous_long_byte;
+      always @(posedge CLK or negedge RST_N)
+         if (!RST_N) previous_long_byte<=0;
+         else previous_long_byte<=first_long_byte;
+      wire next_long_byte=previous_long_byte && low_mode[2] && bank_mode[2];
+      wire [7:0] neighbor_bank=(&AA[15:0]) ? AB+8'd1 : AB;
+      always @(posedge CLK)
+         computed_addr<=first_long_byte ? {neighbor_bank,aa1} : full_addr;
+      always @(posedge CLK or negedge RST_N)
+         if (!RST_N) captured<=0;
+         else captured<=!CE;
+      assign ADDRESS_READY=direct || captured || next_long_byte;
+      assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} : computed_addr;
+   end else begin
+      assign ADDRESS_READY=1;
+      assign A_OUT=full_addr;
+   end""")
+    cpu=replace(cpu,'if (RST_N && A_OUT != ADDR_BUS)','if (RST_N && ADDRESS_READY && A_OUT != ADDR_BUS)')
+    result["P65C816.sv"]=cpu
+    iigs=result["iigs.sv"]
+    iigs=replace(iigs,'parameter SPLIT_READ=0','parameter STAGE_CPU_ADDRESS=0, parameter SPLIT_READ=0')
+    iigs=replace(iigs,'output cpu_fast_cycle,','output cpu_fast_cycle,\noutput cpu_address_ready,')
+    iigs=replace(iigs,'logic               cpu_we_n;','wire cpu_we_raw_n;\n  wire cpu_we_n=cpu_we_raw_n || !cpu_address_ready;')
+    iigs=replace(iigs,'assign valid = cpu_vpa | cpu_vda;','assign valid = cpu_address_ready && (cpu_vpa || cpu_vda);')
+    iigs=replace(iigs,'assign cpu_valid = cpu_vpa | cpu_vda | hdd_dma;','assign cpu_valid = valid || hdd_dma;')
+    iigs=replace(iigs,'P65C816 #(.SPLIT_READ(SPLIT_READ)) cpu(','P65C816 #(.SPLIT_READ(SPLIT_READ),.STAGE_ADDRESS(STAGE_CPU_ADDRESS)) cpu(\n              .ADDRESS_READY(cpu_address_ready),')
+    iigs=replace(iigs,'.WE(cpu_we_n),','.WE(cpu_we_raw_n),')
+    iigs=replace(iigs,"output cpu_address_ready,","output cpu_address_ready,\noutput cpu_program_read,")
+    iigs=replace(iigs,"assign cpu_valid = valid || hdd_dma;",
+                 "assign cpu_program_read = cpu_address_ready && cpu_vpa && cpu_we_n && !hdd_dma;\nassign cpu_valid = valid || hdd_dma;")
+    result["iigs.sv"]=iigs
+    woz=result["woz_floppy_controller.sv"]
+    woz=replace(woz,"    parameter BRAM_ADDR_WIDTH =", """    // The IIgs adapter drains each asserted drive write on a backend edge.
+    // Other users may pause a write by withholding the bit-clock enable.
+    parameter DRAINED_BIT_WRITES=0,
+    parameter BRAM_ADDR_WIDTH =""")
+    woz=woz.replace(".wren_b(BIT_CLOCK_ENABLE && mapped_bit_we",
+                    ".wren_b((DRAINED_BIT_WRITES || BIT_CLOCK_ENABLE) && mapped_bit_we")
+    result["woz_floppy_controller.sv"]=woz
+    iigs=result["iigs.sv"]
+    # External HDD sector RAM takes its DMA read data from the staged byte.
+    # Only host register writes consume the regular input in that mode.
+    result["iigs.sv"]=replace(iigs,".D_IN(dout),\n        .D_OUT(HDD_DO)",
+        ".D_IN(EXTERNAL_CPU ? cpu_bus_write_byte : dout),\n        .D_OUT(HDD_DO)")
+    iigs=result["iigs.sv"]
+    iigs=replace(iigs,"output cpu_fast_cycle,", """output cpu_fast_cycle,
+output cpu_read_cycle, cpu_ddr_read, cpu_ddr_write,""")
+    iigs=replace(iigs,"assign cpu_memory_cycle = cpu_valid", """// These grants apply only to the CPU. DMA retains its physical MMU
+// request and can never advance the CPU or the virtual disk timeline.
+assign cpu_read_cycle = valid && cpu_we_n;
+assign cpu_ddr_read = cpu_read_cycle && cpu_ddr_request;
+assign cpu_ddr_write = valid && !cpu_we_n && cpu_direct_ram && !cpu_mega2_bank;
+assign cpu_memory_cycle = cpu_valid""")
+    result["iigs.sv"]=iigs
+    iigs=replace(result["iigs.sv"],"parameter STAGE_CPU_ADDRESS=0",
+                 "parameter EXCLUSIVE_IWM_BUS=0, parameter STAGE_CPU_ADDRESS=0")
+    result["iigs.sv"]=replace(iigs,"(NATIVE_COMMIT && !hdd_dma && NATIVE_EDGE)",
+        "(NATIVE_COMMIT && (EXCLUSIVE_IWM_BUS || !hdd_dma) && NATIVE_EDGE)")
     return result
 
 def main() -> int:

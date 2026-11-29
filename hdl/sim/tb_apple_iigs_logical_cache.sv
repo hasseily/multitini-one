@@ -28,6 +28,7 @@ module tb_apple_iigs_logical_cache;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    wire clk28_source=1'b0; // Reserved signal is exercised in the native clock bench.
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -121,8 +122,8 @@ module tb_apple_iigs_logical_cache;
 
     // Check the invariants that allow raw cached data to bypass MMU decoding.
     always @(posedge core_clk) if(!reset && !dut.machine_reset && !dut.hdd_dma)begin
-        if(dut.cpu_valid && dut.cpu_memory_cycle && dut.physical_addr[2:0]!==dut.cpu_logical_addr[2:0])
-            $fatal(1,"Raw/physical word offset differs");
+        if(dut.cpu_valid && dut.cpu_memory_cycle && dut.physical_addr[5:0]!==dut.cpu_logical_addr[5:0])
+            $fatal(1,"Raw/physical L0 index or byte offset differs");
         if(dut.l0_hit && dut.cpu_local_read)$fatal(1,"Raw cache hit overlaps local register");
     end
     bit config_rom=0;
@@ -214,6 +215,16 @@ module tb_apple_iigs_logical_cache;
         read_byte(24'h001000,8'h44);
         write_byte(24'h00c002,0);read_byte(24'h001000,8'h33);
         mark("RAMRD main/aux alias");
+        // Two logical banks now name the same memory. The second access
+        // warms the CPU's raw cache at 00:1000 before the write via 01:1000.
+        write_byte(24'h00c003,0);read_byte(24'h001000,8'h44);read_byte(24'h001000,8'h44);
+        write_byte(24'h011000,8'h71);read_byte(24'h001000,8'h71);
+        write_byte(24'h011000,8'h44);read_byte(24'h001000,8'h44);
+        write_byte(24'h00c002,0);read_byte(24'h001000,8'h33);
+        memory[24'h021118>>3]=64'h1212121212121212;
+        read_byte(24'h021118,8'h12);read_byte(24'h021118,8'h12);
+        write_byte(24'h021118,8'hd6);read_byte(24'h021118,8'hd6);
+        mark("writes invalidate self-modified RAM and the auxiliary bank alias");
         // IOLC inhibit maps every vector lane to RAM, including native IRQ.
         write_byte(24'h00c035,8'h7f);
         memory[24'h00ffe8>>3]=64'h5555555555555555;
@@ -261,7 +272,7 @@ module tb_apple_iigs_logical_cache;
         config_rom=0;packet(8'h43,16,6);
         read_byte(24'hffe000,8'h99);
         mark("hot ROM1/ROM3 config selection");
-        if(cases!=7)$fatal(1,"mapping coverage mismatch");
+        if(cases!=8)$fatal(1,"mapping coverage mismatch");
         $display("PASS: raw logical mapping total=%0d",cases);
         $finish;
     end

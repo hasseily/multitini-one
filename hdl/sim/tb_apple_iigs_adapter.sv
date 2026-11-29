@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Exercise the complete production adapter with original synthetic 65816
 // programs and the reproducibly assembled, licensed HDD slot ROM.
 module tb_apple_iigs_adapter;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,7 +27,71 @@ module tb_apple_iigs_adapter;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
     multitini_apple_iigs_adapter dut(.*);
+    // Resolve each physical bus response and retire/drive gate independently
+    // using the original coherent-cache stall, including the first miss.
+    reg held_read=0;
+    reg [23:3] held_word;
+    always @(posedge core_clk)begin
+        held_read<=!reset && !dut.machine_reset && !dut.machine_reset_raw && !pause_request &&
+            !dut.pixel_ce && !dut.hdd_dma && !dut.loader_valid && !dut.config_commit && !dut.invalidate &&
+            dut.cpu_valid && !dut.bus_write && !dut.cpu_ce;
+        held_word<=dut.physical_addr[23:3];
+    end
+    wire live_hit=dut.cache_disable ? dut.cache_i.bypass_hit : dut.cache_i.hit;
+    wire legal_read=held_read && held_word==dut.physical_addr[23:3] && live_hit;
+    wire await_read=dut.cpu_memory_cycle && !dut.bus_write && !dut.l0_hit && !legal_read;
+    wire ref_fast_stall=dut.cache_stall || await_read;
+    wire ref_floppy_cpu_stall=!dut.cpu_address_ready || ref_fast_stall || pause_request || dut.machine_reset_raw ||
+        dut.machine_reset || dut.hdd_dma || dut.floppy_backend_cpu_hold;
+    wire ref_virtual_stall=ref_floppy_cpu_stall || dut.floppy_backend_wait ||
+        (dut.fast_floppy_active && dut.native_path && dut.native_io_virtual_age>=14);
+    wire ref_disk_ce=dut.machine_i.fast_floppy_clock_active ? (dut.legacy_tick && !ref_virtual_stall) : dut.pixel_ce;
+    wire ref_iwm_reply=dut.floppy_iwm_owned && dut.floppy_iwm_replied && ref_disk_ce;
+    wire ref_fast_response=!dut.native_pending && !dut.native_path && !dut.floppy_iwm_owned && !dut.cpu_floppy_access &&
+        (dut.cpu_slowram_read ? dut.cpu_slowram_ready : (!dut.cpu_valid || dut.cpu_local_read || dut.l0_hit || !ref_fast_stall)) &&
+        !(dut.bus_write && dut.cpu_slowram_pending && dut.pixel_ce);
+    wire ref_cpu_ce=dut.cpu_address_ready && !dut.machine_reset && !dut.machine_reset_raw && !pause_request && !dut.hdd_dma &&
+        !(dut.floppy_clock_active && ref_floppy_cpu_stall) &&
+        (dut.native_response || ref_iwm_reply || (ref_fast_response && dut.cpu_cooldown==0 &&
+         (dut.legacy_tick || (dut.cpu_speed==7 && !dut.cpu_floppy_guard && !dut.cpu_floppy_access))));
+    wire ref_tag_hit=dut.cache_i.lookup_tag[dut.cache_i.TAG_BITS] &&
+        dut.cache_i.lookup_tag[dut.cache_i.TAG_BITS-1:0]==dut.physical_addr[23:dut.cache_i.INDEX_BITS+5];
+    wire ref_l1_hit=!dut.cache_i.victim_lookup && dut.cache_i.initialized && dut.cache_i.lookup_match && dut.cache_i.lookup_tag_ok &&
+        dut.cache_i.lookup_data_ok && ref_tag_hit && !dut.cache_i.rs_valid && !dut.cache_i.commit_staged;
+    always @(posedge core_clk) if(!reset) begin
+        if(dut.cache_i.hit!==ref_l1_hit) $fatal(1,"registered cache tag result mismatch");
+        if(!dut.hdd_dma && !dut.bus_write && !pause_request && !dut.machine_reset && !dut.machine_reset_raw &&
+           !dut.invalidate && !dut.config_commit && dut.cpu_valid && dut.cpu_memory_cycle && dut.fast_l1_hit!==legal_read)
+            $fatal(1,"held read disagrees with physical lookup at %h",dut.physical_addr);
+        if({ref_cpu_ce,ref_disk_ce}!=={dut.cpu_ce,dut.floppy_engine_ce})
+            $fatal(1,"CPU or floppy tick mismatch at %h",dut.cpu_logical_addr);
+    end
+
+    integer dma_byte_checks=0;
+    always @(posedge dut.clk14) begin
+        if(!dut.machine_reset && dut.machine_i.hdd.a2_ram_we && dut.machine_i.hdd.phi0)begin
+            if(!dut.hdd_dma || dut.machine_i.hdd_dma_we ||
+               dut.machine_i.hdd.dma_read_data!==dut.machine_i.dout)
+                $fatal(1,"DMA sector RAM byte differs at physical %h",dut.physical_addr);
+            dma_byte_checks++;
+        end
+    end
+    final $display("SECTOR_DMA_BYTES %d",dma_byte_checks);
+    // On every active write the CPU and HDD-DMA source must agree with
+    // the bidirectional bus. DMA reads still bring the guest byte into HDD.
+    always @(posedge dut.clk14) if(!dut.machine_reset && dut.machine_i.bus_phi2) begin
+        if(dut.machine_i.we && dut.machine_i.zipgs.wr_data!==dut.machine_i.dout)
+            $fatal(1,"ZipGS CPU/DMA write byte changed");
+        if(dut.machine_i.we && dut.machine_i.hdd.D_IN!==dut.machine_i.dout)
+            $fatal(1,"HDD register write byte changed");
+    end
+    // A raw drive write strobe can select the track RAM address on every
+    // enabled backend edge. Both the RAM and dirty flags hold on other edges.
+    always @(posedge core_clk)
+        if(!reset && dut.floppy_backend_ce && !(dut.floppy_engine_ce || dut.floppy_write_drain))
+            $fatal(1,"WOZ backend sampled a write outside the native or drain window");
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
     integer delay_count=0,writes=0;
@@ -227,18 +291,21 @@ module tb_apple_iigs_adapter;
     task native_eject(input bit writing);
         begin
             // Force only the native core output boundary. Adapter wiring and
-            // phase1 capture must forward this full CLK_14M pulse correctly.
-            @(negedge core_clk);
+            // Hold from one native edge to the next so this fixture reproduces a
+            // full pulse at any ratio of primary to native clocks.
+            @(posedge dut.clk14);@(negedge core_clk);
             force dut.machine_i.drive35_eject_req=1'b1;
             if(writing)begin
-                force dut.machine_i.WOZ_TRACK3_BIT_WE=1'b1;
+                // Drive the producer so the same strobe also asserts its
+                // real pending-write indication at the adapter boundary.
+                force dut.machine_i.iwmc.drive35.WRITE_WE_OUT=1'b1;
                 force dut.machine_i.WOZ_TRACK3_BIT_WR_ADDR=16'd37;
                 force dut.machine_i.WOZ_TRACK3_BIT_DATA_IN=8'ha5;
             end
-            repeat(4)@(negedge core_clk);
+            @(posedge dut.clk14);@(negedge core_clk);
             release dut.machine_i.drive35_eject_req;
             if(writing)begin
-                release dut.machine_i.WOZ_TRACK3_BIT_WE;
+                release dut.machine_i.iwmc.drive35.WRITE_WE_OUT;
                 release dut.machine_i.WOZ_TRACK3_BIT_WR_ADDR;
                 release dut.machine_i.WOZ_TRACK3_BIT_DATA_IN;
             end
@@ -280,10 +347,20 @@ module tb_apple_iigs_adapter;
     endtask
 `include "tb_apple_iigs_native_woz_cases.sv"
 `include "tb_apple_iigs_smartport_cases.sv"
+    // The former live IWM bus must agree on every participating edge.
+    always @(posedge core_clk) if(!dut.reset && !dut.machine_reset &&
+            dut.machine_i.iwm_bus_commit && !dut.floppy_iwm_owned) begin
+        if(dut.machine_i.iwm_bus_select !== dut.machine_i.iwm_device_select)
+            $fatal(1,"native IWM selection changed on committed bus");
+        if(dut.machine_i.iwm_bus_select &&
+           {dut.machine_i.native_iwm_addr_q,dut.machine_i.native_iwm_read_q,dut.machine_i.native_iwm_data_q} !==
+           {dut.machine_i.cpu_addr[7:0],dut.machine_i.cpu_we_n,dut.machine_i.cpu_dout})
+            $fatal(1,"native IWM transaction changed on committed bus");
+    end
     initial begin
         if(!$value$plusargs("HDD_ROM=%s",rom_path))$fatal(1,"licensed HDD ROM fixture required");
         $readmemh(rom_path,hdd_rom);
-        for(integer speed=0;speed<7;speed=speed+1)begin
+        for(integer speed=0;speed<8;speed=speed+1)begin
             memory[24'h020000>>3]=0;
             start_machine(0,speed);wait_stopped();
             if(dut.machine_i.accel_cfg_speed!=speed)$fatal(1,"requested accelerator setting did not apply");
@@ -292,7 +369,7 @@ module tb_apple_iigs_adapter;
         end
         for(integer bypass_mode=0;bypass_mode<2;bypass_mode++)begin
         disk_bypass=bypass_mode!=0;
-        start_machine(1,6);wait_media(0);packet(8'h48,512,0);complete(0);
+        start_machine(1,7);wait_media(0);packet(8'h48,512,0);complete(0);
         wait_media(1);receive_sector();
         complete(32'h27);wait_stopped();
         if(dut.sd_ack[0] || media_request_valid || dut.machine_i.hdd.reg_status!=8'h27)
@@ -301,9 +378,9 @@ module tb_apple_iigs_adapter;
             $fatal(1,"HDD read DMA memory mismatch at byte %0d",i);
         $display("PASS: complete HDD read/write DMA, every sector byte, failed-write completion and native RAM coherence");
         end
-        smartport_machine_checks(0,0);smartport_machine_checks(6,0);smartport_machine_checks(6,1);
+        smartport_machine_checks(0,0);smartport_machine_checks(7,0);smartport_machine_checks(7,1);
         smartport_reset_checks();
-        smartport_rom_call_checks(0);smartport_rom_call_checks(6);
+        smartport_rom_call_checks(0);smartport_rom_call_checks(7);
         smartport_metadata_checks();
         for(integer i=0;i<2560;i=i+1)woz_image[i]=0;
         woz_u32(0,32'h325a4f57);woz_u32(4,32'h0a0d0aff);
@@ -320,7 +397,8 @@ module tb_apple_iigs_adapter;
         complete(4);repeat(100)@(negedge core_clk);
         if(!dut.mounted[2] || !dut.woz_dirty[0] || !dut.eject_pending[2] ||
             !dut.sd_ack[2] || !dut.machine_i.DISK_READY[2] || !media_state_dirty)
-            $fatal(1,"failed native eject write discarded the mounted dirty image");
+            $fatal(1,"failed native eject write lost state mounted=%b dirty=%b eject=%b ack=%b ready=%b media_dirty=%b",
+                    dut.mounted[2],dut.woz_dirty[0],dut.eject_pending[2],dut.sd_ack[2],dut.machine_i.DISK_READY[2],media_state_dirty);
         wait_woz_write();receive_woz_sector();complete(0);wait_native_empty();
         $display("PASS: native 3.5 eject, simultaneous final track write, exact dirty-block retry, ACK retention and media-present removal");
         $finish;

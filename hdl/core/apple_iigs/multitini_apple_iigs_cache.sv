@@ -20,8 +20,8 @@
 // accepted on memory_valid && memory_ready. memory_burst=1 is a 4-beat read
 // of the 32-byte-aligned line; otherwise one 64-bit beat. A read returns one
 // memory_rvalid per beat in ascending order; a write returns one memory_rvalid
-// after DDR acknowledged it. memory_busy is registered and is 0 only when no
-// posted write and no memory transaction remains.
+// after DDR acknowledged it. memory_busy comes from registered state and is
+// 0 only when no posted write and no memory transaction remains.
 module multitini_apple_iigs_cache #(
     parameter integer INDEX_BITS=10,
     parameter integer WB_BITS=2
@@ -37,6 +37,11 @@ module multitini_apple_iigs_cache #(
     output wire [7:0] bus_rdata,
     output wire [63:0] bus_rword,
     output wire stall,
+    output wire cache_available,write_available,read_available,
+    output wire [23:3] read_word_addr,
+    output wire ahead_available,
+    output reg [63:0] ahead_data,
+
     output reg fault,
     output reg [31:0] hits,misses,wait_cycles,
     input wire loader_valid,loader_write,
@@ -55,7 +60,7 @@ module multitini_apple_iigs_cache #(
     input wire memory_ready,
     input wire [63:0] memory_rdata,
     input wire memory_rvalid,memory_fault,
-    output reg memory_busy
+    output wire memory_busy
 );
     localparam integer LINES=1<<INDEX_BITS;
     localparam integer WORDS=LINES*4;
@@ -99,16 +104,28 @@ module multitini_apple_iigs_cache #(
     reg [WB_BITS-1:0] wb_head,wb_tail;
     reg [WB_BITS:0] wb_count;
     localparam IDLE=0,SEND=1,WAIT=2,SETTLE=3;
+    // A newly retired store is already in rs_valid. A new DDR request is
+    // already in SEND. The tail preserves the busy cycle after a drain.
+    // All three terms are on this clock, as is the DDR bridge's busy sampler.
+    reg busy_tail;
+    assign memory_busy=busy_tail || rs_valid || state==SEND;
     wire initialized=sweep[INDEX_BITS];
+    // The second BRAM port inspects the word after the last demand lookup.
+    // A prediction can be used only if the live word matches that lookup.
+    wire [23:3] ahead_word={lookup_addr[23:8],lookup_addr[7:3]+5'd1};
     wire lookup_match=lookup_addr==bus_addr[23:3];
-    wire tag_hit=lookup_tag[TAG_BITS] && lookup_tag[TAG_BITS-1:0]==bus_addr[23:INDEX_BITS+5];
     // A CPU write and the lookup both capture the same bus address on the
     // retire edge, so while the slot is valid a matching lookup can only be
     // the just-written word: block every hit for that one cycle. A staged
     // DMA retirement loads the slot only at the end of its cycle, after a
     // lookup that may hold the same word: block hits on that cycle too.
-    wire hit=initialized && lookup_match && lookup_tag_ok && lookup_data_ok && tag_hit && !rs_valid &&
-        !commit_staged;
+    // The old line is unavailable from miss launch until its replacement
+    // finishes. Both addresses are registered. The tag RAM itself only
+    // needs to be written on the final beat or during the reset sweep.
+    wire victim_lookup=txn_fill && pending_addr[INDEX_BITS+4:5]==lookup_addr[INDEX_BITS+4:5];
+    wire lookup_resident=!victim_lookup && initialized && lookup_tag_ok && lookup_data_ok && !rs_valid &&
+        lookup_tag[TAG_BITS] && lookup_tag[TAG_BITS-1:0]==lookup_addr[23:INDEX_BITS+5];
+    wire hit=lookup_match && lookup_resident && !commit_staged;
     // A primary-clock CPU may consume adjacent bytes on consecutive edges.
     // Retirement invalidates the live token immediately; the staged token
     // alone would survive one more lookup edge and authorize a second read.
@@ -123,6 +140,12 @@ module multitini_apple_iigs_cache #(
     // flight, and no staged DMA retirement owning this cycle.
     wire wb_space=rs_valid ? wb_count<WB_DEPTH-1 : wb_count<WB_DEPTH;
     wire write_ok=wb_space && !txn_read && !commit_staged;
+    // The lookup tag and lookup address came from the same edge. A matching
+    // live word therefore only needs comparison to this registered address.
+    assign cache_available=initialized && !fault && !loader_valid && !owner_loader;
+    assign write_available=write_ok;
+    assign read_word_addr=bypass ? bypass_addr_q : lookup_addr;
+    assign read_available=!commit_staged && (bypass ? (bypass_valid && bypass_valid_q && bypass_addr_q==lookup_addr) : lookup_resident);
     assign stall=!initialized || fault || (bus_valid && (bus_write ? !write_ok :
         !(bypass ? bypass_hit : hit))) || loader_valid || owner_loader;
     assign bus_rdata=bypass ? bypass_data_q[bus_addr[2:0]*8+:8] : lookup_data[bus_addr[2:0]*8+:8];
@@ -135,7 +158,9 @@ module multitini_apple_iigs_cache #(
     wire [23:0] enq_addr=enq_staged ? stage_addr : bus_addr;
     wire [7:0] enq_byte=enq_staged ? stage_byte : bus_wdata;
     // Slot processing, one cycle after retirement, from registers only.
-    wire [TAG_BITS:0] rs_tag=tags[rs_addr[INDEX_BITS+4:5]];
+    wire [INDEX_BITS-1:0] side_tag_addr=rs_valid ? rs_addr[INDEX_BITS+4:5] :
+        ahead_word[INDEX_BITS+4:5];
+    wire [TAG_BITS:0] rs_tag=tags[side_tag_addr];
     wire rs_hit=rs_tag[TAG_BITS] && rs_tag[TAG_BITS-1:0]==rs_addr[23:INDEX_BITS+5];
     wire launch_write=state==IDLE && !fault && !wb_empty;
     // Reads and loader requests start only with no posted write left. A
@@ -166,18 +191,29 @@ module multitini_apple_iigs_cache #(
     wire [63:0] bram_wdata=fill_beat ? memory_rdata : {8{rs_byte}};
     wire [7:0] bram_wbe=fill_beat ? 8'hff : 8'b1<<rs_addr[2:0];
     wire fill_set=fill_last && fill_ok && !memory_fault && !invalidate;
-    wire tag_we=!initialized || fill_last || launch_read && !bypass;
-    wire [INDEX_BITS-1:0] tag_waddr=!initialized ? sweep[INDEX_BITS-1:0] :
-        fill_last ? pending_addr[INDEX_BITS+4:5] : bus_addr[INDEX_BITS+4:5];
+    wire tag_we=!initialized || fill_last;
+    wire tag_change=tag_we || (launch_read && !bypass);
+    wire [INDEX_BITS-1:0] tag_waddr=!initialized ? sweep[INDEX_BITS-1:0] : pending_addr[INDEX_BITS+4:5];
     wire [TAG_BITS:0] tag_wdata=initialized && fill_last && fill_set ? {1'b1,pending_addr[23:INDEX_BITS+5]} : 0;
     // Simple dual-port block RAM with byte-lane write enables.
     always @(posedge clk)begin
         if(lookup_tick)lookup_data<=data[bus_addr[WORD_BITS+2:3]];
     end
+    wire [WORD_BITS-1:0] side_addr=bram_we ? bram_waddr : ahead_word[WORD_BITS+2:3];
+    reg ahead_sample;
+    reg [TAG_BITS:0] ahead_tag;
+    reg [TAG_BITS-1:0] ahead_expected;
     always @(posedge clk)begin
+        ahead_data<=data[side_addr];
         for(integer lane=0;lane<8;lane=lane+1)
-            if(bram_we && bram_wbe[lane])data[bram_waddr][lane*8+:8]<=bram_wdata[lane*8+:8];
+            if(bram_we && bram_wbe[lane])data[side_addr][lane*8+:8]<=bram_wdata[lane*8+:8];
+        ahead_tag<=rs_tag;
+        ahead_expected<=ahead_word[23:INDEX_BITS+5];
+        ahead_sample<=lookup_match && !bram_we && !rs_valid &&
+            !tag_we && !txn_fill && !bypass && !reset && !invalidate;
     end
+    assign ahead_available=ahead_sample && ahead_tag[TAG_BITS] &&
+        ahead_tag[TAG_BITS-1:0]==ahead_expected && !rs_valid && !commit_staged && !txn_fill;
     always @(posedge clk)begin
         // CPU changes its bus on primary phase3. The phase1 lookup gives
         // that combinational bus two primary periods to settle, then gives
@@ -193,16 +229,16 @@ module multitini_apple_iigs_cache #(
         if(reset)begin
             state<=IDLE;sweep<=0;fault<=0;owner_loader<=0;txn_write<=0;txn_fill<=0;fill_ok<=0;beat<=0;
             bypass_valid<=0;hits<=0;misses<=0;wait_cycles<=0;
-            memory_addr<=0;memory_write<=0;memory_wdata<=0;memory_wstrb<=0;memory_burst<=0;memory_busy<=0;
+            memory_addr<=0;memory_write<=0;memory_wdata<=0;memory_wstrb<=0;memory_burst<=0;busy_tail<=0;
             pending_addr<=0;bypass_addr<=0;bypass_data<=0;
             lookup_tag_ok<=0;lookup_data_ok<=0;
             stage_valid<=0;stage_addr<=0;stage_byte<=0;
             rs_valid<=0;rs_addr<=0;rs_byte<=0;
             wb_head<=0;wb_tail<=0;wb_count<=0;
         end else begin
-            if(lookup_tick)begin lookup_tag_ok<=!tag_we;lookup_data_ok<=!bram_we;end
+            if(lookup_tick)begin lookup_tag_ok<=!tag_change;lookup_data_ok<=!bram_we;end
             else begin
-                if(tag_we)lookup_tag_ok<=0;
+                if(tag_change)lookup_tag_ok<=0;
                 if(bram_we)lookup_data_ok<=0;
             end
             if(commit_staged)stage_valid<=0;
@@ -239,20 +275,32 @@ module multitini_apple_iigs_cache #(
             // After a sticky fault the machine is held until reload, so its
             // posted writes are dropped: memory_busy then clears as soon as
             // any DDR transaction already in flight has completed.
-            memory_busy<=state!=IDLE || (!fault && (!wb_empty || rs_valid || enq || launch_loader || launch_read));
+            busy_tail<=state!=IDLE || (!fault && (!wb_empty || rs_valid));
+            // Capture the prospective command throughout IDLE. Only SEND
+            // advertises it, and the payload stays stable until accepted.
+            // A bus read can launch only when its registered lookup matches.
+            if(state==IDLE)begin
+                pending_addr<={lookup_addr,3'b000};
+                if(!wb_empty)begin
+                    memory_addr<={wb_addr[wb_head],3'b000};memory_write<=1;memory_burst<=0;
+                    memory_wdata<=wb_data[wb_head];memory_wstrb<=wb_strb[wb_head];
+                end else if(loader_valid)begin
+                    memory_addr<=loader_addr;memory_write<=loader_write;memory_burst<=0;
+                    memory_wdata<=loader_wdata;memory_wstrb<=loader_wstrb;
+                end else begin
+                    memory_addr<={lookup_addr[23:5],bypass ? lookup_addr[4:3] : 2'b00,3'b000};
+                    memory_write<=0;memory_burst<=!bypass;memory_wdata<=0;memory_wstrb<=0;
+                end
+            end
             case(state)
                 IDLE:if(launch_write)begin
                     owner_loader<=0;txn_write<=1;txn_fill<=0;
-                    memory_addr<={wb_addr[wb_head],3'b000};memory_write<=1;memory_burst<=0;
-                    memory_wdata<=wb_data[wb_head];memory_wstrb<=wb_strb[wb_head];state<=SEND;
+                    state<=SEND;
                 end else if(launch_loader)begin
-                    owner_loader<=1;txn_write<=0;txn_fill<=0;memory_addr<=loader_addr;memory_burst<=0;
-                    memory_write<=loader_write;memory_wdata<=loader_wdata;memory_wstrb<=loader_wstrb;
+                    owner_loader<=1;txn_write<=0;txn_fill<=0;
                     state<=SEND;bypass_valid<=0;
                 end else if(launch_read)begin
-                    owner_loader<=0;txn_write<=0;txn_fill<=!bypass;fill_ok<=1;beat<=0;pending_addr<=bus_addr;
-                    memory_addr<=bypass ? {bus_addr[23:3],3'b000} : {bus_addr[23:5],5'b00000};
-                    memory_burst<=!bypass;memory_write<=0;memory_wdata<=0;memory_wstrb<=0;
+                    owner_loader<=0;txn_write<=0;txn_fill<=!bypass;fill_ok<=1;beat<=0;
                     state<=SEND;misses<=misses+1'b1;
                 end
                 SEND:if(memory_ready)state<=WAIT;

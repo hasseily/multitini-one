@@ -30,7 +30,7 @@
 //
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-module iwm_woz (
+module iwm_woz #(parameter SPLIT_TRACK_LENGTH=0) (
     // Global signals
     input           CLK_14M,
     input wire CLOCK_ENABLE=1'b1,
@@ -63,6 +63,7 @@ module iwm_woz (
     output [15:0]   WOZ_TRACK3_BIT_ADDR,
     output          WOZ_TRACK3_STABLE_SIDE,    // Stable side for data reads (captured when motor starts)
     input  [7:0]    WOZ_TRACK3_BIT_DATA,
+    input wire [65:0] WOZ_TRACK3_LENGTH_SOURCES=66'd0,
     input  [31:0]   WOZ_TRACK3_BIT_COUNT,
     input           WOZ_TRACK3_READY,         // Track data valid for current WOZ_TRACK3
     input           WOZ_TRACK3_DATA_VALID,    // BRAM data valid for selected side (no state check)
@@ -78,6 +79,7 @@ module iwm_woz (
     input           WOZ_TRACK1_DATA_VALID,    // BRAM data matches the requested 5.25" track
     output [15:0]   WOZ_TRACK1_BIT_ADDR,
     input  [7:0]    WOZ_TRACK1_BIT_DATA,
+    input wire [65:0] WOZ_TRACK1_LENGTH_SOURCES=66'd0,
     input  [31:0]   WOZ_TRACK1_BIT_COUNT,
     input           WOZ_TRACK1_LOAD_COMPLETE,  // Pulses when 5.25" track load finishes
     input           WOZ_TRACK1_IS_FLUX,        // Track data is flux timing (not bitstream)
@@ -511,7 +513,8 @@ module iwm_woz (
     // - Stale data is still blocked because track IDs don't match during loading
     wire drive35_track_loaded = WOZ_TRACK3_DATA_VALID;
 
-    flux_drive drive35 (
+    flux_drive #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) drive35 (
+        .TRACK_LENGTH_SOURCES(WOZ_TRACK3_LENGTH_SOURCES),
         .HEAD_QTRACK(),
         .IS_35_INCH(1'b1),
         .DRIVE_ID(2'd1),
@@ -773,7 +776,8 @@ module iwm_woz (
     // (sim passes either way). Re-enable by ANDing WOZ_TRACK1_DATA_VALID.
     wire drive525_track_loaded = DISK_READY[0];
 
-    flux_drive drive525 (
+    flux_drive #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) drive525 (
+        .TRACK_LENGTH_SOURCES(WOZ_TRACK1_LENGTH_SOURCES),
         .IS_35_INCH(1'b0),
         .DRIVE_ID(2'd0),
         .CLK_14M(CLK_14M),

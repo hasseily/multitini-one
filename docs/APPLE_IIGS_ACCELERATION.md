@@ -1,5 +1,477 @@
 # Apple IIgs acceleration rework
 
+## 0.9.0 fabric and timing work
+
+### GS919 board-test firmware
+
+The IIgs 65816 in FPGA build `4D000919` meets full-board timing at
+100.227273 MHz on the XC7Z020-2. The native peripherals retain their
+14.318182 MHz clock. Instruction read-ahead uses the local cache and
+preserves the opcode and operand bus cycles.
+
+| GS919 routed signoff | Result |
+| --- | ---: |
+| Worst setup slack (required ≥ +0.050 ns) | +0.115 ns |
+| Worst hold slack | +0.048 ns |
+| Worst pulse-width slack | +1.250 ns |
+| Failing setup / hold endpoints | 0 / 0 |
+| Fully routed nets / routing errors | 57,438 / 0 |
+| LUTs / flip-flops | 36,230 / 25,548 |
+| RAMB36 / RAMB18 / DSP blocks | 121 / 8 / 24 |
+
+The first GS919 route had +0.000 ns setup and +0.048 ns hold. The
+supplemental pass applied 0.115 ns setup uncertainty from the primary
+clock to itself and to the native clock during physical optimization.
+An independent Vivado run reopened the refined checkpoint and reproduced
+the table above with both uncertainties restored to zero.
+
+The pilot pairs FPGA `4D000919`, ABI 0.28, with ARM firmware
+`4D00A903`. In **F12 → Options**, select **Accelerator card → ZipGS**
+and **CPU acceleration → 100.2 MHz**. The warm 16-bit RAM-store loop
+sustained one guest cycle per clock in simulation. Physical IIgs
+throughput awaits a board test.
+
+The pilot ZIP's SHA-256 is
+`b128cf6197a2dd3a11e4d7f923d711bc33048db9481920f851689c7698675126`.
+The packaged IIgs core's SHA-256 is
+`71325d55e15ff757f41f1ce55f143a1edb4b3528a5a8c128206a31327fe28c69`.
+
+To reproduce the FPGA build, run
+`python scripts/build_core_gs.py --image apple-iigs --build-id 4D000919 --output build/gs919-board --jobs 2`
+with Vivado 2025.2. For the original +0.000 ns checkpoint, copy
+`multitini_one_top_routed.dcp` from the implementation run to
+`original.dcp` in a fresh working directory. Run Vivado there in batch
+mode with [the GS919 refinement script](../scripts/refine_apple_iigs_gs919.tcl).
+It writes `refined.dcp` and nominal timing and routing reports. After
+the pass reports `MARGIN_CANDIDATE_PASS`, preserve the original run,
+install the refined checkpoint as `multitini_one_top_routed.dcp` in
+the working implementation run, and run
+`python scripts/repair_phos1_timing.py build/gs919-board/apple-iigs --signoff-only`
+from the repository root to regenerate the bitstream and run the export gates.
+
+### Fabric baseline
+
+The released `4D000878` board uses 42,795 LUTs and 27,541 flip-flops.
+Its real-time clock and 256-byte parameter RAM account for 4,806 LUTs
+and 2,286 flip-flops. The 65816 runs at up to 57.27 MHz. Its worst
+same-clock path has +0.053 ns setup slack and passes from the microcode
+ROM through address generation and the cache hit logic to the data-bank
+register's clock enable. Whole-board setup and hold slack are +0.007 and
++0.056 ns.
+
+The first candidate gives each parameter RAM writer a distributed RAM
+array. The XOR of the two stored values is the guest-visible byte. Each
+writer holds the other array's contribution constant when updating its
+own. Both ports can write different addresses on one edge. Backup wins
+when both write the same address, including a restore during guest reset.
+Matched isolated routes with registered interfaces on the XC7Z020-2
+measured 5,166 LUTs and 2,271 flip-flops before the change and 347 LUTs
+and 148 flip-flops afterward. Both used zero block RAM. At the same
+69.834 ns peripheral clock period, setup slack rose from +51.394 to
++62.930 ns and hold slack changed from +0.152 to +0.106 ns. The RTL
+comparison matched the released peripheral on 225,090 output samples.
+The 65816 verifier compiled the same nine source files as the board.
+Across 220,000 instruction vectors it recorded 219,956 exact passes and
+44 documented WDC boundary differences, with zero unexpected failures.
+Build `4D000901` evaluates the parameter RAM change in the full board
+at the existing clock. Its synthesized netlist uses 34,262 LUTs and
+25,050 flip-flops, compared with 41,669 LUTs and 27,205 flip-flops after
+synthesis of `4D000878`. Both use 128 block RAM tiles and 24 DSPs. The
+two board builds also differ in the shared board top, frame reader and
+mailbox. The isolated comparison above measures the parameter RAM change
+on its own.
+
+An independent 32 KiB cache experiment compared its tag with the
+registered lookup address. With identical stimulus, both implementations
+completed 86 DDR transactions. The routed live-address-to-stall path
+improved from 5.307 to 5.220 ns, but the cache's worst setup slack fell
+from +7.689 to +7.563 ns. Both versions used 1,129 LUTs. The board
+candidate retains the released cache logic.
+
+### Routed board and 65816 arithmetic
+
+The first nominal route of `4D000901` at the existing IIgs frequency used
+34,829 LUTs and 25,309 flip-flops. The clock chip accounted for 344 LUTs
+and 148 flip-flops, including 128 LUTs used as distributed RAM. Setup slack
+was −0.279 ns and hold slack was +0.059 ns. All 55,595 routable nets were
+fully routed. The longest path crossed 30 logic levels from the microcode
+ROM through the memory read path and arithmetic to the processor's zero
+flag. The worst service-to-native path reached the DOC at +0.083 ns.
+
+The two routed boards both use 128 block RAM tiles, 24 DSPs and 10 global
+clock buffers. The loader RTL is byte-identical between them. In the old
+routed checkpoint Vivado attributed 3,725 LUT primitives with parameter RAM
+leaf names to the loader hierarchy. None appear there in the new checkpoint.
+This accounts for the apparent saving in a second hierarchy row. Whole-board
+LUT use fell by 7,966 and flip-flop use fell by 2,232. The clock chip still
+stores all 256 bytes and still advances on the native clock.
+
+The next 65816 keeps the same microinstructions and clock enables. Vivado
+maps the microcode into LUTs with a registered output. The arithmetic unit
+computes nibble carries in parallel, including the carry and correction
+rules for invalid BCD digits. In matched 100 MHz CPU-only routes the
+original CPU had −0.782 ns setup slack. The revised CPU reached +0.208 ns
+and used 1,646 LUTs versus 1,112. It released three RAMB36s. The arithmetic
+oracle matched 1,179,648 results and the instruction verifier matched the
+same 219,956 exact results and 44 documented boundary cases.
+
+Another path in the first route passed from CPU cache stall to the WOZ
+track RAM address. Its write strobe now comes directly from the drive.
+Every edge on which the backend samples that strobe is already a native
+engine edge or a write-drain edge. The adapter regression checks that
+condition and exercises real track writes, failed flush and retry.
+
+`4D000902` combines these changes with an experimental 85.909091 MHz
+service clock. Six primary cycles generate one 14.318182 MHz native edge.
+On the synthetic cache-warm loop both the host setting and the guest
+ZipGS maximum completed 145,151 real CPU cycles in 145,151 primary ticks.
+Cache bypass delivered 15.779132 MHz on the same loop. The eight speed
+settings, architectural registers, final RAM, native WOZ writes and
+SmartPort DMA passed in simulation. This board's synthesized design uses
+34,972 LUTs, 25,127 flip-flops, 125 block RAM tiles and 24 DSPs.
+
+The 85.91 MHz board finished with −4.205 ns setup, −27,747.709 ns total
+negative setup slack and +0.017 ns hold. All 56,275 routable nets were
+connected. Its worst path began at opcode bit 0 and ended at the zero
+flag, crossing 31 logic levels in 15.554 ns. The placement report also
+identified the native HDD buffer address on a path to the CPU enable.
+The revised HDD keeps a registered DMA cursor.
+It advances on each native byte transfer and returns to the command address
+when the 512-byte sector wraps. SmartPort permits a bank crossing, while
+legacy ProDOS retains its bank. The two address formulas agreed on every
+edge of the controller regression.
+
+Pilot `4D000903` requests 71.590909 MHz. A five-cycle divider preserves
+14.318182 MHz for the native devices. The 65816 computes arithmetic for
+the L0 byte and the fallback byte in parallel, then selects the result.
+It also prepares the stack-page carry before a return-long instruction
+needs the address. The complete pilot CPU matched the previous CPU bus
+and architectural state on 312,993 edges across all 256 opcodes, including
+73,343 held edges.
+
+The nominal `4D000903` full-board route finished at −1.702 ns setup and
++0.045 ns hold. It used 35,792 LUTs, 25,409 flip-flops and 125 block RAM
+tiles. Its longest path was 14.897 ns from the 5.25-inch drive's head phase
+to the WOZ track RAM address. On the CPU, a path from the stack pointer
+to the accumulator ended at −1.674 ns. Both paths guided the next changes.
+
+The drive now computes candidate track positions and read-ahead addresses
+in parallel. The two subtractions for rotational wrap used to be in series.
+On the 5.25-inch drive with its real track RAM, the matched head-to-RAM
+delay fell from 12.025 to 9.315 ns. The drive completed formatted reads,
+writes and ejects, with the saved sectors independently decoded afterward.
+The native and accelerated 3.5-inch paths also passed the formatted tests.
+
+The nominal route of `4D000904` at 71.590909 MHz reached −0.183 ns setup
+and +0.015 ns hold. Setup violations fell from 3,917 endpoints in
+`4D000903` to 151. The longest path ran from the 3.5-inch head position
+to its track RAM address. The equivalent 5.25-inch path had −0.181 ns
+slack. The worst CPU path had −0.137 ns. The CPU-to-cache and cache-to-CPU
+paths had +1.152 ns and +0.184 ns respectively.
+
+The two-sided 3.5-inch drive gets its track length from a cached side or
+from a pending track load. The next revision selects the cached side,
+calculates the cached and pending angular positions in parallel, then
+selects the address for the track RAM. In a matched 100.227 MHz route of
+the drive and its real track RAM, setup improved from −1.121 to +0.216 ns.
+Hold slack was +0.085 ns. The change used 147 more LUTs and one more
+flip-flop with the same 32 RAMB36s. The angular positions and addresses
+matched the preceding implementation in 6.4 million geometry samples
+and throughout formatted 3.5-inch reads, writes and ejects.
+
+Build `4D000905` also generates the same 71.59 MHz service clock from a
+787.5 MHz MMCM VCO with a 150 MHz phase detector. The former profile
+used a 13.64 MHz phase detector. In matched routed clock circuits with the
+board's input jitter, setup uncertainty fell from 0.203 to 0.080 ns while
+the three measured hold results stayed equal. The new setting retains the
+14.318 MHz native clock and its 6.984 ns high pulse.
+The new MMCM connects its feedback output directly to its feedback input.
+The whole-board clock utilization reports identify the old IIgs MMCM
+feedback buffer as the global buffer that disappeared.
+
+The nominal whole-board `4D000905` checkpoint reached +0.008 ns setup,
++0.044 ns hold and +1.250 ns pulse-width slack. All 56,669 routable nets
+were connected. The design used 35,606 LUTs, 25,440 flip-flops, 125
+block RAM tiles and nine global clock buffers. It was 0.042 ns short of
+the +0.050 ns setup target. The limiting path was the CPU address to the
+native SmartPort sector RAM's data input. The slowest path within the
+service clock, from the direct-page register back to its enable, had
++0.022 ns slack.
+
+One additional physical optimization targeted those two clock crossings.
+After restoring the nominal constraints and reopening the selected checkpoint,
+the board had **+0.105 ns setup, +0.044 ns hold and +1.250 ns pulse-width
+slack**. All 75,369 setup and 74,314 hold endpoints passed. The change cost
+four LUTs, for a final 35,610 LUTs. CPU-to-cache and cache-to-CPU slack
+were +0.856 and +2.822 ns. The limiting service-to-native path reached
++0.210 ns. This is the qualified 71.59 MHz checkpoint for `4D000905`.
+In this checkpoint the clock chip occupies 349 LUTs, including 128 LUTRAMs,
+and 148 flip-flops. Compared with the released board, the complete IIgs
+now uses 7,185 fewer LUTs and 2,101 fewer flip-flops.
+
+The corresponding test kit contains the `4D000905` IIgs core and
+`4D00A903` ARM firmware. The signed-off board has 56,673 fully routed nets,
+zero critical CDC entries, and +5.798 ns minimum bus-skew slack. The warm
+register loop executed from writable RAM at 71.59 MHz equivalent in
+simulation. The RAM loop with one 16-bit store per iteration reached
+67.12 MHz equivalent in this exact pilot.
+
+The next six-times profile, `4D000907`, uses a 945 MHz MMCM VCO divided
+by 11 for the CPU and by 33 for the reserved 28.636 MHz output. The CPU
+holds an L1 request through lookup, and the SmartPort controller captures
+its DMA read byte on a service edge ahead of the native sector RAM write.
+The original write strobe and sector RAM address still select each byte.
+An independent comparison matched the live bus data on all 13,851 sector
+RAM writes exercised by the adapter test. The simulated warm RAM register
+loop delivered 85.91 MHz equivalent, and the loop with a 16-bit store
+delivered 80.54 MHz. The 16 KiB checksum delivered 78.37 MHz on its first
+pass and 81.59 MHz after L1 preload.
+Separate runs against each pilot's exact machine HDL selected host speed
+code 7 and verified complete formatted writes, rereads and durable eject
+for 3.5-inch and 5.25-inch media in both Normal and Fast modes.
+
+The completed `4D000907` board route at 85.909091 MHz measured −1.339 ns
+setup, +0.046 ns hold and +1.250 ns pulse-width slack under the nominal
+constraints. It used 36,087 LUTs, 25,424 flip-flops and 125 block RAM tiles.
+The slowest path took 12.430 ns through 19 logic levels, from address
+register AAL bit 2 to the synchronous reset of microcode word bit 18.
+Routing accounted for 9.363 ns of that delay. Of the 2,295 distinct setup
+violations, 824 ended in the IWM or drive registers, 301 in CPU registers
+and 125 in the microcode. The CPU-to-floppy RAM enable measured −1.184 ns.
+The earlier 85.91 MHz board missed setup by 4.205 ns across 11,141
+endpoints. The 71.59 MHz pilot was the qualified image at this stage.
+
+A separate candidate removes the late CPU stall from the track RAM's
+read enable. Each side saves its last accepted byte and the output holds
+that byte over a paused bit clock. The original bit-clock qualification
+still guards writes. All twelve 10,240-byte read, write and saved-sector
+captures from the four code-7 formatted cases matched the frozen
+`4D000907` simulation byte for byte. A paired RAM/controller test also
+matched 798,720 checks, including inhibited writes and head changes while
+paused. Physical timing for this candidate remains unmeasured.
+
+The forced-interrupt fetch is one contributor to the late microcode
+control. Three local replacements preserved all 163,841 directed
+microcode comparisons. Giving all 53 control-word bits dedicated clock
+enables improved the local CPU-to-microcode path by 0.103 ns. In the
+larger CPU, MMU and cache test, another CPU enable path became limiting
+and 95 MHz setup fell from +0.058 to −0.101 ns. Development retains the
+original control-word register implementation.
+
+The 85.91 MHz placement report traced a native path through the serial
+controller's read multiplexer and the HDD DMA read-return logic into the
+VGC interrupt flags. The I/O write branch already requires an asserted
+write strobe. Selecting the existing CPU-or-DMA write byte directly
+preserves its value there. In matched routes of the CPU, MMU, HDD, SCC
+and VGC, setup from program-counter bit 5 to VGCINT bit 5 improved from
++1.264 ns to +3.057 ns. The change saved 126 LUTs and used 18 more
+flip-flops. An independent model matched all 409,601 native test edges,
+including 12,288 simultaneous accesses and hardware interrupts.
+
+Two follow-up cache changes were tested separately from that pilot.
+The L1 cache masks the victim line from miss launch through the last
+replacement beat. This removes the combinational path from the CPU address
+to the tag RAM write enable. Other resident lines remain readable during
+a fill. In a matched route the address-to-stall delay fell from 5.782 to
+5.358 ns. The compared implementations agreed cycle by cycle on all public
+cache outputs across 87 DDR transactions.
+
+For plain CPU RAM stores the L0 can retain read-only ROM and RAM words at
+other indices. The MMU preserves address bits 11 through 0 for every bank
+alias. Loader, DMA and mapping changes retain their full invalidation.
+In the 57.27 MHz adapter simulation a native 16-bit loop that crosses an
+8-byte word and writes RAM on every iteration improved from 274,174 to
+241,919 service ticks for the same 241,919 accepted CPU cycles. That
+raises throughput on this loop from 50.53 to 57.27 MHz equivalent.
+The alias test warms a read through bank 00, writes the same physical
+byte via bank 01, and reads it again. Disabling write invalidation in
+the negative control causes the test to observe the stale value.
+
+For code executing from writable RAM, invalidating every same-index RAM
+word still discarded instructions on unrelated stores. Each of the eight
+lines now compares its own six page-offset tag bits against write address
+bits 11 through 6. A RAM line is invalidated only when the index and those
+bits match. Writes through another logical bank still invalidate aliases.
+At the 100.227 MHz setting the RAM-resident loop storing a 16-bit word on
+every iteration improved from 258,046 to 241,919 service ticks for 241,919
+guest cycles. Throughput rose from 93.96 to 100.23 MHz equivalent.
+
+### 100 MHz 65816, caches and MMU timing
+
+The next CPU moves stack-address decode ahead of its first use, computes
+address increments in parallel and overlaps ALU writeback with the next
+opcode fetch. These changes preserve the CPU's external bus cycles and
+stalls. The address comparison passed 4,981,192 cases covering all 65,536
+addresses, bank rollover and emulation-mode direct-page wrapping.
+
+The complete pinned SingleStepTests suite exercised 5,120,000 instruction
+vectors across all 256 opcodes in both modes. It produced 5,119,956 exact
+golden results and the same 44 documented WDC boundary differences as the
+released CPU. Independent traces of the two implementations agreed on
+28,695,395 bus cycles and every final architectural register. The trace
+includes address, valid data, read/write, VPA, VDA, VPB and MLB. A
+separate test held RDY low for eight cycles during the following opcode
+fetch and verified the pending LDA and CMP results and flags throughout.
+
+The XC7Z020-2 test routes the CPU with the seven-times adapter's actual
+eight-word L0 data and tags, selective store invalidation, read selection,
+CPU enable, L1 address comparison and native bridge logic. Registered
+pins supply MMU, cache and peripheral responses. With parallel page-offset
+comparisons, the design uses 2,325 LUTs and 788 flip-flops. Reopening the same routed checkpoint at the
+nominal periods gave the following worst slack across 1,761 endpoints.
+
+| CPU and L0 service frequency | Setup | Hold |
+| --- | ---: | ---: |
+| 100.000 MHz | +0.195 ns | +0.105 ns |
+| 100.227 MHz (seven times the native clock) | +0.172 ns | +0.105 ns |
+| 101.010 MHz | +0.095 ns | +0.105 ns |
+
+The larger routed design includes the production 32 KiB L1 cache with its
+eight RAMB36s, tag RAM, burst fills, write buffer, loader arbitration and
+DDR handshakes. It uses 3,550 LUTs and 1,762 flip-flops. At 100.227 MHz
+its worst setup and hold slack were +0.147 and +0.124 ns across 7,462
+endpoints. At 101.010 MHz the same checkpoint measured +0.070 and
++0.124 ns. At the seven-times setting, CPU-to-L1 setup slack was
++0.338 ns and L1-to-CPU slack was +0.273 ns. In this test the MMU and
+peripheral responses and DDR return signals enter at registers. Full-board
+timing also includes the paths that produce those signals.
+
+Adding both MMUs, the CPU/DMA address multiplexer, device decode and the
+accelerator and floppy timing controls exposed a longer path. At 100.227
+MHz the live physical-address comparison measured −0.835 ns setup and
++0.132 ns hold. Qualifying an L1 response after the CPU has held a read
+removed the ROM-bank comparison from the advance path. The larger design
+then reached −0.812 ns setup and +0.124 ns hold. A path from microcode,
+through the L0 read selection, to the processor's zero flag limited it.
+The held-read test independently checked the resolved physical word and
+both CPU and floppy clock enables on the full adapter.
+
+Using the registered read to qualify L0 replacement also shortened the
+write-enable path. With both MMUs and both caches present, the resulting
+checkpoint reached +0.058 ns setup and +0.096 ns hold at 95.000 MHz.
+At 100.227 MHz the same routed design measured −0.491 ns setup. The next
+limiter was the 65816 operand register feeding the deferred high-byte
+writeback control. The CPU retained its measured guest-cycle count on
+both writable-RAM loops.
+
+The next CPU classifies RAM, ROM, Mega II reads and the language-card
+window from the logical bank, address and soft switches. The physical MMU
+continues to select the RAM address, shadow writes and the DMA transaction.
+The logical cache request and the former MMU-based request were equivalent
+for every combination in the proof at RAMSIZE 0, 1, 128 and 224.
+
+The staged address experiment gives computed addresses a register before
+they reach memory-ready logic. It supplies ordinary program addresses
+directly. For consecutive bytes of a long memory operation, the CPU prepares
+the adjacent address during the first byte and reuses it when the address
+generator holds the same base. The unforwarded version cost the 16-bit
+RAM-store loop two ticks per iteration. Forwarding restored all 241,919
+guest cycles in 241,919 ticks and the original 7,439-tick Mega II load test.
+The coupled CPU, MMUs and cache routed at +0.225 ns setup and +0.096 ns
+hold at 100.227 MHz. The same checkpoint gave +0.148 ns and +0.096 ns at
+101.010 MHz. The per-variant reports are in
+`build/gs908-cpucore/qualification.json`.
+
+A separate trial uses the local L1 read port during an L0 hit to prepare
+the next eight bytes within the same 256-byte page. It excludes Cxxx,
+page crossings and cache-disabled reads. Only demand misses issue DDR
+reads. On a stream of 384 instructions in writable RAM, GS908 took
+1,050 ticks cold and 839 warm. GS910 with lookahead took 1,004 and 770.
+Both retired 768 guest cycles and produced the same register and memory
+signature. All 46 distinct words predicted in the warm pass were consumed.
+On the descending 16 KiB data checksum, cold throughput changed from
+90.94 to 90.42 MHz equivalent and preloaded throughput remained 94.54 MHz
+to two decimal places. These are workload measurements in simulation.
+
+Qualifying the prediction with the 65816 program-address strobe (VPA)
+preserved the 770-tick warm instruction result and restored the original
+231,082-tick cold data checksum. The 65816 still presents each opcode and
+operand read on its original guest bus cycle. Only cache wait time changes.
+The separate immediate-load fusion experiment removes an operand cycle and
+has a different bus trace. The full-board timing builds retain that cycle.
+
+GS914 and GS915 were also compared on every accepted CPU bus cycle from
+reset through a mixed program. GS915 performs instruction lookahead on
+the unused L1 write port. Address, VPA, VDA, VPB, MLB, read/write
+direction and valid data matched in order on all 2,685 cycles at maximum
+speed and all 2,715 cycles with IRQ and NMI. The runs included 104 and
+112 writes respectively. The exact traces and source hashes are in each
+candidate's `build/mixed-bus-trace` directory.
+
+For an 8-bit `LDA #imm`, the CPU still reads the opcode from PC and the
+operand from PC+1 on successive guest cycles. A local prediction can
+shorten the wait for the operand. It issues no external memory command
+and cannot read a peripheral early. In the separate fusion trial the
+mixed program omitted 210 operand reads, so fusion is excluded from the
+board candidates.
+
+The GS909 placement report found a 22-level path from PC bit 1 through
+the branch page-crossing adder and the CPU's valid-program-address signal
+to the track RAM write enable. The registered drive write strobe already
+asserts its drive's pending-write indicator, so the adapter can use that
+strobe directly on an enabled backend edge. GS911 also passes the
+5.25-inch drive's track-length candidates to its rotation logic, as the
+3.5-inch drive already does. The directed test compared 5,898,240 track
+positions, and the two formatted 5.25-inch tests compared 71,009,107
+primary-clock edges against the original geometry.
+
+The CPU can determine its interrupt-time program read from the current
+microinstruction. Of the 256 first microinstructions, 52 have both
+ordinary address-valid bits clear. Only the 31 implied instructions
+with state control 010 finish on that cycle. GS914 uses this existing
+control field for VPA, removing the branch adder from memory-ready and
+floppy timing. A simulation assertion compares the value against the
+original next-state equation.
+
+The selected whole-board routes at 100.227 MHz reached −2.400 ns setup
+and +0.051 ns hold for GS908, then −2.103 ns and +0.033 ns for GS909.
+GS914's placement still had a path from the 65816 address carry through
+the L0 tag comparison to the floppy-drive enable. The 65816 can present
+the low 16 bits independently of this carry. On the first edge of a bank
+crossing the CPU already holds the bus, so that edge captures the
+adjusted bank for the next edge. With this change, the CPU and cache
+route has no combinational path from the carry to any of the 24 address
+capture registers. All 28,695,395 accepted address comparisons matched
+in the full 5,120,000-vector CPU test.
+
+GS919 combines that address change with instruction read-ahead, a
+registered selection for serial-controller accesses, and an earlier
+capture of the DDR command fields. In the matched CPU, MMU and cache
+routes, the DDR change alone raised setup from +0.041 ns to +0.183 ns
+at 100.227 MHz. The complete GS919 simulation reproduced both mixed
+bus traces above; its 16-bit RAM-store loop completed 241,919 guest
+cycles in 241,919 primary ticks. Full-board timing is a separate gate.
+
+The seven-times profile uses a 1,102.5 MHz MMCM VCO. Its integer /11
+output clocks the CPU and the HP2 memory interface. Its fractional /38.5
+output supplies 28.636 MHz. One of every seven CPU edges advances the
+14.318 MHz native clock. The older CPU rates and virtual floppy timing use
+four enable pulses every seven CPU clocks. The actual MMCM output mapping
+and native gate were checked in the synthesized clock circuit.
+
+At the top setting, a cache-warm loop spanning two L0 words consumed
+145,151 service ticks for 145,151 guest cycles. Adding a 16-bit long store
+on every iteration consumed 241,919 ticks for 241,919 guest cycles. Both
+loops completed 16,128 measured iterations in the adapter simulation at
+100.227 MHz equivalent. The measured windows had zero cache misses.
+
+A third guest loop sums overlapping 16-bit words across 16 KiB of RAM
+using `ADC $020000,X`. It checks the exact final checksum, registers and
+RAM store. The memory model rounds a 100 ns first-response target up to
+whole service ticks and supplies subsequent burst beats with gaps. Each run
+executed 209,663 measured guest cycles. First passes incurred 504 L1 misses
+and preloaded passes incurred one. Results are equivalent MHz in simulation.
+
+| Service clock | First pass | After L1 preload |
+| --- | ---: | ---: |
+| 57.273 MHz | 52.83 | 54.52 |
+| 71.591 MHz | 65.74 | 68.15 |
+| 100.227 MHz | 91.44 | 95.40 |
+
+The full-board routes also time the MMU, DDR cache, SmartPort, floppy
+and other native peripherals. A board image needs its own routed report
+with at least +0.050 ns setup slack.
+
 ## FPGA 4D000613 timing fix
 
 FPGA 4D000612 (the physical-ROM03 MMU update) failed setup by 0.225 ns on 39

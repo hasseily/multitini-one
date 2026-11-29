@@ -813,7 +813,7 @@ module multitini_one_top #(
     );
 
     multitini_control_regs #(.SHELL_BUILD_ID(SHELL_BUILD_ID),
-        .IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32'h8000037f : 32'd0),
+        .IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32'h800007ff : 32'd0),
         .C64_EXPANSION_CAPS(ACTIVE_MACHINE==0 ? 32'h807FFF7F : 32'd0),
         .NET_CAPS(ACTIVE_MACHINE==0 ? MT_NET_CAPS_W5100S : 32'd0),
         .C64_CPU_CAPS(ACTIVE_MACHINE==0 ? MT_C64_CPU_CAPS_RELEASE : 32'd0),
@@ -1956,7 +1956,7 @@ module multitini_one_top #(
             assign gbc_memory_addr=0,gbc_memory_write=0,gbc_memory_wdata=0,gbc_memory_wstrb=0;
             assign gbc_memory_valid=0,gbc_memory_ready=0,gbc_memory_rdata=0,gbc_memory_rvalid=0,gbc_memory_fault=0;
             (* DONT_TOUCH = "yes" *) multitini_apple_iigs_adapter machine_adapter (
-                .core_clk(c64_clk), .reset(!c64_aresetn),
+                .clk28_source(c64_cpu_clk), .core_clk(c64_clk), .reset(!c64_aresetn),
                 .core_reset_request(c64_core_reset_request),
                 .pause_request(core_menu_pause),
                 .clear_load_error(c64_load_error_clear),

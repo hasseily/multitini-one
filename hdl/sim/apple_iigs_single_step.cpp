@@ -52,12 +52,12 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<initial_ram.size();i+=2)touched.push_back(initial_ram[i]);
         cpu.CLK=0;cpu.RST_N=0;cpu.eval();cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
         cpu.RST_N=1;
-        r->P65C816__DOT__A=initial.a;r->P65C816__DOT__X=initial.x;r->P65C816__DOT__Y=initial.y;
+        r->P65C816__DOT__a_store=initial.a;r->P65C816__DOT__x_store=initial.x;r->P65C816__DOT__y_store=initial.y;
         // The input suite permits arbitrary S high bytes when E=1, but a
         // running 65816 has the hard-wired emulation stack page $01.
         const uint16_t stack=initial.e ? 0x100|(initial.s&255) : initial.s;
         r->P65C816__DOT__SP=stack;r->P65C816__DOT__SPW=stack;
-        r->P65C816__DOT__P=initial.p|(initial.e<<8);r->P65C816__DOT__oldXF=(initial.p>>4)&1;
+        r->P65C816__DOT__p_store=initial.p|(initial.e<<8);r->P65C816__DOT__oldXF=(initial.p>>4)&1;
         r->P65C816__DOT__PBR=initial.pbr;r->P65C816__DOT__DBR=initial.dbr;r->P65C816__DOT__D=initial.d;
         r->P65C816__DOT__AddrGen__DOT__PCr=initial.pc;
         r->P65C816__DOT__GotInterrupt=0;r->P65C816__DOT__IsResetInterrupt=0;
@@ -65,7 +65,11 @@ int main(int argc,char **argv) {
         bool completed=false;
         const bool move=opcode==0x44 || opcode==0x54;
         for(unsigned cycle=0;cycle<(move?expected_cycles:64);cycle++) {
-            cpu.D_IN=ram[cpu.A_OUT];cpu.eval();
+            cpu.D_IN=ram[cpu.A_OUT];
+            cpu.DIN_USE_L0=(cycle+test)&1;
+            cpu.DIN_L0=cpu.DIN_USE_L0 ? cpu.D_IN : cpu.D_IN ^ 0xff;
+            cpu.DIN_OTHER=cpu.DIN_USE_L0 ? cpu.D_IN ^ 0xff : cpu.D_IN;
+            cpu.eval();
             if(!cpu.WE && (cpu.VDA || cpu.VPA)) {
                 ram[cpu.A_OUT]=cpu.D_OUT;touched.push_back(cpu.A_OUT);
                 if(boundary_kind){writes.push_back(cpu.A_OUT);writes.push_back(cpu.D_OUT);}

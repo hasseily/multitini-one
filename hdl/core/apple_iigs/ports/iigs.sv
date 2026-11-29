@@ -40,7 +40,7 @@
 // `define DEBUG_FBSPOT
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter integer MAX_ACCEL_SPEED=6)
+module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter EXCLUSIVE_IWM_BUS=0, parameter STAGE_CPU_ADDRESS=0, parameter SPLIT_READ=0, parameter integer MAX_ACCEL_SPEED=6, parameter SPLIT_TRACK_LENGTH=0)
   (
    // Runtime auxiliary ROM upload, only while the machine is held in reset.
    // 0000=CHAR,1000=ADB3,2000=HDD,3000=ADB1; each window is 4KiB.
@@ -60,6 +60,7 @@ output fast_floppy_active,
 output floppy_engine_ce,
 output floppy_backend_ce,
 output cpu_floppy_access,
+output floppy_iwm_native_pending,
 output cpu_floppy_guard,
 output cpu_floppy_slow,
 // Captured Fast IWM bus and its separate registered-response path.
@@ -71,10 +72,14 @@ input CPU_FLOPPY_READ=1'b1,
 output [7:0] cpu_floppy_data,
 output [1:0] floppy_write_pending,
 output floppy_write_drain,
-input [7:0] CPU_DIN=8'hFF,
+input [7:0] CPU_DIN=8'hFF, CPU_DIN_L0=0, CPU_DIN_OTHER=0,
+input CPU_DIN_USE_L0=0,
 input NATIVE_COMMIT=1'b0,
 output [2:0] cpu_speed,
 output cpu_fast_cycle,
+output cpu_read_cycle, cpu_ddr_read, cpu_ddr_write,
+output cpu_address_ready,
+output cpu_program_read,
 // A fast CPU enable that is not a native retirement, and the primary edge
 // equivalent to the CLK_14M rise (one edge per native commit or DMA cycle).
 input CPU_FAST_CE=1'b0,
@@ -263,6 +268,7 @@ output video_pal,
    output [15:0]      WOZ_TRACK3_BIT_ADDR,  // Byte address in track bit buffer (16-bit for FLUX tracks)
    output             WOZ_TRACK3_STABLE_SIDE, // Stable side for data reads (captured when motor starts)
    input  [7:0]       WOZ_TRACK3_BIT_DATA,  // Byte from track bit buffer
+   input wire [65:0] WOZ_TRACK3_LENGTH_SOURCES=66'd0,
    input  [31:0]      WOZ_TRACK3_BIT_COUNT, // Total bits in track
    input              WOZ_TRACK3_READY,     // Track data valid for current WOZ_TRACK3
    input              WOZ_TRACK3_DATA_VALID, // BRAM data valid for selected side (no state check)
@@ -281,6 +287,7 @@ output video_pal,
    input              WOZ_TRACK1_DATA_VALID, // BRAM data matches the requested 5.25" track
    output [15:0]      WOZ_TRACK1_BIT_ADDR,  // Byte address in track bit buffer (16-bit for FLUX)
    input  [7:0]       WOZ_TRACK1_BIT_DATA,  // Byte from track bit buffer
+   input wire [65:0] WOZ_TRACK1_LENGTH_SOURCES=66'd0,
    input  [31:0]      WOZ_TRACK1_BIT_COUNT, // Total bits in track
    input              WOZ_TRACK1_LOAD_COMPLETE, // Pulses when 5.25" track load finishes
    input              WOZ_TRACK1_IS_FLUX,       // Track data is flux timing (not bitstream)
@@ -375,7 +382,8 @@ output video_pal,
   logic [23:0]        hdd_dma_addr;
   logic               cpu_vpa, cpu_vpb;
   logic               cpu_vda, cpu_mlb;
-  logic               cpu_we_n;
+  wire cpu_we_raw_n;
+  wire cpu_we_n=cpu_we_raw_n || !cpu_address_ready;
   logic               hdd_dma_we;
   logic [7:0]         io_dout;
   logic [7:0]         slot_dout;
@@ -488,7 +496,7 @@ output video_pal,
                 cpu_dout;
 
   assign we = hdd_dma ? hdd_dma_we : ~cpu_we_n;
-  assign valid = cpu_vpa | cpu_vda;
+  assign valid = cpu_address_ready && (cpu_vpa || cpu_vda);
 
   // φ2 is a clock ENABLE, not a clock - always use CLK_14M as clock
 
@@ -588,6 +596,7 @@ output video_pal,
 
   // The primary CPU read overlay never decodes the HDD DMA bus.
   wire cpu_peek_io;
+  wire [4:0] cpu_peek_rom;
   generate if (EXTERNAL_CPU) begin : g_cpu_peek
   mmu #(.RAMSIZE(RAMSIZE)) cpu_peek_mmu (
     .bank_log(cpu_addr[23:16]),
@@ -627,16 +636,17 @@ output video_pal,
     .fastram_ce(),
     .slowram_ce(),
     .slowram_we(),
-    .rom1_ce(),
-    .rom2_ce(),
-    .romc_ce(),
-    .romd_ce(),
+    .rom1_ce(cpu_peek_rom[0]),
+    .rom2_ce(cpu_peek_rom[1]),
+    .romc_ce(cpu_peek_rom[2]),
+    .romd_ce(cpu_peek_rom[3]),
     .slot_ce(),
-    .slot_internalrom_ce(),
+    .slot_internalrom_ce(cpu_peek_rom[4]),
     .rom_writethrough()
   );
   end else begin : g_cpu_peek_legacy
     assign cpu_peek_io=IO;
+    assign cpu_peek_rom=0;
   end endgenerate
 
 
@@ -921,6 +931,8 @@ output video_pal,
         if (!EXTERNAL_CPU && snd_strobe)  io_dout = snd_dout;
     end // block: io_read
 
+  wire [7:0] io_write_data = EXTERNAL_CPU ? cpu_bus_write_byte : dout;
+
   // IO side effects (reset, write, address-sensitive)
   always_ff @(posedge CLK_14M) begin
     // Track active read cycle for SCC to one-shot cs
@@ -1073,10 +1085,10 @@ output video_pal,
               end
               adb_addr <= addr[7:0];
               adb_strobe <= 1'b1;
-              adb_din <= dout;
+              adb_din <= io_write_data;
               adb_rw <= 1'b0;
 `ifdef DEBUG_IO
-              $display("ADB WR %03h <= %02h", addr[11:0], dout);
+              $display("ADB WR %03h <= %02h", addr[11:0], io_write_data);
 `endif
             end
             12'h011,12'h12,12'h13,12'h14,12'h15,12'h16,12'h17,12'h18,12'h19,12'h1a,12'h1b,12'h1c,
@@ -1085,11 +1097,11 @@ output video_pal,
                   //key_reads<=1;
                 end
             12'h021: ;  // MONOCHROME latch removed (write-only, never read)
-            12'h022: TEXTCOLOR <= dout;
+            12'h022: TEXTCOLOR <= io_write_data;
 `ifdef DEBUG_IO
-            12'h023: begin $display("VGCINT 23 2 %x 1 %x",dout[2],dout[1]);VGCINT <= { VGCINT[7:3],dout[2:1],VGCINT[0]} ; end // code can only modify the enable bits
+            12'h023: begin $display("VGCINT 23 2 %x 1 %x",io_write_data[2],io_write_data[1]);VGCINT <= { VGCINT[7:3],io_write_data[2:1],VGCINT[0]} ; end // code can only modify the enable bits
 `else
-            12'h023: VGCINT <= { VGCINT[7:3],dout[2:1],VGCINT[0]} ; // code can only modify the enable bits
+            12'h023: VGCINT <= { VGCINT[7:3],io_write_data[2:1],VGCINT[0]} ; // code can only modify the enable bits
 `endif
             // C028: ROMBANK register does not exist as a separate register on real Apple IIgs hardware.
             // The Hardware Reference Manual states ROMBANK "must always be 0" and "do not modify this bit".
@@ -1098,73 +1110,73 @@ output video_pal,
             // unimplemented. Any software accessing C028 is likely erroneous or written for third-party cards.
             // 12'h028: [REMOVED - does not exist on real hardware]
 `ifdef DEBUG_IO
-            12'h029: begin $display("**NEWVIDEO %x",dout);NEWVIDEO <= dout & 8'he1; end
+            12'h029: begin $display("**NEWVIDEO %x",io_write_data);NEWVIDEO <= io_write_data & 8'he1; end
 `else
-            12'h029: NEWVIDEO <= dout & 8'he1;
+            12'h029: NEWVIDEO <= io_write_data & 8'he1;
 `endif
-            12'h02b: C02BVAL <= dout; // from gsplus
+            12'h02b: C02BVAL <= io_write_data; // from gsplus
 `ifdef DEBUG_IO
-            12'h02d: begin SLTROMSEL <= dout & 8'hf6; $display("**SLTROMSEL <= %02x (slot7_external=%0d)", dout, dout[7]); end
+            12'h02d: begin SLTROMSEL <= io_write_data & 8'hf6; $display("**SLTROMSEL <= %02x (slot7_external=%0d)", io_write_data, io_write_data[7]); end
 `else
-            12'h02d: begin SLTROMSEL <= dout & 8'hf6; end
+            12'h02d: begin SLTROMSEL <= io_write_data & 8'hf6; end
 `endif
             12'h030: begin if (bus_phi2) speaker_state <= ~speaker_state; end
             12'h031: begin
-              DISK35<= dout & 8'hc0;
+              DISK35<= io_write_data & 8'hc0;
 `ifdef DEBUG_VERBOSE
               // Only log when the value actually changes to avoid flooding the log
               // (the ROM writes $C031 on every command boundary).
-              if ((dout & 8'hc0) != DISK35)
-                $display("IWM DBG: WR $C031 <= %02h (DISK35 bit6=%0d bit7=%0d)", dout, (dout>>6)&1'b1, (dout>>7)&1'b1);
+              if ((io_write_data & 8'hc0) != DISK35)
+                $display("IWM DBG: WR $C031 <= %02h (DISK35 bit6=%0d bit7=%0d)", io_write_data, (io_write_data>>6)&1'b1, (io_write_data>>7)&1'b1);
 `endif
             end
             12'h032:
               begin
 `ifdef DEBUG_IO
-                $display("VGCINT 32: bit6 %x bit5 %x",dout[6],dout[5]);
+                $display("VGCINT 32: bit6 %x bit5 %x",io_write_data[6],io_write_data[5]);
 `endif
-                if (dout[6]==1'b0)
+                if (io_write_data[6]==1'b0)
                   VGCINT[6]<=1'b0;
-                if (dout[5]==1'b0)
+                if (io_write_data[5]==1'b0)
                   VGCINT[5]<=1'b0;
                 // clear 7 if both are cleared
-                if ((VGCINT[5]==0 || dout[5]==0) && (VGCINT[6]==0 || dout[6]==0))
+                if ((VGCINT[5]==0 || io_write_data[5]==0) && (VGCINT[6]==0 || io_write_data[6]==0))
                   VGCINT[7]<=1'b0;
               end
             12'h033, 12'h034: begin
               prtc_rw <= 1'b0;
               prtc_strobe <= 1'b1;
               prtc_addr <= ~addr[0];
-              prtc_din <= dout;
+              prtc_din <= io_write_data;
               if (~addr[0])
-                BORDERCOLOR=dout[3:0];
+                BORDERCOLOR=io_write_data[3:0];
             end
             12'h035: begin
 `ifdef DEBUG_IO
-              $display("SHADOW_REG_WRITE: old=%08b new=%08b", shadow, dout);
+              $display("SHADOW_REG_WRITE: old=%08b new=%08b", shadow, io_write_data);
               $display("  bit0(TXT1):%b->%b bit1(HGR1):%b->%b bit2(HGR2):%b->%b bit3(SHGR):%b->%b",
-                       shadow[0], dout[0], shadow[1], dout[1], shadow[2], dout[2], shadow[3], dout[3]);
+                       shadow[0], io_write_data[0], shadow[1], io_write_data[1], shadow[2], io_write_data[2], shadow[3], io_write_data[3]);
               $display("  bit4(AUX):%b->%b bit5(TXT2):%b->%b bit6(LC):%b->%b bit7(RSVD):%b->%b",
-                       shadow[4], dout[4], shadow[5], dout[5], shadow[6], dout[6], shadow[7], dout[7]);
-              $display("  TXT1_shadow_enable: %b->%b (0=active)", shadow[0], dout[0]);
+                       shadow[4], io_write_data[4], shadow[5], io_write_data[5], shadow[6], io_write_data[6], shadow[7], io_write_data[7]);
+              $display("  TXT1_shadow_enable: %b->%b (0=active)", shadow[0], io_write_data[0]);
 `endif
-              shadow <= dout;
+              shadow <= io_write_data;
             end
 `ifdef DEBUG_IO
-            12'h036: begin $display("__CYAREG %x",dout);CYAREG <= dout; end
+            12'h036: begin $display("__CYAREG %x",io_write_data);CYAREG <= io_write_data; end
 `else
-            12'h036: begin CYAREG <= dout; end
+            12'h036: begin CYAREG <= io_write_data; end
 `endif
-            12'h037: DMAREG <= dout;
+            12'h037: DMAREG <= io_write_data;
             // SCC (Serial Communications Controller) - Zilog 8530
             12'h038, 12'h039, 12'h03a, 12'h03b: begin
 	      if (bus_phi2) begin
               scc_cs <= 1'b1;
               scc_we <= 1'b1;
               scc_rs <= addr[1:0];  // [1]=data/ctrl, [0]=a/b port
-              scc_din <= dout;
+              scc_din <= io_write_data;
 `ifdef DEBUG_IO
-              $display("SCC_WRITE: addr=C%03X rs=%b data=%02X bank=%02X", addr[11:0], addr[1:0], dout, bank);
+              $display("SCC_WRITE: addr=C%03X rs=%b data=%02X bank=%02X", addr[11:0], addr[1:0], io_write_data, bank);
 `endif
 		end
             end
@@ -1172,19 +1184,19 @@ output video_pal,
               snd_rw <= 1'b1;
               snd_strobe <= 1'b1;
               snd_addr <= addr[1:0];
-              snd_din <= dout;
+              snd_din <= io_write_data;
 `ifdef DEBUG_IO
-              $display("SOUND WR %03h <= %02h (SNDCTL/DATA/APL/APH)", addr[11:0], dout);
+              $display("SOUND WR %03h <= %02h (SNDCTL/DATA/APL/APH)", addr[11:0], io_write_data);
 `endif
             end
             12'h041: begin
 `ifdef DEBUG_IRQ
-              $display("INTEN: %02x -> %02x",INTEN,{INTEN[7:5],dout[4:0]});
+              $display("INTEN: %02x -> %02x",INTEN,{INTEN[7:5],io_write_data[4:0]});
 `endif
-              INTEN <= {INTEN[7:5],dout[4:0]};
+              INTEN <= {INTEN[7:5],io_write_data[4:0]};
 `ifdef DEBUG_IRQ
-              if (~dout[3]) $display("INTEN: VBL interrupt disabled, will be cleared centrally");
-              if (~dout[4]) $display("INTEN: Quarter-second interrupt disabled, will be cleared centrally");
+              if (~io_write_data[3]) $display("INTEN: VBL interrupt disabled, will be cleared centrally");
+              if (~io_write_data[4]) $display("INTEN: Quarter-second interrupt disabled, will be cleared centrally");
 `endif
             end
 `ifdef DEBUG_IRQ
@@ -1225,9 +1237,9 @@ output video_pal,
             // if bit0=1 it means that internal ROM at SCx00 is selected
             // does it mean slot cards are not accessible?
 `ifdef DEBUG_IO
-            12'h068: begin $display("** WR68: %x  ALTZP %x PAGE2 %x RAMRD %x RAMWRT %x RDROM %x LCRAM2 %x ROMBANK %x INTCXROM %x ",dout,dout[7],dout[6],dout[5],dout[4],dout[3],dout[2],dout[1],dout[0]); {ALTZP,PAGE2,RAMRD,RAMWRT,RDROM,LCRAM2,ROMBANK,INTCXROM} <= {dout[7:4],dout[3],dout[2:0]}; end
+            12'h068: begin $display("** WR68: %x  ALTZP %x PAGE2 %x RAMRD %x RAMWRT %x RDROM %x LCRAM2 %x ROMBANK %x INTCXROM %x ",io_write_data,io_write_data[7],io_write_data[6],io_write_data[5],io_write_data[4],io_write_data[3],io_write_data[2],io_write_data[1],io_write_data[0]); {ALTZP,PAGE2,RAMRD,RAMWRT,RDROM,LCRAM2,ROMBANK,INTCXROM} <= {io_write_data[7:4],io_write_data[3],io_write_data[2:0]}; end
 `else
-            12'h068: begin {ALTZP,PAGE2,RAMRD,RAMWRT,RDROM,LCRAM2,ROMBANK,INTCXROM} <= {dout[7:4],dout[3],dout[2:0]}; end
+            12'h068: begin {ALTZP,PAGE2,RAMRD,RAMWRT,RDROM,LCRAM2,ROMBANK,INTCXROM} <= {io_write_data[7:4],io_write_data[3],io_write_data[2:0]}; end
 `endif
 
 
@@ -1344,7 +1356,7 @@ output video_pal,
                 begin
                   iwm_strobe <= 1'b1;
 `ifdef DEBUG_IO
-                  $display("IWM WR %03h <= %02h", addr[11:0], dout);
+                  $display("IWM WR %03h <= %02h", addr[11:0], io_write_data);
 `endif
                 end
             // Slot IO $C0D0-$C0DF (SmartPort) and $C0F0-$C0FF handled externally at top-level. Do not override here.
@@ -1356,7 +1368,7 @@ output video_pal,
             end
             default: begin
 `ifdef DEBUG_IO
-              $display("** IO_WR %x %x",addr[11:0],dout);
+              $display("** IO_WR %x %x",addr[11:0],io_write_data);
 `endif
             end
           endcase
@@ -2226,7 +2238,9 @@ wire ready_out;
   end
 `endif
 
-  P65C816 cpu(
+  P65C816 #(.SPLIT_READ(SPLIT_READ),.STAGE_ADDRESS(STAGE_CPU_ADDRESS)) cpu(
+              .ADDRESS_READY(cpu_address_ready),
+              .DIN_L0(CPU_DIN_L0),.DIN_OTHER(CPU_DIN_OTHER),.DIN_USE_L0(CPU_DIN_USE_L0),
               .CLK(EXTERNAL_CPU ? CPU_CLK : CLK_14M),
               .RST_N(~reset),
               .CE(EXTERNAL_CPU ? CPU_CE : bus_phi2),
@@ -2237,7 +2251,7 @@ wire ready_out;
               .D_IN(EXTERNAL_CPU ? CPU_DIN : cpu_din),
               .D_OUT(cpu_dout),
               .A_OUT(cpu_addr),
-              .WE(cpu_we_n), // This signal is active low at this point
+              .WE(cpu_we_raw_n), // This signal is active low at this point
               .RDY_OUT(ready_out),
               .VPA(cpu_vpa),
               .VDA(cpu_vda),
@@ -2527,6 +2541,36 @@ wire ready_out;
   wire native_prtc_sel = IO && (addr_bef[7:0]==8'h33 || addr_bef[7:0]==8'h34);
   wire native_scc_sel = IO && (addr_bef[7:2]==6'h0E);
   wire native_snd_sel = IO && (addr_bef[7:2]==6'h0F);
+
+  // CPU_PUBLISH follows the native edge. A CPU access must survive this
+  // preparation edge before it can commit. HDD DMA also drives its address
+  // from native registers. Publish both portions of the C03C-C03F decode
+  // separately to keep the late CPU address off the DOC oscillator controls.
+  reg native_snd_cxxx_q, native_snd_match_q, native_snd_write_q;
+  reg native_scc_match_q;
+  reg [1:0] native_snd_addr_q;
+  reg [7:0] native_snd_data_q;
+  always @(posedge CPU_CLK) begin
+    if (CPU_PUBLISH) begin
+      native_snd_cxxx_q <= mapped_cxxx;
+      native_snd_match_q <= addr_bef[11:2] == 10'h00f;
+      native_scc_match_q <= addr_bef[11:2] == 10'h00e;
+      native_snd_write_q <= we;
+      native_snd_addr_q <= addr_bef[1:0];
+      native_snd_data_q <= cpu_dout;
+    end
+  end
+  wire published_snd_sel = native_snd_cxxx_q && native_snd_match_q;
+  // A native CPU transaction is held from publication through its commit.
+  // DMA can change its cursor on a native edge. Keep its live decode
+  // independent of the CPU address and use the original bus during DMA.
+  wire dma_scc_bank = hdd_dma_addr[23:17]==7'h70 || (!shadow[6] &&
+      (hdd_dma_addr[23:17]==0 || (CYAREG[4] && hdd_dma_addr[23:16]<RAMSIZE && hdd_dma_addr[23:16]<8'he0)));
+  wire dma_scc_sel = dma_scc_bank && hdd_dma_addr[15:2]==14'h300e;
+  wire scc_bus_select = hdd_dma ? dma_scc_sel : (native_snd_cxxx_q && native_scc_match_q);
+  wire scc_cpu_commit = !hdd_dma && bus_phi2;
+  // Between transactions the SCC exposes a live register/data peek.
+  wire [1:0] scc_bus_addr = scc_cpu_commit ? native_snd_addr_q : addr_bef[1:0];
   wire [7:0] snd_read_peek;
   wire snd_busy;
 
@@ -2599,11 +2643,23 @@ wire ready_out;
   wire iwm_drive_media, iwm_motor_command, iwm_write_timing, iwm_smartport_mode;
   // A native access already published before eligibility rises must still
   // commit once on its native edge, before any captured Fast bus can own it.
-  wire iwm_native_pending = EXTERNAL_CPU && NATIVE_COMMIT && IO && addr_bef[7:4]==4'hE;
+  // Native IWM transactions are held across CPU_PUBLISH before NATIVE_COMMIT.
+  // The Fast path already has its own request registers. Present a registered
+  // bus to the disk in both cases, including its same-cycle mode-write decode.
+  reg native_iwm_select_q, native_iwm_read_q;
+  reg [7:0] native_iwm_addr_q, native_iwm_data_q;
+  always @(posedge CPU_CLK) if (CPU_PUBLISH) begin
+      native_iwm_select_q <= IO && addr_bef[7:4]==4'hE;
+      native_iwm_read_q <= cpu_we_n;
+      native_iwm_addr_q <= cpu_addr[7:0];
+      native_iwm_data_q <= cpu_dout;
+  end
+  wire iwm_native_pending = EXTERNAL_CPU && NATIVE_COMMIT && native_iwm_select_q;
+  assign floppy_iwm_native_pending = iwm_native_pending;
   wire iwm_bus_commit = CPU_FLOPPY_PENDING ? CPU_FLOPPY_REQUEST :
-      (EXTERNAL_CPU ? (NATIVE_COMMIT && !hdd_dma && NATIVE_EDGE) : bus_phi2);
+      (EXTERNAL_CPU ? (NATIVE_COMMIT && (EXCLUSIVE_IWM_BUS || !hdd_dma) && NATIVE_EDGE) : bus_phi2);
   wire iwm_bus_select = CPU_FLOPPY_PENDING ? 1'b1 :
-      (fast_floppy_active ? (IO && addr_bef[7:4]==4'hE) : iwm_device_select);
+      (EXTERNAL_CPU ? native_iwm_select_q : iwm_device_select);
   assign cpu_floppy_data = iwm_dout;
   // Finish a captured bus at its original rate before changing eligibility.
   // The CPU cannot start a SmartPort packet until this bounded access retires.
@@ -2616,7 +2672,8 @@ wire ready_out;
     end
     else if (floppy_engine_ce) floppy_7m_phase<=~floppy_7m_phase;
   end
-  iwm_woz iwmc (
+  iwm_woz #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) iwmc (
+      .WOZ_TRACK3_LENGTH_SOURCES(WOZ_TRACK3_LENGTH_SOURCES),
       // Global clocks/resets
       .CLK_14M(EXTERNAL_CPU ? CPU_CLK : CLK_14M),
       .CLOCK_ENABLE(EXTERNAL_CPU ? floppy_engine_ce : 1'b1),
@@ -2630,10 +2687,10 @@ wire ready_out;
       // Bus interface
       .IO_SELECT(iwm_device_select),
       .DEVICE_SELECT(iwm_bus_select),
-      .WR_CYCLE(CPU_FLOPPY_PENDING ? CPU_FLOPPY_READ : cpu_we_n),  // 1 = read, 0 = write (matches cpu_we_n)
+      .WR_CYCLE(CPU_FLOPPY_PENDING ? CPU_FLOPPY_READ : (EXTERNAL_CPU ? native_iwm_read_q : cpu_we_n)),  // 1 = read, 0 = write (matches cpu_we_n)
       .VDA(cpu_vda),
-      .A({8'b0, CPU_FLOPPY_PENDING ? CPU_FLOPPY_ADDR : cpu_addr[7:0]}),  // Combinational address (low byte; zero-extended)
-      .D_IN(CPU_FLOPPY_PENDING ? CPU_FLOPPY_DATA : cpu_dout),      // Combinational data
+      .A({8'b0, CPU_FLOPPY_PENDING ? CPU_FLOPPY_ADDR : (EXTERNAL_CPU ? native_iwm_addr_q : cpu_addr[7:0])}),  // Combinational address (low byte; zero-extended)
+      .D_IN(CPU_FLOPPY_PENDING ? CPU_FLOPPY_DATA : (EXTERNAL_CPU ? native_iwm_data_q : cpu_dout)),      // Combinational data
       .D_OUT(iwm_dout),
       // Drive status and control
       .DISK_READY(DISK_READY),
@@ -2661,6 +2718,7 @@ wire ready_out;
       .WOZ_TRACK1_DATA_VALID(WOZ_TRACK1_DATA_VALID),
       .WOZ_TRACK1_BIT_ADDR(WOZ_TRACK1_BIT_ADDR),
       .WOZ_TRACK1_BIT_DATA(WOZ_TRACK1_BIT_DATA),
+      .WOZ_TRACK1_LENGTH_SOURCES(WOZ_TRACK1_LENGTH_SOURCES),
       .WOZ_TRACK1_BIT_COUNT(WOZ_TRACK1_BIT_COUNT),
       .WOZ_TRACK1_LOAD_COMPLETE(WOZ_TRACK1_LOAD_COMPLETE),
       .WOZ_TRACK1_IS_FLUX(WOZ_TRACK1_IS_FLUX),
@@ -2683,7 +2741,11 @@ wire ready_out;
   // Internal wires not used with flux-based IWM
 
     // Legacy slot-7 HDD (supports 4 units)
-    hdd #(.EXTERNAL_BUS(EXTERNAL_CPU)) hdd(
+    reg [7:0] hdd_dma_read_q;
+    always @(posedge CPU_CLK)
+        if (EXTERNAL_CPU && hdd_dma && !NATIVE_EDGE) hdd_dma_read_q<=cpu_din;
+    hdd #(.EXTERNAL_BUS(EXTERNAL_CPU),.STAGE_DMA_DATA(EXTERNAL_CPU)) hdd(
+        .dma_read_data(hdd_dma_read_q),
         .load_rom_clk(load_rom_clk),
         .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h2)),
         .load_rom_addr(load_rom_addr[11:0]),
@@ -2697,7 +2759,7 @@ wire ready_out;
         .RESET(reset),
         .A(addr),
         .RD(~we),
-        .D_IN(dout),
+        .D_IN(EXTERNAL_CPU ? cpu_bus_write_byte : dout),
         .D_OUT(HDD_DO),
         .DMA(hdd_dma),
         .DMA_ADDR(hdd_dma_addr),
@@ -2746,10 +2808,10 @@ wire ready_out;
             .clk_7M_en(clk_7M_en),
             .ph0_en(bus_phi2),    // Gate on CPU clock (ph2_en) not raw ph0 to prevent double-fire during sync waits
             .reset(reset),
-            .select(EXTERNAL_CPU ? (native_snd_sel && bus_phi2) : snd_strobe),
-            .wr(EXTERNAL_CPU ? we : snd_rw),
-            .host_addr(EXTERNAL_CPU ? addr_bef[1:0] : snd_addr),
-            .host_data_in(EXTERNAL_CPU ? cpu_dout : snd_din),
+            .select(EXTERNAL_CPU ? (published_snd_sel && bus_phi2) : snd_strobe),
+            .wr(EXTERNAL_CPU ? native_snd_write_q : snd_rw),
+            .host_addr(EXTERNAL_CPU ? native_snd_addr_q : snd_addr),
+            .host_data_in(EXTERNAL_CPU ? native_snd_data_q : snd_din),
             .host_data_out(snd_dout),
             .host_read_peek(snd_read_peek),
             .host_busy(snd_busy),
@@ -2778,10 +2840,10 @@ wire ready_out;
             .ph2_en(bus_phi2),
             .q3_en(q3_en),
             .reset(reset),
-            .cs(EXTERNAL_CPU ? (native_scc_sel && bus_phi2) : scc_cs),
-            .we(EXTERNAL_CPU ? we : scc_we),
-            .rs(EXTERNAL_CPU ? addr_bef[1:0] : scc_rs),
-            .wdata(EXTERNAL_CPU ? cpu_dout : scc_din),
+            .cs(EXTERNAL_CPU ? (scc_bus_select && bus_phi2) : scc_cs),
+            .we(EXTERNAL_CPU ? (hdd_dma ? we : native_snd_write_q) : scc_we),
+            .rs(EXTERNAL_CPU ? scc_bus_addr : scc_rs),
+            .wdata(EXTERNAL_CPU ? (hdd_dma ? cpu_dout : native_snd_data_q) : scc_din),
             .rdata(scc_dout),
             .irq_n(scc_irq_n),
             // Channel A = Printer port (no external connection)
@@ -2906,7 +2968,7 @@ zipgs_regs #(.MAX_SPEED_CODE(MAX_ACCEL_SPEED)) zipgs (
     .reset(reset),
     .wr_stb(zip_wr_stb),
     .wr_addr(addr_bef[2:0]),
-    .wr_data(dout),
+    .wr_data(EXTERNAL_CPU ? cpu_bus_write_byte : dout),
     .rd_addr(addr_bef[2:0]),
     .rd_data(zip_rdata),
     .peek_addr(cpu_addr[2:0]),
@@ -3253,7 +3315,7 @@ end
 assign floppy_write_drain=fast_floppy_clock_active || (floppy_fast_history && (|floppy_write_pending));
 assign floppy_engine_ce = EXTERNAL_CPU && (fast_floppy_clock_active ? !fast_floppy_stall : NATIVE_EDGE);
 assign floppy_backend_ce = EXTERNAL_CPU && (floppy_write_drain || NATIVE_EDGE);
-assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && IO && addr_bef[7:4]==4'hE;
+assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && cpu_peek_io && cpu_addr[7:4]==4'hE;
 assign cpu_floppy_guard = fast_floppy_active &&
     ((iwm_holdoff!=0 && iwm_selected_media) || floppy_timing_hold);
 assign cpu_floppy_slow = !CYAREG[7] ||
@@ -3344,35 +3406,46 @@ assign cpu_vector_n = cpu_vpb;
 assign cpu_local_read = EXTERNAL_CPU ? (cpu_peek_io && cpu_we_n && zip_unlocked && (cpu_addr[7:3]==5'b01011)) :
     (IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011));
 assign cpu_local_data = EXTERNAL_CPU ? zip_peek_data : zip_rdata;
-// External slot registers/ROMs are native peripherals even when an MMU ROM
-// enable overlaps their address. Shadow RAM writes still update main memory.
-// Native IRQ dispatch at C071-C07F returns mapped system ROM through din.
-// Its IO cycle still needs a memory lookup before the native commit.
-wire cpu_irq_dispatch_read = IO && !we && addr_bef[15:0]>=16'hc071 && addr_bef[15:0]<=16'hc07f;
-assign cpu_memory_cycle = cpu_valid && (fastram_ce || (rom_ce && !we)) &&
-    (hdd_dma || ((!IO || cpu_irq_dispatch_read) && !EXTERNAL_IO && !(|device_select) && !(|io_select) && !slot_ce && !hdd_expansion_select));
-// Use the current MMU classification, not CLK14's delayed slowMem register:
-// Shadow reads select fast RAM even when the mirror enable is also asserted.
-// Slot/IO and Mega II $C000-$CFFF use the native bridge. Direct E0/E1 RAM
-// ($0000-$BFFF, $D000-$FFFF with aux/ALTZP/LC/bank-latch mapping already in
-// the physical address) and every slow-RAM write (E0/E1 or shadow copy) use
-// the primary-clock slow-RAM port. E0/E1 LC ROM reads use the ROM cache.
-// All mapped C1-CF accesses retire through the native bridge, including
-// internal ROM reads. This clocks C3/CFFF ownership once at every speed.
-wire cpu_mapped_slot_bus = mapped_cxxx &&
-    addr_bef>=16'hc100 && addr_bef<=16'hcfff;
-wire cpu_plain_bus = !cpu_mapped_slot_bus && !IO && !EXTERNAL_IO && !(|device_select) && !(|io_select) && !slot_ce && !hdd_expansion_select;
-wire cpu_mega2_bank = bank_bef == 8'hE0 || bank_bef == 8'hE1;
-wire cpu_mega2_window = cpu_mega2_bank && (addr_bef < 16'hC000 || addr_bef >= 16'hD000);
-assign cpu_slowram_read = EXTERNAL_CPU && !hdd_dma && valid && !we && cpu_plain_bus &&
-    cpu_mega2_window && slowram_ce && !fastram_ce && !rom_ce && !twgs_sel;
-assign cpu_slowram_write = EXTERNAL_CPU && !hdd_dma && valid && we && cpu_plain_bus &&
-    slowram_ce && (cpu_mega2_window || fastram_ce);
-wire cpu_mega2_rom_read = EXTERNAL_CPU && !hdd_dma && valid && !we && cpu_plain_bus &&
-    cpu_mega2_bank && addr_bef >= 16'hD000 && rom_ce;
+// CPU retirement depends on the logical bank and window. The physical MMU
+// separately chooses aux and LC bank, translates A12 and selects shadow
+// copies. None of those choices changes whether an installed RAM access can
+// execute at CPU speed. Keep them off the live CPU enable path.
+wire cpu_installed_ram = cpu_addr[23:16] < RAMSIZE && cpu_addr[23:16] < 8'he0;
+wire cpu_mega2_bank = cpu_addr[23:17] == 7'h70;
+wire cpu_ram_bank = cpu_installed_ram || cpu_mega2_bank;
+wire cpu_iolc_bank = cpu_mega2_bank || (!shadow[6] &&
+    (cpu_addr[23:17] == 0 || (CYAREG[4] && cpu_installed_ram)));
+wire cpu_cxxx = cpu_addr[15:12] == 4'hc;
+wire cpu_lc_window = cpu_addr[15:14] == 2'b11 && !cpu_cxxx;
+wire cpu_lc_rom = RDROM || !cpu_vpb;
+// All mapped Cxxx cycles go through the native bridge, including internal
+// slot ROM and CFFF. The ZIP register read and fast IWM have their own gates.
+wire cpu_direct_ram = cpu_ram_bank && !(cpu_iolc_bank &&
+    (cpu_cxxx || (cpu_lc_window && !cpu_we_n && !LC_WE)));
+wire cpu_direct_rom = cpu_addr[23:17] == 7'h7f ||
+    (!rom_select && cpu_addr[23:17] == 7'h7e) ||
+    (cpu_iolc_bank && cpu_lc_window && cpu_lc_rom);
+// The read-only CPU decode supplies ROM eligibility even on native cycles
+// that fetch DDR data: internal slot ROM, C800 and IRQ dispatch at C071-C07F.
+// An external slot response never selects any MMU ROM. Only the DMA master
+// uses the physical-bus decode while it owns the bus.
+wire cpu_ddr_request = (cpu_direct_ram && !cpu_mega2_bank) || (cpu_we_n && (|cpu_peek_rom));
+// These grants apply only to the CPU. DMA retains its physical MMU
+// request and can never advance the CPU or the virtual disk timeline.
+assign cpu_read_cycle = valid && cpu_we_n;
+assign cpu_ddr_read = cpu_read_cycle && cpu_ddr_request;
+assign cpu_ddr_write = valid && !cpu_we_n && cpu_direct_ram && !cpu_mega2_bank;
+assign cpu_memory_cycle = cpu_valid && ((EXTERNAL_CPU && !hdd_dma) ?
+    cpu_ddr_request : (fastram_ce || (rom_ce && !we)));
+assign cpu_slowram_read = EXTERNAL_CPU && !hdd_dma && valid && cpu_we_n && cpu_mega2_bank &&
+    !cpu_cxxx && !(cpu_lc_window && cpu_lc_rom) && !twgs_sel;
+// Every MMU-selected slow-RAM store is either direct Mega II RAM or an
+// actual shadow copy. Only this side-effect strobe needs the physical decode.
+assign cpu_slowram_write = EXTERNAL_CPU && !hdd_dma && valid && !cpu_we_n && slowram_ce;
+wire cpu_legacy_fast_memory = !mapped_cxxx && (!slowram_ce || (!we && fastram_ce)) &&
+    (fastram_ce || rom_ce);
 assign cpu_fast_cycle = !hdd_dma && (!valid || cpu_local_read || cpu_floppy_access ||
-    (cpu_plain_bus && (!slowram_ce || (!we && fastram_ce)) && (fastram_ce || rom_ce)) ||
-    cpu_slowram_read || cpu_slowram_write || cpu_mega2_rom_read);
+    (EXTERNAL_CPU ? (cpu_direct_ram || cpu_direct_rom) : cpu_legacy_fast_memory));
 // hdd.sv registers slot ROM twice (address -> rom_dout -> D_OUT) and its
 // register mirror once. Without the 1 MHz sync the native bridge must give
 // these reads a second preparation edge before its capture edge.
@@ -3387,7 +3460,8 @@ wire [7:0] cpu_bus_write_byte = (hdd_dma & hdd_dma_we) ? HDD_DO : cpu_dout;
 // on the native bridge until the GLU is idle. Stock timing is unchanged.
 assign cpu_native_hold = external_accel && native_snd_sel && snd_busy;
 
-assign cpu_valid = cpu_vpa | cpu_vda | hdd_dma;
+assign cpu_program_read = cpu_address_ready && cpu_vpa && cpu_we_n && !hdd_dma;
+assign cpu_valid = valid || hdd_dma;
 assign video_x = H;
 assign video_y = V;
 assign video_pal = C02BVAL[4];

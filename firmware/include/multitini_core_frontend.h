@@ -52,7 +52,7 @@ typedef struct {
     const char *iigs_drive_name[MT_IIGS_DRIVE_COUNT];
     bool iigs_drive_read_only[MT_IIGS_DRIVE_COUNT];
     mt_iigs_config_t iigs_config;
-    uint32_t iigs_speed_mask;
+    uint32_t iigs_accel_caps;
     bool iigs_fast_floppy_supported;
     uint16_t iigs_mouse_sensitivity;
     bool iigs_ready;

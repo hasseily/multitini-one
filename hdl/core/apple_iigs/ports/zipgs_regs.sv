@@ -138,7 +138,8 @@ module zipgs_regs #(parameter integer MAX_SPEED_CODE=6) (
       3: rate_units=30;
       4: rate_units=60;
       5: rate_units=120;
-      default: rate_units=240;
+      6: rate_units=240;
+      default: rate_units=420;
     endcase
   endfunction
   function automatic [2:0] sp_to_code(input [3:0] s);

@@ -4,6 +4,8 @@
 // burst fills, drain-before-read ordering, bypass, loader and fault hold,
 // the one-cycle retire slot, read-after-write and fault drain.
 module tb_apple_iigs_cache;
+    wire cache_available,write_available,read_available;
+    wire [23:3] read_word_addr;
     wire [63:0] bus_rword;
     reg clk=0;always #5 clk=~clk;
     reg reset=1,invalidate=0,bus_valid=0,bus_write=0,bus_commit=0,commit_staged=0,bypass=0;
@@ -23,7 +25,15 @@ module tb_apple_iigs_cache;
     wire [63:0] memory_wdata;wire [7:0] memory_wstrb;
     reg memory_ready=0,memory_rvalid=0,memory_fault=0;
     reg [63:0] memory_rdata=0;
-    multitini_apple_iigs_cache dut(.*);
+    multitini_apple_iigs_cache dut(.ahead_available(),.ahead_data(),.*);
+    // Check both edges of busy against the original transaction contract,
+    // including an immediate launch and the final registered drain cycle.
+    reg expected_busy;
+    always @(posedge clk)
+        expected_busy<=!reset && (dut.state!=dut.IDLE ||
+            (!fault && (!dut.wb_empty || dut.rs_valid || dut.enq || dut.launch_loader || dut.launch_read)));
+    always @(negedge clk)
+        if(memory_busy!==expected_busy)$fatal(1,"cache busy changed its transaction boundary");
     reg [7:0] ram[0:65535],expected[0:65535];
     reg active=0;
     reg [23:0] saved_addr;reg [63:0] saved_data;reg [7:0] saved_strobe;reg saved_write;
@@ -240,6 +250,22 @@ module tb_apple_iigs_cache;
         // Direct-mapped conflict, then refill, must return DDR's updated data.
         read_byte(24'h009200);read_byte(24'h001203);read_byte(24'h001210);
         write_byte(24'h009201,8'h77);read_byte(24'h009201);read_byte(24'h001201);read_byte(24'h009201);
+        // HDD DMA can take over an address while a CPU fill is in flight.
+        // Other resident lines stay readable. The victim must never return
+        // a mixture of its old tag and the incoming line's data.
+        read_byte(24'h001220);read_byte(24'h001201);drain();slow=1;
+        @(negedge clk);bus_addr=24'h009201;bus_valid=1;
+        while(!dut.txn_fill)@(negedge clk);
+        bus_addr=24'h001220;
+        repeat(3)@(negedge clk);
+        if(stall || bus_rdata!==expected[16'h1220])$fatal(1,"unrelated resident line blocked by fill");
+        bus_addr=24'h001201;
+        while(dut.txn_fill)begin
+            #1;if(!stall)$fatal(1,"victim returned during fill beat %0d",dut.beat);
+            @(negedge clk);
+        end
+        bus_valid=0;slow=0;
+        read_byte(24'h009201);read_byte(24'h001201);
         // Bypass keeps single-beat reads, one per completed read, and posts writes.
         bypass=1;
         tx_before=transactions;before_reads=reads;read_byte(24'h001203);

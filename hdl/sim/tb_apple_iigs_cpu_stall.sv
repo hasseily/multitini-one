@@ -7,10 +7,15 @@ module tb_apple_iigs_cpu_stall;
     wire [7:0] data_out;
     wire [23:0] address;
     wire we_n,vpa,vda,mlb,vpb;
-    P65C816 cpu(.CLK(clk),.RST_N(reset_n),.CE(1'b1),.RDY_IN(rdy),.NMI_N(1'b1),.IRQ_N(1'b1),.ABORT_N(1'b1),
+    reg l0=0;
+    always @(posedge clk) l0<=~l0;
+    wire [7:0] byte_in=memory[address[15:0]];
+    P65C816 #(.SPLIT_READ(1)) cpu(.DIN_USE_L0(l0),
+        .DIN_L0(l0 ? byte_in : ~byte_in),.DIN_OTHER(l0 ? ~byte_in : byte_in),.CLK(clk),.RST_N(reset_n),.CE(1'b1),.RDY_IN(rdy),.NMI_N(1'b1),.IRQ_N(1'b1),.ABORT_N(1'b1),
         .D_IN(memory[address[15:0]]),.D_OUT(data_out),.A_OUT(address),.WE(we_n),.RDY_OUT(),.VPA(vpa),.VDA(vda),.MLB(mlb),.VPB(vpb),.I_FLAG());
     integer writes=0;
     reg stalled_read=0,stalled_write=0;
+    reg [2:0] stalled_fetches=0;
     reg completed=0;
     reg [23:0] held_address;
     reg [7:0] held_data;
@@ -54,8 +59,25 @@ module tb_apple_iigs_cpu_stall;
             if(!stalled_read && we_n && vda && address==24'h000200) begin
                 stalled_read=1;hold_cycle();
             end
+            if(cpu.writeback && vpa && vda) begin
+                reg [8:0] flags_before;
+                case(address)
+                    24'h008002: stalled_fetches[0]=1; // LDA #$A5
+                    24'h008008: stalled_fetches[1]=1; // LDA $0200
+                    24'h00800a: stalled_fetches[2]=1; // CMP #$A5
+                    default: $fatal(1,"unexpected pending result at opcode fetch %h",address);
+                endcase
+                if(cpu.A!==16'h00a5) $fatal(1,"pending accumulator differs before fetch %h",address);
+                if(address==24'h00800a) begin
+                    if({cpu.P[7],cpu.P[1:0]}!==3'b011) $fatal(1,"pending CMP flags differ");
+                end else if({cpu.P[7],cpu.P[1]}!==2'b10) $fatal(1,"pending LDA flags differ");
+                flags_before=cpu.P;
+                hold_cycle();
+                if(!cpu.writeback || cpu.A!==16'h00a5 || cpu.P!==flags_before)
+                    $fatal(1,"pending result changed during stalled fetch %h",address);
+            end
             if(cpu.STPExec) begin
-                if(!stalled_read || !stalled_write || writes!=1 || memory[16'h0200]!==8'hA5 || memory[16'h0201]!==0)
+                if(!stalled_read || !stalled_write || stalled_fetches!=3'b111 || writes!=1 || memory[16'h0200]!==8'hA5 || memory[16'h0201]!==0)
                     $fatal(1,"CPU stalled program outcome failed: read=%d write=%d writes=%d",stalled_read,stalled_write,writes);
                 $display("PASS: IIgs 65C816 held read/write/address/data/status through RDY stalls and resumed exactly once");
                 completed=1;

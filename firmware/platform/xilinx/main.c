@@ -3503,7 +3503,7 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.services_ready=true;
         state.iigs_ready=iigs_content_service_ready();
         state.iigs_config=*iigs_content_service_config();
-        state.iigs_speed_mask=iigs_content_service_speed_mask();
+        state.iigs_accel_caps=iigs_content_service_accel_caps();
         state.iigs_fast_floppy_supported=iigs_content_service_fast_floppy_supported();
         state.iigs_mouse_sensitivity=iigs_content_service_mouse_sensitivity();
         state.save_faulted=iigs_content_service_faulted();

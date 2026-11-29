@@ -326,6 +326,7 @@ foreach {description pattern} {
     "video root clock" {*clk_out1*zynq_ps_bd_clk_wiz_video*}
     "selected machine root clock" {*clk_out1*zynq_ps_bd_clk_wiz_c64*}
 } {
+    if {$description eq "selected machine root clock" && $image_kind eq "APPLE_IIGS"} {set pattern {*clk_out2*zynq_ps_bd_clk_wiz_c64*}}
     require_one_object $description [get_clocks -quiet -filter "NAME =~ $pattern"]
 }
 require_one_object "audio BCLK generated clock" [get_clocks -quiet audio_bclk]
@@ -544,34 +545,59 @@ if {$image_kind eq "NES"} {
     puts "NES_CLOCK_PASS root=$nes_clock period=$nes_period registers=[llength $nes_register_pins]"
 }
 if {$image_kind eq "APPLE_IIGS"} {
-    foreach {name divide} {clk28 2} {
-        set divider_source [get_pins -hierarchical -quiet -regexp \
-            [format {.*g_apple_iigs_machine[/.]machine_adapter/%s_divider_reg/C$} $name]]
-        set divider_output [get_pins -hierarchical -quiet -regexp \
-            [format {.*g_apple_iigs_machine[/.]machine_adapter/%s_divider_reg/Q$} $name]]
-        require_one_object "IIgs $name divider source" $divider_source
-        require_one_object "IIgs $name divider output" $divider_output
-        set clock [get_clocks -quiet "apple_iigs_${name}"]
-        require_one_object "IIgs related $name clock" $clock
-        set master [get_clocks -of_objects $divider_source]
-        require_one_object "IIgs $name divider parent" $master
-        if {![get_property IS_GENERATED $clock] ||
-            ![get_property IS_USER_GENERATED $clock] ||
-            [get_property IS_INVERTED $clock] ||
-            [get_property DIVIDE_BY $clock] ne "$divide" ||
-            [get_property SOURCE $clock] ne $divider_source ||
-            [get_property MASTER_CLOCK $clock] ne $master ||
-            abs([get_property PERIOD $clock] - $divide * [get_property PERIOD $master]) > 0.003} {
-            error "IIgs $name clock must retain the reviewed /$divide divider"
-        }
-        set buffer [get_cells -hierarchical -quiet -regexp \
-            [format {.*g_apple_iigs_machine[/.]machine_adapter/%s_buffer_i$} $name]]
-        require_one_object "IIgs $name clock buffer" $buffer
-        if {[get_property REF_NAME $buffer] ne "BUFG"} {
-            error "IIgs $name divider must use a dedicated BUFG clock buffer"
-        }
-        puts "APPLE_IIGS_CLOCK_PASS name=$name parent=$master period=[get_property PERIOD $clock]"
+    # Both clocks originate at the reviewed MMCM. CLK28 has no sequential
+    # consumers. The adapter's dedicated BUFG connects directly to CLKOUT0.
+    set iigs_mmcm [get_cells -hierarchical -quiet -filter {NAME =~ *clk_wiz_c64* && REF_NAME == MMCME2_ADV}]
+    require_one_object "IIgs shared MMCM" $iigs_mmcm
+    foreach {property expected} {DIVCLK_DIVIDE 5 CLKFBOUT_MULT_F 36.75 CLKOUT0_DIVIDE_F 38.5 CLKOUT1_DIVIDE 11 CLKOUT0_PHASE 0.0 CLKOUT1_PHASE 0.0} {
+        if {abs([get_property $property $iigs_mmcm]-$expected)>0.00001} {error "IIgs MMCM $property must equal $expected"}
     }
+    set iigs_feedback [get_nets -quiet -segments -of_objects [get_pins $iigs_mmcm/CLKFBOUT]]
+    if {![llength $iigs_feedback] || [lsort $iigs_feedback] ne
+        [lsort [get_nets -quiet -segments -of_objects [get_pins $iigs_mmcm/CLKFBIN]]]} {
+        error "IIgs MMCM feedback must remain directly connected inside the wizard"
+    }
+    set iigs_clk28_gate [get_cells -hierarchical -quiet -regexp {.*g_apple_iigs_machine[/.]machine_adapter/clk28_buffer_i$}]
+    require_one_object "IIgs reserved CLK28 BUFG" $iigs_clk28_gate
+    if {[get_property REF_NAME $iigs_clk28_gate] ne "BUFG"} {error "IIgs reserved CLK28 requires a dedicated BUFG"}
+    set iigs_clk28_pin [get_pins $iigs_mmcm/CLKOUT0]
+    set iigs_clk28_source_net [get_nets -quiet -segments -of_objects $iigs_clk28_pin]
+    set iigs_clk28_input_net [get_nets -quiet -segments -of_objects [get_pins $iigs_clk28_gate/I]]
+    if {[llength $iigs_clk28_source_net]==0 || [lsort $iigs_clk28_source_net] ne [lsort $iigs_clk28_input_net]} {
+        error "IIgs reserved CLK28 no longer comes directly from MMCM CLKOUT0"
+    }
+    # A reserved BUFG output with no routed net has no propagated clock
+    # object in Vivado. Verify the actual generated companion at the MMCM
+    # source and its only sink, then check any connected BUFG output.
+    set iigs_clk28_input [get_pins $iigs_clk28_gate/I]
+    set iigs_clk28_output [get_pins $iigs_clk28_gate/O]
+    set iigs_clk28 [get_clocks -quiet -of_objects $iigs_clk28_pin]
+    require_one_object "IIgs MMCM companion generated clock" $iigs_clk28
+    set iigs_clk28_driver [get_pins -quiet -leaf -of_objects $iigs_clk28_source_net -filter {DIRECTION == OUT}]
+    set iigs_clk28_load [get_pins -quiet -leaf -of_objects $iigs_clk28_source_net -filter {DIRECTION == IN}]
+    set iigs_clk28_master_pin [get_pins $iigs_mmcm/CLKIN1]
+    set iigs_clk28_master [get_clocks -quiet -of_objects $iigs_clk28_master_pin]
+    require_one_object "IIgs CLK28 MMCM input master" $iigs_clk28_master
+    if {$iigs_clk28_driver ne $iigs_clk28_pin || $iigs_clk28_load ne $iigs_clk28_input ||
+        [get_clocks -quiet -of_objects $iigs_clk28_input] ne $iigs_clk28 ||
+        ![get_property IS_GENERATED $iigs_clk28] ||
+        [get_property SOURCE_PINS $iigs_clk28] ne $iigs_clk28_pin ||
+        [get_property SOURCE $iigs_clk28] ne $iigs_clk28_master_pin ||
+        [get_property MASTER_CLOCK $iigs_clk28] ne $iigs_clk28_master ||
+        abs([get_property PERIOD $iigs_clk28]-1000.0/28.636364)>0.005} {
+        error "IIgs reserved CLK28 must originate at the 28.636364 MHz companion output and drive its own BUFG"
+    }
+    set iigs_clk28_output_nets [get_nets -quiet -segments -of_objects $iigs_clk28_output]
+    set iigs_clk28_output_clock [get_clocks -quiet -of_objects $iigs_clk28_output]
+    if {[llength $iigs_clk28_output_nets]} {
+        if {$iigs_clk28_output_clock ne $iigs_clk28} {
+            error "IIgs connected CLK28 BUFG output lost its generated clock"
+        }
+    } elseif {[llength $iigs_clk28_output_clock] ||
+              [llength [all_fanout -quiet -flat -only_cells -from $iigs_clk28_output]]} {
+        error "IIgs reserved CLK28 output has consumers or a clock despite its missing net"
+    }
+    puts "APPLE_IIGS_CLOCK_PASS name=clk28 clock=$iigs_clk28 period=[get_property PERIOD $iigs_clk28] output_nets=[llength $iigs_clk28_output_nets]"
 # Ignored strict candidate: source/gate/waveform identity, no timing exceptions.
 set iigs_gate [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/clk14_buffer_i$}]
@@ -613,31 +639,41 @@ if {[get_property IS_INVERTED $iigs_gate_input] != 0 || [get_property IS_INVERTE
 }
 set iigs_gate_parent [get_clocks -quiet -of_objects $iigs_gate_input]
 require_one_object "IIgs native gate parent" $iigs_gate_parent
+if {$iigs_gate_parent ne [get_clocks -quiet -of_objects [get_pins $iigs_mmcm/CLKOUT1]]} {
+    error "IIgs native divider and CPU must use the MMCM CLKOUT1 primary"
+}
 set iigs_native_clock [get_clocks -quiet apple_iigs_clk14]
 require_one_object "IIgs native pulse clock" $iigs_native_clock
 set iigs_primary_period [get_property PERIOD $iigs_gate_parent]
 set iigs_native_waveform [get_property WAVEFORM $iigs_native_clock]
+if {abs($iigs_primary_period - 1000.0/100.227273) > 0.005} {
+    error "IIgs primary frequency does not match the 100.227273 MHz implementation"
+}
 if {![get_property IS_GENERATED $iigs_native_clock] ||
     ![get_property IS_USER_GENERATED $iigs_native_clock] ||
     [get_property IS_INVERTED $iigs_native_clock] ||
     [get_property SOURCE $iigs_native_clock] ne $iigs_gate_input ||
     [get_property SOURCE_PINS $iigs_native_clock] ne $iigs_gate_output ||
     [get_property MASTER_CLOCK $iigs_native_clock] ne $iigs_gate_parent ||
-    [get_property EDGES $iigs_native_clock] ne "1 2 9" ||
-    abs([get_property PERIOD $iigs_native_clock]-4.0*$iigs_primary_period)>0.003 ||
+    [get_property EDGES $iigs_native_clock] ne "1 2 15" ||
+    abs([get_property PERIOD $iigs_native_clock]-7.0*$iigs_primary_period)>0.004 ||
     [llength $iigs_native_waveform]!=2 ||
     abs([lindex $iigs_native_waveform 0])>0.001 ||
     abs([lindex $iigs_native_waveform 1]-0.5*$iigs_primary_period)>0.003} {
-    error "IIgs native clock must retain exact source I0/I, destination O and edges {1 2 9}"
+    error "IIgs native clock must retain exact source I0/I, destination O and edges {1 2 15}"
 }
 puts "APPLE_IIGS_NATIVE_GATE_IDENTITY_PASS primitive=$iigs_gate_ref source=$iigs_gate_input output=$iigs_gate_output edges=[get_property EDGES $iigs_native_clock] waveform=$iigs_native_waveform"
 
-    set primary [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_c64*}]
+    set primary [get_clocks -quiet -filter {NAME =~ *clk_out2*zynq_ps_bd_clk_wiz_c64*}]
     require_one_object "IIgs primary clock for accelerated CPU" $primary
     set cpu_registers [get_cells -hierarchical -quiet -regexp \
-        {.*g_apple_iigs_machine[/.]machine_adapter/machine_i/cpu/(A|X|Y|D|SP|T|PBR|DBR|P|PC|IR|STATE)_reg(\[[0-9]+\])?(_rep[^/]*)?$}]
+        {.*g_apple_iigs_machine[/.]machine_adapter/machine_i/cpu/(A|a_store|X|x_store|Y|y_store|P|p_store|D|SP|T|PBR|DBR|PC|IR|STATE)_reg(\[[0-9]+\])?(_rep[^/]*)?$}]
     if {[llength $cpu_registers] < 120} {error "IIgs accelerated CPU register census changed"}
-    foreach cell $cpu_registers {
+    # Deferred arithmetic keeps the architectural value in the *_store
+    # registers and forwards its pending result from these writeback registers.
+    set cpu_writeback [get_cells -hierarchical -quiet -regexp \
+        {.*g_apple_iigs_machine[/.]machine_adapter/machine_i/cpu/wb_[a-z_]+_reg(\[[0-9]+\])?(_rep[^/]*)?$}]
+    foreach cell [concat $cpu_registers $cpu_writeback] {
         set pin [get_pins -quiet -of_objects $cell -filter {REF_PIN_NAME == C}]
         require_one_object "IIgs architectural CPU clock pin" $pin
         set clock [get_clocks -quiet -of_objects $pin]
@@ -661,7 +697,7 @@ puts "APPLE_IIGS_NATIVE_GATE_IDENTITY_PASS primitive=$iigs_gate_ref source=$iigs
             error "IIgs cache data is no longer block RAM: $cell"
         }
     }
-    puts "APPLE_IIGS_ACCEL_CLOCK_PASS cpu_registers=[llength $cpu_registers] data_ram=[llength $data_ram] period=[get_property PERIOD $primary]"
+    puts "APPLE_IIGS_ACCEL_CLOCK_PASS cpu_registers=[llength $cpu_registers] writeback=[llength $cpu_writeback] data_ram=[llength $data_ram] period=[get_property PERIOD $primary]"
     source [file join $script_dir check_apple_iigs_phase_constraints.tcl]
 }
 if {$image_kind eq "GENESIS"} {
@@ -902,6 +938,9 @@ foreach delay_type {max min} {
     }
     if {$image_kind eq "AMIGA" && $delay_type eq "max" && $slack <= 0.010} {
         error "Amiga final setup slack must exceed +0.010 ns: $slack ns"
+    }
+    if {$image_kind eq "APPLE_IIGS" && $delay_type eq "max" && $slack < 0.050} {
+        error "IIgs final setup slack must be at least +0.050 ns: $slack ns"
     }
     # The C713-only authorization applies to final global setup as well as
     # the three C64 clock-path groups. Hold and all other policies are unchanged.

@@ -36,7 +36,8 @@
 //`define DEBUG_BYTE_OFFSET
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-module flux_drive (
+module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
+    input wire [65:0] TRACK_LENGTH_SOURCES=66'd0,
     // Configuration
     input  wire        IS_35_INCH,      // 1 = 3.5" drive, 0 = 5.25" drive
     input  wire [1:0]  DRIVE_ID,        // Drive instance identifier for debug
@@ -350,14 +351,66 @@ module flux_drive (
     // This preserves angular position through rapid side toggles, matching MAME's
     // behavior where position is time-based and independent of track selection.
     wire [16:0] track_bit_count_17 = TRACK_BIT_COUNT[16:0];
-    wire        pos_exceeds_1x = (bit_position >= track_bit_count_17) && (TRACK_BIT_COUNT > 0);
-    wire [16:0] pos_minus_1x = bit_position - track_bit_count_17;
-    wire        pos_exceeds_2x = (pos_minus_1x >= track_bit_count_17) && (TRACK_BIT_COUNT > 0);
-    wire [16:0] pos_minus_2x = pos_minus_1x - track_bit_count_17;
-    wire [16:0] effective_bit_position = pos_exceeds_1x ?
-                                         (pos_exceeds_2x ? pos_minus_2x : pos_minus_1x) :
-                                         bit_position;
-
+    // Test the three possible rotational ranges in parallel. The previous
+    // implementation subtracted the track length twice in series and then
+    // checked the result again for BRAM clamping and read-ahead wrap.
+    function automatic [49:0] angular_geometry(input logic [16:0] position, input logic [31:0] length);
+        logic [17:0] twice_track;
+        logic [18:0] three_tracks;
+        logic [17:0] position_plus_one;
+        logic [17:0] minus_one_track;
+        logic [16:0] minus_two_tracks;
+        logic past_one;
+        logic past_two;
+        logic [16:0] effective_position;
+        logic [15:0] prebyte0;
+        logic [15:0] prebyte1;
+        logic [15:0] prebyte2;
+        logic [15:0] prebyte;
+        logic [15:0] raw_byte_index;
+        logic [15:0] max_byte_index;
+        logic clamp_byte;
+        logic [15:0] byte_index;
+        logic wrap_next_bit;
+        logic [15:0] prefetch_byte_index;
+        begin
+            twice_track = {length[16:0],1'b0};
+            three_tracks = {1'b0,twice_track} + {2'b0,length[16:0]};
+            position_plus_one = {1'b0,position} + 18'd1;
+            minus_one_track = {1'b0,position} - {1'b0,length[16:0]};
+            minus_two_tracks = position - twice_track[16:0];
+            past_one = !minus_one_track[17];
+            past_two = {1'b0,position} >= twice_track;
+            effective_position = past_two ? minus_two_tracks : past_one ? minus_one_track[16:0] : position;
+            prebyte0 = {2'b00,position[16:3]}+16'd1;
+            prebyte1 = {2'b00,minus_one_track[16:3]}+16'd1;
+            prebyte2 = {2'b00,minus_two_tracks[16:3]}+16'd1;
+            prebyte = past_two ? prebyte2 : past_one ? prebyte1 : prebyte0;
+            raw_byte_index = {2'b00, effective_position[16:3]};
+            max_byte_index = (length > 0) ? 16'((length - 32'd1) >> 3) : 16'd0;
+            clamp_byte = length[18:17]==0 && length[16:0]!=0 &&
+                      {2'b0,position} >= three_tracks;
+            byte_index = length==0 ? 0 : clamp_byte ? max_byte_index : raw_byte_index;
+            wrap_next_bit = length!=0 &&
+        (position_plus_one=={1'b0,length[16:0]} || position_plus_one==twice_track ||
+         {1'b0,position_plus_one}>=three_tracks);
+            prefetch_byte_index = (wrap_next_bit || length==0) ? 0 : prebyte;
+            angular_geometry = {effective_position,byte_index,prefetch_byte_index,wrap_next_bit};
+        end
+    endfunction
+    wire [49:0] geometry;
+    generate if (SPLIT_TRACK_LENGTH) begin: g_selected_track_geometry
+        wire [49:0] cached_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[31:0]);
+        wire [49:0] pending_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[63:32]);
+        wire cached=TRACK_LENGTH_SOURCES[65],pending=TRACK_LENGTH_SOURCES[64];
+        assign geometry=(cached_geometry & {50{cached}}) | (pending_geometry & {50{pending}}) |
+                        ({bit_position,33'b0} & {50{!cached && !pending}});
+    end else begin: g_track_geometry
+        assign geometry=angular_geometry(bit_position,TRACK_BIT_COUNT);
+    end endgenerate
+    wire [16:0] effective_bit_position=geometry[49:33];
+    wire [15:0] byte_index=geometry[32:17],prefetch_byte_index=geometry[16:1];
+    wire wrap_next_bit=geometry[0];
     task automatic load_bit_timers;
         reg [10:0] tmp;
         reg [5:0] next_full;
@@ -387,9 +440,6 @@ module flux_drive (
         end
     endtask
 
-    wire [15:0] raw_byte_index = {2'b00, effective_bit_position[16:3]};    // effective_bit_position / 8 (14-bit result zero-extended)
-    wire [15:0] max_byte_index = (TRACK_BIT_COUNT > 0) ? 16'((TRACK_BIT_COUNT - 32'd1) >> 3) : 16'd0;
-    wire [15:0] byte_index = (raw_byte_index > max_byte_index) ? max_byte_index : raw_byte_index;
     wire [2:0]  bit_shift = 3'd7 - effective_bit_position[2:0]; // MSB first (bit 7 = first bit)
 
     // Get current bit from BRAM data
@@ -430,12 +480,9 @@ module flux_drive (
     // If we revert at timer=1, BRAM_DATA would be wrong at the flux check!
     wire        at_byte_end = (bit_shift == 3'd0);
     wire        about_to_advance = (bit_timer <= 6'd2) && (bit_timer >= 6'd1);
-    wire        wrap_next_bit = (TRACK_BIT_COUNT > 0) && (effective_bit_position + 1 >= track_bit_count_17);
-    wire        need_lookahead = at_byte_end && about_to_advance && motor_spinning && TRACK_LOADED;
-    wire        need_wrap_prefetch = wrap_next_bit && about_to_advance && motor_spinning && TRACK_LOADED;
-    wire        need_prefetch = need_lookahead || need_wrap_prefetch;
-    wire [15:0] next_byte_index = (byte_index >= max_byte_index) ? 16'd0 : (byte_index + 16'd1);
-    wire [15:0] prefetch_byte_index = wrap_next_bit ? 16'd0 : next_byte_index;
+    wire need_prefetch = about_to_advance && motor_spinning && TRACK_LOADED && (at_byte_end || wrap_next_bit);
+    // A prefetch without wrap is strictly within this track's last byte.
+
 
     // Skip position advance when TRACK_LOAD_COMPLETE, drive_ready rising edge, or motor restart occurs.
     // This prevents the timer code (which runs later in the always block) from
@@ -1581,7 +1628,7 @@ module flux_drive (
                         load_bit_timers();
                         // Advance bit position with wraparound
                         if (TRACK_BIT_COUNT > 0) begin
-                            if (effective_bit_position + 1 >= track_bit_count_17) begin
+                            if (wrap_next_bit) begin
                                 bit_position <= 17'd0;
                             end else begin
                                 bit_position <= bit_position + 1'd1;
@@ -1683,7 +1730,7 @@ module flux_drive (
                     if (WRITE_MODE && accepted_write_strobe && !skip_position_advance) begin
                         // accepted_write_strobe fires: advance position and mark this cell as handled
                         if (TRACK_BIT_COUNT > 0) begin
-                            if (effective_bit_position + 1 >= track_bit_count_17)
+                            if (wrap_next_bit)
                                 bit_position <= 17'd0;
                             else
                                 bit_position <= bit_position + 1'd1;
@@ -1736,7 +1783,7 @@ module flux_drive (
                             write_strobe_steal <= 1'b0;  // Consumed — next cell is normal
                         end else begin
                             if (TRACK_BIT_COUNT > 0) begin
-                                if (effective_bit_position + 1 >= track_bit_count_17) begin
+                                if (wrap_next_bit) begin
                                     bit_position <= 17'd0;
                                     head_window <= 4'hF;
                                     zero_run_count <= 8'd0;
@@ -1790,7 +1837,7 @@ module flux_drive (
 `endif
         end else if (WRITE_DRAIN_ENABLE && pending_strobe && motor_spinning &&
                  !IS_FLUX_TRACK && !skip_position_advance) begin
-        if (TRACK_BIT_COUNT>0 && effective_bit_position+1>=track_bit_count_17)
+        if (TRACK_BIT_COUNT>0 && wrap_next_bit)
             bit_position<=0;
         else bit_position<=bit_position+1'b1;
         write_strobe_steal<=1;

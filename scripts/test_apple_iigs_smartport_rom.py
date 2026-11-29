@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse,hashlib,json,os,re,subprocess,sys
 from pathlib import Path
 from build_apple_iigs_smartport_rom import build as build_rom
+from test_apple_iigs_cpu import production_cpu_sources
+
 ROOT=Path(__file__).resolve().parents[1]
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -14,8 +16,7 @@ def main():
     rom=build_rom(out/"assets",a.acme)
     runtime=Path(os.environ.get("MULTITINI_UCRT_BIN","C:/msys64/ucrt64/bin"));env=dict(os.environ)
     env["PATH"]=str(runtime)+os.pathsep+env.get("PATH","");env["VERILATOR_ROOT"]=(runtime.parent/"share/verilator").as_posix()
-    cpu=ROOT/"third_party/apple-iigs/upstream/rtl/65C816"
-    sources=[cpu/"P65C816_pkg.sv"]+sorted(f for f in cpu.glob("*") if f.suffix in (".sv",".v") and f.name not in ("P65C816_pkg.sv","P65C816.sv","mcode.sv"))+[ROOT/"hdl/core/apple_iigs/ports/P65C816.sv",ROOT/"hdl/core/apple_iigs/ports/mcode.sv"]
+    sources = production_cpu_sources()
     cpp=ROOT/"hdl/sim/apple_iigs_smartport_rom.cpp"
     tracked=sources+[cpp,ROOT/"hdl/core/apple_iigs/roms/smartport.a65",ROOT/"scripts/build_apple_iigs_smartport_rom.py",Path(__file__).resolve()]
     hashes=lambda:{f.relative_to(ROOT).as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in tracked}

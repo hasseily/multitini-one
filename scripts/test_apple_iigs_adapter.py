@@ -47,11 +47,11 @@ def main():
             *sorted(directory.glob("*.cpp")),inc/"verilated.cpp",inc/"verilated_timing.cpp",inc/"verilated_threads.cpp","-o",executable],"compile")
     else:run([tool("make"),"-C",directory,"-f","V"+top+".mk","-j8"],"compile")
     out=run([executable,"+HDD_ROM="+fixture.as_posix()]+(["+TRACE"] if a.trace else [])+(["+TRACE_HDD"] if a.trace_hdd else []),"simulate")
-    if out.count("PASS:")!=19:raise ValueError("full adapter did not pass seven CPU speeds, legacy HDD DMA, eight-unit SmartPort stock/max/bypass/reset/actual-ROM/metadata and native WOZ/eject")
+    if out.count("PASS:")!=20:raise ValueError("full adapter did not pass eight CPU speeds, legacy HDD DMA, eight-unit SmartPort stock/max/bypass/reset/actual-ROM/metadata and native WOZ/eject")
     if hashes()!=before:raise ValueError("adapter sources changed during regression; rerun the current sources")
     (build/"validation.json").write_text(json.dumps({"schema_version":1,"files":before,"hdd_rom_sha256":hashlib.sha256(data).hexdigest(),
-        "checks":["seven configured native 65816 speeds with CLI","native 16-bit long RAM store and STP","cached and software-bypassed HDD DMA reads and writes at57MHz CPU setting",
-            "eight SmartPort units at stock/max57 plus cache bypass,32-bit LBA and24-bit bank-crossing DMA with CPU cache coherence",
+        "checks":["eight configured native 65816 speeds with CLI","native 16-bit long RAM store and STP","cached and software-bypassed HDD DMA reads and writes at100.2MHz CPU setting",
+            "eight SmartPort units at stock/max100.2 plus cache bypass,32-bit LBA and24-bit bank-crossing DMA with CPU cache coherence",
             "actual licensed C70D/C800 SmartPort ROM extended READ at stock/max,banked parameter/buffer and preserved A/P/X/Y/SP returns",
             "rapid different/same-unit mount metadata,combined DMA-blocked eject masks,native unmount publication before host completion",
             "all 512 write bytes","failed HDD write completes with explicit I/O error and releases CPU",

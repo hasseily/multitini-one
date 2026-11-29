@@ -10,6 +10,7 @@ module tb_apple_iigs_fast_floppy_overlap;
     always @(posedge core_clk)phase<=phase+1'b1;
     wire byte_tick=phase==0,lookup_tick=phase==1,request_tick=phase==2,NATIVE_EDGE=phase==3;
     reg reset=1,machine_reset=1,machine_reset_raw=1,pause_request=0,hdd_dma=0,cache_stall=0;
+    wire fast_cache_stall=cache_stall,legacy_tick=1'b1,pixel_ce=NATIVE_EDGE;
     reg [127:0] config_bytes=0;
     reg motor35=1,motor525=0;
     reg [1:0] woz_busy=0;

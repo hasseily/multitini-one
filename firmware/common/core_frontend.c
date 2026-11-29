@@ -524,8 +524,8 @@ static void build_iigs(mt_core_frontend_t *frontend,
 {
     static const char *const labels[] = {"Hard disk 1", "Hard disk 2", "3.5-inch floppy", "5.25-inch floppy",
         "Hard disk 3", "Hard disk 4", "Hard disk 5", "Hard disk 6", "Hard disk 7", "Hard disk 8"};
-    static const char *const speeds[] = {"2.8 MHz (stock)","3.6 MHz","4.8 MHz","7.2 MHz","14.3 MHz","28.6 MHz","57.3 MHz"};
-    const uint32_t speed_mask=state->iigs_speed_mask!=0U ? state->iigs_speed_mask:MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
+    static const char *const speeds[MT_IIGS_SPEED_COUNT] = {"2.8 MHz (stock)","3.6 MHz","4.8 MHz","7.2 MHz","14.3 MHz","28.6 MHz","57.3 MHz","85.9 MHz"};
+    const uint32_t speed_mask=state->iigs_accel_caps!=0U ? state->iigs_accel_caps&MT_IIGS_ACCEL_SPEED_MASK:MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
     const bool speed_valid=state->iigs_config.speed<MT_IIGS_SPEED_COUNT &&
         (speed_mask&(UINT32_C(1)<<state->iigs_config.speed))!=0U;
     for(unsigned d=0U;d<MT_IIGS_DRIVE_COUNT;++d) {
@@ -552,7 +552,20 @@ static void build_iigs(mt_core_frontend_t *frontend,
     frontend->input_items[view->input_item_count++]=item("Mouse","USB boot mouse","Mouse movement and buttons reach the Apple IIgs ADB controller.",MT_MENU_ACTION_NONE,0U,false,MT_UI_COLOR_TEXT);
     frontend->input_items[view->input_item_count++]=item("Joystick","USB analog gamepad","Stick and three fire buttons; configure bindings in Controllers.",MT_MENU_ACTION_NONE,0U,false,MT_UI_COLOR_TEXT);
     const bool zipgs=state->iigs_config.card==0U;
-    frontend->core_options[view->core_option_count++]=item("CPU acceleration",!zipgs ? speeds[0]:speed_valid ? speeds[state->iigs_config.speed]:"Unavailable",
+    const char *speed_label=speeds[0];
+    if(zipgs) {
+        if(!speed_valid)speed_label="Unavailable";
+        else if(state->iigs_config.speed==7U) {
+            switch(state->iigs_accel_caps&MT_IIGS_ACCEL_MAX_RATE_MASK) {
+                case 0U:speed_label=speeds[7];break;
+                case MT_IIGS_ACCEL_71_MHZ:speed_label="71.6 MHz";break;
+                case MT_IIGS_ACCEL_100_MHZ:speed_label="100.2 MHz";break;
+                default:speed_label="FPGA maximum";break;
+            }
+        }
+        else speed_label=speeds[state->iigs_config.speed];
+    }
+    frontend->core_options[view->core_option_count++]=item("CPU acceleration",speed_label,
         zipgs ? "Choose a 65816 speed. Peripheral timing and compatibility delays stay active.":
             "No accelerator card: stock speed. Select ZipGS to enable acceleration.",
         MT_MENU_ACTION_TOGGLE_CORE_OPTION,0U,zipgs,MT_UI_COLOR_BLUE);

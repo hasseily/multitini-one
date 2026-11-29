@@ -34,9 +34,10 @@ static inline unsigned mt_iigs_drive_wire_slot(unsigned drive)
 { return drive<4U ? drive:drive<MT_IIGS_DRIVE_COUNT ? drive+1U:MT_IIGS_MEDIA_SLOT_COUNT; }
 static inline unsigned mt_iigs_wire_slot_drive(unsigned slot)
 { return slot<4U ? slot:slot>MT_IIGS_PRAM_SLOT && slot<MT_IIGS_MEDIA_SLOT_COUNT ? slot-1U:MT_IIGS_DRIVE_COUNT; }
-#define MT_IIGS_SPEED_COUNT 7U
+#define MT_IIGS_SPEED_COUNT 8U
 #define MT_IIGS_FLAG_FAST_FLOPPY UINT8_C(0x80)
-/* Configuration wire bytes: ROM3, speed (0..6), card (Zip/TW/none), flags;
+/* Configuration wire bytes: ROM3, speed (0..7), card (Zip/TW/none), flags;
+ * Code 7 uses the image's advertised accelerator maximum.
  * Unix timestamp LE32; pulse byte (selftest/warm/cold/save/load); seven zeros.
  * Flags disable speaker/paddle/counter delay, CPS, disable IRQ delay,
  * disable TW startup graphics/sound, Fast floppy. Fast floppy defaults Off,

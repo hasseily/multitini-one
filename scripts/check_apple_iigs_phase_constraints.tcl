@@ -15,7 +15,7 @@ require_one_object "IIgs reserved CLK28 buffer" $iigs_reserved_clk28_buffer
 set iigs_reserved_clk28_output [get_pins -quiet -of_objects $iigs_reserved_clk28_buffer \
     -filter {REF_PIN_NAME == O}]
 require_one_object "IIgs reserved CLK28 output" $iigs_reserved_clk28_output
-set iigs_reserved_clk28_registers [all_registers -clock [get_clocks apple_iigs_clk28]]
+set iigs_reserved_clk28_registers [all_registers -clock $iigs_clk28]
 if {[llength $iigs_reserved_clk28_registers] != 0} {
     error "IIgs reserved CLK28 acquired live clocked registers; review its true phase"
 }
@@ -68,7 +68,7 @@ proc iigs_phase_logic_direct_known {node} {
     global iigs_phase_logic_fixed_drivers
     return [expr {[dict exists $iigs_phase_logic_fixed_drivers [dict get $node driver]] ||
         [dict get $node ref] in {GND VCC} ||
-        [regexp {.*machine_adapter/phase_reg\[([01])\]$} [dict get $node cell]]}]
+        [regexp {.*machine_adapter/phase_reg\[([012])\]$} [dict get $node cell]]}]
 }
 proc iigs_phase_logic_rank {pin} {
     # Only choose evaluation order here; every unevaluated input remains X.
@@ -112,7 +112,7 @@ proc iigs_phase_logic_value {pin phase} {
     }
     set cell [dict get $node cell]
     set ref [dict get $node ref]
-    if {[regexp {.*machine_adapter/phase_reg\[([01])\]$} $cell -> bit]} {
+    if {[regexp {.*machine_adapter/phase_reg\[([012])\]$} $cell -> bit]} {
         set result [expr {($phase >> $bit) & 1}]
     } elseif {$ref eq "GND"} {set result 0
     } elseif {$ref eq "VCC"} {set result 1
@@ -163,7 +163,7 @@ set iigs_phase_logic_fixed_drivers [dict create]
 set iigs_phase_logic_nodes [dict create]
 set iigs_phase_logic_inputs_cache [dict create]
 foreach pin [get_pins -of_objects $iigs_config_registers -filter {REF_PIN_NAME == CE}] {
-    foreach phase {1 2 3} {
+    foreach phase {1 2 3 4 5 6} {
         if {[iigs_phase_logic_value $pin $phase] ne "0"} {
             error "IIgs configuration CE is not proven inactive in phase$phase: $pin"
         }
@@ -171,7 +171,7 @@ foreach pin [get_pins -of_objects $iigs_config_registers -filter {REF_PIN_NAME =
 }
 set iigs_woz_registers [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/native_eject35_q_reg$}]
-require_one_object "IIgs native eject phase1 latch" [get_cells -hierarchical -quiet -regexp \
+require_one_object "IIgs native eject phase2 latch" [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/native_eject35_q_reg$}]
 set iigs_fast_request_registers [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/fast_floppy_request_reg(_rep[^/]*)?$}]
@@ -180,7 +180,7 @@ set iigs_fast_request_outputs [get_pins -quiet -of_objects $iigs_fast_request_re
 if {[llength $iigs_fast_request_outputs] != [llength $iigs_fast_request_registers]} {
     error "IIgs fast floppy option feedback census changed"
 }
-# Off preserves the phase1 sampler. Fast eject pulses may arrive on any
+# Off preserves the phase2 sampler. Fast eject pulses may arrive on any
 # primary edge and are retained until the adapter's service loop sees them.
 set iigs_phase_logic_fixed_drivers [dict create]
 foreach pin $iigs_fast_request_outputs {dict set iigs_phase_logic_fixed_drivers $pin 0}
@@ -192,8 +192,8 @@ foreach cell $iigs_woz_registers {
     }
     set ce [get_pins -quiet -of_objects $cell -filter {REF_PIN_NAME == CE}]
     set data [get_pins -quiet -of_objects $cell -filter {REF_PIN_NAME == D}]
-    foreach phase {0 2 3} {
-        # Eject pulses have CE=1 and force D=0 outside phase1.
+    foreach phase {0 1 3 4 5 6} {
+        # Eject pulses have CE=1 and force D=0 outside phase2.
         if {[iigs_phase_logic_value $ce $phase] ne "0" &&
             [iigs_phase_logic_value $data $phase] ne "0"} {
             error "IIgs Normal-mode eject is not proven inactive in phase$phase: $cell"
@@ -202,7 +202,7 @@ foreach cell $iigs_woz_registers {
 }
 set iigs_phase_logic_fixed_drivers [dict create]
 set iigs_phase0_registers [get_cells -hierarchical -quiet -regexp \
-    {.*g_apple_iigs_machine[/.]machine_adapter/(native_(reset|cold)_q|woz_(sd_(addr|data|ack|write)|mount|readonly|size)_q|hdd_(sd_(addr|data|ack|write|error)|mount|readonly|size)_q)_reg(\[[0-9]+\])*(_rep[^/]*)?$}]
+    {.*g_apple_iigs_machine[/.]machine_adapter/(machine_i/native_(snd_(cxxx|match|write|addr|data)|scc_match)_q|native_(reset|cold)_q|woz_(sd_(addr|data|ack|write)|mount|readonly|size)_q|hdd_(sd_(addr|data|ack|write|error)|mount|readonly|size)_q)_reg(\[[0-9]+\])*(_rep[^/]*)?$}]
 if {[llength $iigs_phase0_registers] < 27} {error "IIgs phase0 native publication register census changed"}
 require_one_object "IIgs HDD ACK phase0 publication" [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/hdd_sd_ack_q_reg\[0\]$}]
@@ -212,8 +212,22 @@ require_one_object "IIgs native reset publication" [get_cells -hierarchical -qui
     {.*g_apple_iigs_machine[/.]machine_adapter/native_reset_q_reg$}]
 require_one_object "IIgs native cold-reset publication" [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/native_cold_q_reg$}]
+# Require every bit of the phase0 sound transaction in the publication
+# proof before applying its relaxed setup and compensating hold to native.
+if {[lsearch -regexp $iigs_phase0_registers {.*machine_i/native_scc_match_q_reg(_rep[^/]*)?$}] < 0} {
+    error "IIgs SCC selection missing from phase0 proof"
+}
+foreach {field width} {cxxx 1 match 1 write 1 addr 2 data 8} {
+    for {set bit 0} {$bit < $width} {incr bit} {
+        set suffix [expr {$width == 1 ? "" : [format {\[%d\]} $bit]}]
+        set signature [format {.*machine_i/native_snd_%s_q_reg%s(_rep[^/]*)?$} $field $suffix]
+        if {[lsearch -regexp $iigs_phase0_registers $signature] < 0} {
+            error "IIgs sound publication missing from phase0 proof: $field bit $bit"
+        }
+    }
+}
 foreach pin [get_pins -of_objects $iigs_phase0_registers -filter {REF_PIN_NAME == CE}] {
-    foreach phase {1 2 3} {
+    foreach phase {1 2 3 4 5 6} {
         if {[iigs_phase_logic_value $pin $phase] ne "0"} {
             error "IIgs native publication CE is not proven inactive in phase$phase: $pin"
         }
@@ -221,7 +235,7 @@ foreach pin [get_pins -of_objects $iigs_phase0_registers -filter {REF_PIN_NAME =
 }
 set iigs_native_stall_register [get_cells -hierarchical -quiet -regexp \
     {.*g_apple_iigs_machine[/.]machine_adapter/native_stall_q_reg$}]
-require_one_object "IIgs phase2 native stall publication" $iigs_native_stall_register
+require_one_object "IIgs phase4 native stall publication" $iigs_native_stall_register
 set iigs_native_stall_ce [get_pins -quiet -of_objects $iigs_native_stall_register -filter {REF_PIN_NAME == CE}]
 set iigs_native_stall_endpoint [get_pins -quiet -of_objects $iigs_native_stall_register -filter {REF_PIN_NAME == D}]
 # Vivado may implement the publication enable as a D-input feedback mux
@@ -252,7 +266,7 @@ foreach reset_value {0 1} {
     foreach old_value {0 1} {
         set iigs_phase_logic_fixed_drivers [dict create \
             $iigs_global_reset_driver $reset_value $iigs_native_stall_q $old_value]
-        foreach phase {0 1 2 3} {
+        foreach phase {0 1 2 3 4 5 6} {
             if {$iigs_native_stall_ref eq "FDRE" && [iigs_phase_logic_value $iigs_native_stall_r $phase] ne "0"} {
                 error "IIgs native stall reset pin can clear the published hold"
             }
@@ -269,7 +283,7 @@ foreach reset_value {0 1} {
                 if {$forced_set ne "1" && ($ce ne "1" || $data ne "1")} {
                     error "IIgs global reset does not unconditionally assert native stall"
                 }
-            } elseif {$phase != 2 && $ce ne "0" && $data ne $old_value} {
+            } elseif {$phase != 4 && $ce ne "0" && $data ne $old_value} {
                 error "IIgs native stall is not proven held in phase$phase"
             }
         }
@@ -303,7 +317,7 @@ require_one_object "IIgs native reset option-admission level" $iigs_native_reset
 foreach old_value {0 1} {
     set iigs_phase_logic_fixed_drivers [dict create $iigs_global_reset_driver 0 \
         $iigs_native_reset_q 0 $iigs_fast_request_q $old_value]
-    foreach phase {0 1 2 3} {
+    foreach phase {0 1 2 3 4 5 6} {
         if {[iigs_phase_logic_value $iigs_fast_request_r $phase] ne "0" ||
             ([iigs_phase_logic_value $iigs_fast_request_ce $phase] ne "0" &&
              [iigs_phase_logic_value $iigs_fast_request_d $phase] ne $old_value)} {
@@ -313,14 +327,14 @@ foreach old_value {0 1} {
 }
 }
 set iigs_phase_logic_fixed_drivers [dict create]
-puts "APPLE_IIGS_FAST_FLOPPY_OPTION_PASS reset_only=1 primary_clock=1 normal_eject_phase=1"
+puts "APPLE_IIGS_FAST_FLOPPY_OPTION_PASS reset_only=1 primary_clock=1 normal_eject_phase=2"
 # The same phase evaluator proves the actual mapped CE cone and counter.
-foreach phase {0 1 2 3} {
-    if {[iigs_phase_logic_value $iigs_gate_ce $phase] ne [expr {$phase==3 ? "1" : "0"}]} {
-        error "IIgs native SYNC CE is not exactly phase3: phase$phase"
+foreach phase {0 1 2 3 4 5 6} {
+    if {[iigs_phase_logic_value $iigs_gate_ce $phase] ne [expr {$phase==6 ? "1" : "0"}]} {
+        error "IIgs native SYNC CE is not exactly phase6: phase$phase"
     }
 }
-foreach bit {0 1} {
+foreach bit {0 1 2} {
     set cell [get_cells -hierarchical -quiet -regexp \
         [format {.*g_apple_iigs_machine[/.]machine_adapter/phase_reg\[%s\]$} $bit]]
     require_one_object "IIgs phase$bit state" $cell
@@ -336,16 +350,16 @@ foreach bit {0 1} {
     }
     foreach reset_value {0 1} {
         set iigs_phase_logic_fixed_drivers [dict create $iigs_global_reset_driver $reset_value]
-        foreach phase {0 1 2 3} {
+        foreach phase {0 1 2 3 4 5 6} {
             set r [iigs_phase_logic_value $phase_pin(R) $phase]
             set ce [iigs_phase_logic_value $phase_pin(CE) $phase]
             set d [iigs_phase_logic_value $phase_pin(D) $phase]
-            set expected [expr {$reset_value ? 0 : ((($phase+1)&3)>>$bit)&1}]
+            set expected [expr {$reset_value ? 0 : ((($phase+1)%7)>>$bit)&1}]
             set actual X
             if {$r eq "1"} {set actual 0
             } elseif {$r eq "0" && $ce eq "0"} {set actual [expr {($phase>>$bit)&1}]
             } elseif {$r eq "0" && $ce eq "1"} {set actual $d}
-            if {$actual ne "$expected"} {error "IIgs phase counter modulo4/reset proof failed bit$bit phase$phase reset$reset_value"}
+            if {$actual ne "$expected"} {error "IIgs phase counter modulo7/reset proof failed bit$bit phase$phase reset$reset_value"}
         }
     }
 }
@@ -367,10 +381,10 @@ foreach clock [get_clocks -quiet -filter {IS_GENERATED == 1}] {
         error "IIgs native pulse clock acquired an unreviewed derived clock: $clock"
     }
 }
-puts "APPLE_IIGS_NATIVE_GATE_LOGIC_PASS exact_phase3=1 modulo4_reset=1 positive_clock_pins=[llength $iigs_native_clock_pins] nonclock_consumers=0 derived_clocks=0"
+puts "APPLE_IIGS_NATIVE_GATE_LOGIC_PASS exact_phase6=1 modulo7_reset=1 positive_clock_pins=[llength $iigs_native_clock_pins] nonclock_consumers=0 derived_clocks=0"
 
 set iigs_native_bridge_registers {}
-foreach {name launch_phase} {native_prepare_q 1 native_prepared 0 native_commit_q 2} {
+foreach {name launch_phase} {native_prepare_q 2 native_prepared 0 native_commit_q 4} {
     set cell [get_cells -hierarchical -quiet -regexp \
         [format {.*g_apple_iigs_machine[/.]machine_adapter/%s_reg$} $name]]
     require_one_object "IIgs $name publication" $cell
@@ -388,14 +402,14 @@ foreach {name launch_phase} {native_prepare_q 1 native_prepared 0 native_commit_
     # publication must originate only at its reviewed phase, irrespective of
     # all other independent state inputs. Prove the actual synthesized cone.
     set iigs_phase_logic_fixed_drivers [dict create $q 0]
-    foreach phase {0 1 2 3} {
+    foreach phase {0 1 2 3 4 5 6} {
         if {$phase!=$launch_phase && [iigs_phase_logic_value $ce $phase] ne "0" &&
             [iigs_phase_logic_value $d $phase] ne "0"} {
             error "IIgs $name can assert outside phase$launch_phase: phase$phase"
         }
     }
     if {$name eq "native_commit_q"} {
-        # The primary phase3 edge creates the native rising edge. An armed
+        # The primary phase6 edge creates the native rising edge. An armed
         # commit must remain high across that parent edge and BUFG delay.
         # Global/native reset is inactive in this partition; both independently
         # inhibit native effects when active. Do not waive any timing paths.
@@ -408,9 +422,9 @@ foreach {name launch_phase} {native_prepare_q 1 native_prepared 0 native_commit_
         }
         set clear [get_pins -quiet -of_objects $cell -filter {REF_PIN_NAME == R}]
         require_one_object "IIgs native commit clear" $clear
-        if {[iigs_phase_logic_value $clear 3] ne "0" ||
-            ([iigs_phase_logic_value $ce 3] ne "0" && [iigs_phase_logic_value $d 3] ne "1")} {
-            error "IIgs native commit is not held across the phase3 native edge"
+        if {[iigs_phase_logic_value $clear 6] ne "0" ||
+            ([iigs_phase_logic_value $ce 6] ne "0" && [iigs_phase_logic_value $d 6] ne "1")} {
+            error "IIgs native commit is not held across the phase6 native edge"
         }
     }
 }
@@ -443,9 +457,9 @@ set iigs_config_sources [get_pins -of_objects $iigs_config_registers -filter {RE
 set iigs_publication_sources [get_pins -of_objects $iigs_phase0_registers -filter {REF_PIN_NAME == C}]
 foreach {description from to periods} [list \
     WOZ $primary $iigs_woz_endpoints 1 \
-    native_stall [get_clocks apple_iigs_clk14] $iigs_native_stall_endpoint 3 \
-    configuration $iigs_config_sources [get_clocks apple_iigs_clk14] 3 \
-    publication $iigs_publication_sources [get_clocks apple_iigs_clk14] 3] {
+    native_stall [get_clocks apple_iigs_clk14] $iigs_native_stall_endpoint 5 \
+    configuration $iigs_config_sources [get_clocks apple_iigs_clk14] 6 \
+    publication $iigs_publication_sources [get_clocks apple_iigs_clk14] 6] {
     set paths [get_timing_paths -quiet -from $from -to $to -delay_type max -max_paths 1]
     require_one_object "IIgs effective $description setup path" $paths
     if {abs([get_property REQUIREMENT $paths] - $periods * [get_property PERIOD $primary]) > 0.004} {
@@ -458,7 +472,7 @@ foreach {description from to periods} [list \
     }
 }
 puts "APPLE_IIGS_AUX_PHASE_GATE_PASS config_registers=[llength $iigs_config_registers] eject_registers=[llength $iigs_woz_registers] publication_registers=[llength $iigs_phase0_registers] native_stall_registers=[llength $iigs_native_stall_register] native_track_ram=[llength $iigs_native_track_ram]"
-puts "APPLE_IIGS_NATIVE_BRIDGE_PHASE_PASS registers=[llength $iigs_native_bridge_registers] prepare=1 prepared=0 commit=2"
+puts "APPLE_IIGS_NATIVE_BRIDGE_PHASE_PASS registers=[llength $iigs_native_bridge_registers] prepare=2 prepared=0 commit=4"
 
 # Dedicated SYNC CE setup/hold arcs must be present and normally timed.
 # Deassertion launches on the passed primary edge; this hold check prevents

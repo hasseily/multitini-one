@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 `timescale 1ns/1ps
 // Bounded, generation-tagged runtime ROM/config/sector loader.
-module multitini_apple_iigs_loader(
+module multitini_apple_iigs_loader #(parameter integer MAX_ACCEL_SPEED=6)(
     input wire clk,reset,core_reset_request,clear_error,
     input wire byte_tick,
     input wire load_abort,load_abort_epoch,load_epoch,
@@ -110,7 +110,7 @@ module multitini_apple_iigs_loader(
                         staging_config<=config_next;
                         if(load_last)begin
                             active<=0;
-                            if(config_next[7:0]>1 || config_next[15:8]>6 ||
+                            if(config_next[7:0]>1 || config_next[15:8]>MAX_ACCEL_SPEED ||
                                 (config_next[23:16]!=0 && config_next[23:16]!=2) ||
                                 config_next[127:72]!=0 || config_next[71:69]!=0)error<=1;
                             else begin config_bytes<=config_next;config_valid<=1;config_commit<=1;end

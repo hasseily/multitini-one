@@ -7,7 +7,7 @@ module tb_gs_external_cpu;
     always @(posedge primary)begin phase<=phase+1'b1;native_clk<=phase[1];end
     reg reset=1;reg [2:0] host_speed=6;
     reg cpu_ce=0,native_commit=0,waiting=0,seen_return=0;
-    wire [7:0] native_read_data,cpu_local_data;
+    wire [7:0] native_read_data,cpu_local_data,nv_dout;
     wire native_return_toggle,cpu_fast_cycle,cpu_local_read;
     wire cpu_slowram_read,cpu_slowram_write,cpu_slowram_ready,cpu_slowram_pending,cpu_native_two_edge,cpu_native_hold;
     wire [7:0] cpu_slowram_data;
@@ -32,7 +32,7 @@ module tb_gs_external_cpu;
         .osd_spkr_delay(1'b0),.osd_pdl_delay(1'b0),.osd_ctr_delay(1'b0),.osd_cps_follow(1'b0),.osd_irq_delay(1'b1),
         .osd_twgs_gfx(1'b0),.osd_twgs_snd(1'b0),.twgs_present(1'b0),.rom_select(1'b1),
         .timestamp(33'b0),.ps2_key(11'b0),.ps2_mouse(25'b0),.selftest_override(1'b0),
-        .nv_wr(1'b0),.nv_addr(9'b0),.nv_din(8'b0),.phi2(phi2),.cpu_valid(cpu_valid),
+        .nv_wr(1'b0),.nv_addr(9'b0),.nv_din(8'b0),.nv_dout(nv_dout),.phi2(phi2),.cpu_valid(cpu_valid),
         .HDD_MOUNTED(2'b0),.HDD_ACK(2'b0),.HDD_RAM_WE(1'b0),.HDD_RAM_ADDR(9'b0),.HDD_RAM_DI(8'b0),
         .img_size(64'b0),.img_readonly(1'b1),.serial_loopback(1'b0),.UART_RXD(1'b1),.UART_CTS(1'b0),
         .joystick_0(32'b0),.joystick_1(32'b0),.joystick_l_analog_0(16'b0),.joystick_l_analog_1(16'b0));
@@ -160,10 +160,10 @@ module tb_gs_external_cpu;
             repeat(8)@(negedge primary);
             if(ram['h10]!==8'hF3 || ram['h11]!==8'h34 || ram['h12]!==8'h12 || ram['h13]!==8'h5A ||
                ram['h14]!==8'hA6 || ram['h15]!==8'h5A || (ram['h16]&8'h50)!==8'h40 ||
-               ram['h17]!==8'h5A || ram['h18]!==8'h03 || dut.prtc.pram[0]!==8'h5A ||
+               ram['h17]!==8'h5A || ram['h18]!==8'h03 || nv_dout!==8'h5A ||
                {ram['h21],ram['h20]}!==16'h2234 || dut.cpu.X!==0 || dut.cpu.Y!==16'h1000)
                 $fatal(1,"native peripheral/CPU outcome failed text=%x doc=%x%x prtc=%x pram=%x readback=%x rtc_control=%x scc=%x slow=%x zip=%x sum=%x%x",
-                    ram['h10],ram['h12],ram['h11],ram['h13],dut.prtc.pram[0],ram['h17],ram['h18],ram['h14],ram['h15],ram['h16],ram['h21],ram['h20]);
+                    ram['h10],ram['h12],ram['h11],ram['h13],nv_dout,ram['h17],ram['h18],ram['h14],ram['h15],ram['h16],ram['h21],ram['h20]);
             if(commits!=returns || text_writes!=1 || doc_writes!=2 || scc_writes!=3 || prtc_writes!=4 || prtc_control_writes!=5 || slow_writes!=1 || local_reads!=1)
                 $fatal(1,"native completion accounting failed commits=%0d returns=%0d text=%0d doc=%0d scc=%0d prtc=%0d rtc_control=%0d slow=%0d local=%0d",
                     commits,returns,text_writes,doc_writes,scc_writes,prtc_writes,prtc_control_writes,slow_writes,local_reads);

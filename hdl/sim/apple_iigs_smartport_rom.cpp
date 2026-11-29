@@ -64,8 +64,8 @@ static bool irq_reselect_case(VP65C816&cpu,const std::vector<uint8_t>&rom,unsign
     std::copy(handler.begin(),handler.end(),ram.begin()+0x4000);
     cpu.CLK=0;cpu.RST_N=0;cpu.CE=1;cpu.RDY_IN=1;cpu.IRQ_N=1;cpu.NMI_N=1;cpu.ABORT_N=1;
     cpu.eval();cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();cpu.RST_N=1;
-    r->P65C816__DOT__A=0x1234;r->P65C816__DOT__X=0xc7;r->P65C816__DOT__Y=0;
-    r->P65C816__DOT__SP=0x1f5;r->P65C816__DOT__SPW=0x1f5;r->P65C816__DOT__P=0x10;
+    r->P65C816__DOT__a_store=0x1234;r->P65C816__DOT__x_store=0xc7;r->P65C816__DOT__y_store=0;
+    r->P65C816__DOT__SP=0x1f5;r->P65C816__DOT__SPW=0x1f5;r->P65C816__DOT__p_store=0x10;
     r->P65C816__DOT__oldXF=1;r->P65C816__DOT__PBR=0;r->P65C816__DOT__DBR=0;r->P65C816__DOT__D=0;
     r->P65C816__DOT__AddrGen__DOT__PCr=start;r->P65C816__DOT__GotInterrupt=0;r->P65C816__DOT__IsResetInterrupt=0;cpu.eval();
     bool internal_c8=true,owner=false,injected=false,irq_seen=false,irq_returned=false,done=false,lost=false;
@@ -114,7 +114,7 @@ static bool irq_reselect_case(VP65C816&cpu,const std::vector<uint8_t>&rom,unsign
     const unsigned word=ram[0x1f4]|(unsigned(ram[0x1f5])<<8);
     if(protected_handoff||saved_slot==0xc7) {
         require(done&&irq_returned&&!lost,"saved C7 IRQ control did not return to the caller");
-        require((r->P65C816__DOT__A&0xffff)==0xc700&&r->P65C816__DOT__X==8&&r->P65C816__DOT__Y==0,
+        require((r->P65C816__DOT__A&0xffff)==0xc700&&r->P65C816__DOT__x_store==8&&r->P65C816__DOT__y_store==0,
             "saved C7 IRQ control result registers differ");
         require(r->P65C816__DOT__SP==0x1f5&&!(r->P65C816__DOT__P&9),"saved C7 IRQ control SP/C/D differ");
         if(protected_handoff)require(ram[0x7f8]==0xc7&&irq_return_pc<0xc800,"protected call did not set MSLOT or accepted IRQ inside C800");
@@ -227,8 +227,8 @@ int main(int argc,char**argv) {
             ram[end]=0xdb;
             std::array<uint8_t,32> wrapped{};std::copy_n(ram.begin(),32,wrapped.begin());
             cpu.CLK=0;cpu.RST_N=0;cpu.CE=1;cpu.RDY_IN=1;cpu.IRQ_N=1;cpu.NMI_N=1;cpu.ABORT_N=1;cpu.eval();cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();cpu.RST_N=1;
-            r->P65C816__DOT__A=0xa53c;r->P65C816__DOT__X=0x35;r->P65C816__DOT__Y=0x47;
-            r->P65C816__DOT__SP=c.stack;r->P65C816__DOT__SPW=c.stack;r->P65C816__DOT__P=0x130|c.i;
+            r->P65C816__DOT__a_store=0xa53c;r->P65C816__DOT__x_store=0x35;r->P65C816__DOT__y_store=0x47;
+            r->P65C816__DOT__SP=c.stack;r->P65C816__DOT__SPW=c.stack;r->P65C816__DOT__p_store=0x130|c.i;
             r->P65C816__DOT__oldXF=1;r->P65C816__DOT__PBR=0;r->P65C816__DOT__DBR=0;r->P65C816__DOT__D=0;
             r->P65C816__DOT__AddrGen__DOT__PCr=c.boot?0xc700:pc;r->P65C816__DOT__GotInterrupt=0;r->P65C816__DOT__IsResetInterrupt=0;cpu.eval();
             bool done=false,internal_c8=true,entry_seen=false;unsigned peak_stack=0,cfff_reads=0;

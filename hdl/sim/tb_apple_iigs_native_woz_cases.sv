@@ -183,7 +183,7 @@
             force dut.machine_i.ph2_en=1'b1;
             force dut.cache_stall=1'b0;
             native_woz_settle();
-            while(dut.phase!=2)@(negedge core_clk);
+            while(!dut.request_tick)@(negedge core_clk);
             expected=woz_image[1536]|8'h01;
             force dut.cache_stall=1'b1;
             force `NWOZ.WRITE_BIT=1'b1;

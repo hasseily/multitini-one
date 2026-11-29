@@ -158,6 +158,8 @@ def inputs(machine: str, *, amiga_ap68040: bool = False) -> list[Path]:
             "test_apple_iigs_legacy_video.py", "synth_apple_iigs_legacy_video.tcl",
             "test_apple_iigs_slowram.py",
             "test_apple_iigs_logical_cache.py",
+            "test_apple_iigs_cpu.py", "test_apple_iigs_cpu_policy.py",
+            "test_apple_iigs_interrupts.py",
             "test_apple_iigs_cpu_peek.py",
             "test_apple_iigs_boot.py",
             "test_apple_iigs_irq_dispatch.py",
@@ -176,7 +178,8 @@ def inputs(machine: str, *, amiga_ap68040: bool = False) -> list[Path]:
             "test_gs_acceleration.py",
             "test_gs_external_cpu.py",
             "check_apple_iigs_phase_constraints.tcl"))
-        paths.add(ROOT / "hdl/sim/apple_iigs_bufgce.sv")
+        paths.update(ROOT / "hdl/sim" / name for name in (
+            "apple_iigs_bufgce.sv", "apple_iigs_cpu_known_vectors.json", "apple_iigs_single_step.cpp"))
         paths.update((ROOT / "hdl/sim").glob("tb_apple_iigs_*.sv"))
         paths.update((ROOT / "hdl/sim").glob("tb_gs_*.sv"))
     if machine == "AMIGA":

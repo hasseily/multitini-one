@@ -102,10 +102,10 @@ switch -- $machine {
         set active_machine 4
     }
     APPLE_IIGS {
-        # IIgs VGC master, with phase-related /2 and /4 clocks in the adapter.
+        # IIgs VGC master, with a /5 native clock and a reserved 28.636364 MHz MMCM sibling.
         # CPU RAM uses HP2, clocked by this machine clock in this image only,
         # and complete source rasters use HP3 on the control clock.
-        set c64_clock_mhz 57.272728
+        set c64_clock_mhz 100.227273
         set c64_video_standard "N/A"
         set active_machine 5
     }
@@ -566,6 +566,17 @@ if {$machine eq "C64"} {
     set_property -dict [list CONFIG.OVERRIDE_MMCM {true} \
         CONFIG.MMCM_DIVCLK_DIVIDE $c64_d CONFIG.MMCM_CLKFBOUT_MULT_F $c64_m \
         CONFIG.MMCM_CLKOUT0_DIVIDE_F $c64_o0 CONFIG.MMCM_CLKOUT1_DIVIDE $c64_o1] $c64_wiz
+} elseif {$machine eq "APPLE_IIGS"} {
+    # One 1102.5 MHz VCO supplies the /11 primary and /38.5 reserved clock.
+    # The adapter buffers the reserved output. Internal feedback keeps the unused
+    # external feedback interface out of the design when this first output is unbuffered.
+    set_property -dict [list CONFIG.NUM_OUT_CLKS {2} CONFIG.CLKOUT2_USED {true} \
+        CONFIG.USE_PHASE_ALIGNMENT {false} \
+        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {28.636364} CONFIG.CLKOUT1_DRIVES {No_buffer} \
+        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ $c64_clock_mhz CONFIG.CLKOUT2_REQUESTED_PHASE {0.000} \
+        CONFIG.CLKOUT2_DRIVES {BUFG} CONFIG.OVERRIDE_MMCM {true} \
+        CONFIG.MMCM_DIVCLK_DIVIDE {5} CONFIG.MMCM_CLKFBOUT_MULT_F {36.75} \
+        CONFIG.MMCM_CLKOUT0_DIVIDE_F {38.5} CONFIG.MMCM_CLKOUT1_DIVIDE {11}] $c64_wiz
 } elseif {$machine eq "VECTREX"} {
     # A phase-related input clock centers PSRAM sampling in its routed
     # round-trip data window. Only the eight input IOB registers use it.
@@ -660,7 +671,7 @@ connect_bd_net [get_bd_pins $video_wiz/locked] \
     [get_bd_pins $video_reset/dcm_locked]
 connect_bd_net [get_bd_pins $video_reset/peripheral_aresetn] $video_aresetn
 
-set machine_native_output [expr {$machine eq "C64" ? "clk_out2" : "clk_out1"}]
+set machine_native_output [expr {$machine in {C64 APPLE_IIGS} ? "clk_out2" : "clk_out1"}]
 connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_clk \
     [get_bd_pins $c64_reset/slowest_sync_clk]
 # HP2's ACLK is FCLK0 for the Genesis, NES, Spectrum and Atari source rings, and in

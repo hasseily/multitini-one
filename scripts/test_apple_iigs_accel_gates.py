@@ -38,6 +38,7 @@ def main():
     sources=machine_sources()+[core/"multitini_apple_iigs_loader.sv",core/"multitini_apple_iigs_cache.sv",core/"multitini_apple_iigs_adapter.sv",
         ROOT/"hdl/sim/tb_apple_iigs_accel_gates.sv"]
     sources += [ROOT/"hdl/sim/apple_iigs_bufgce.sv"]
+    sources += [ROOT/"hdl/sim/apple_iigs_bufgce.sv"]
     captured=sources+[ROOT/"third_party/apple-iigs/upstream/rtl/dhr_lut.vh",
         ROOT/"scripts/port_apple_iigs_core.py",Path(__file__).resolve()]
     hashes=lambda:{path.relative_to(ROOT).as_posix():hashlib.sha256(path.read_bytes()).hexdigest() for path in captured}
@@ -61,16 +62,16 @@ def main():
             for s,f,n,t,c in re.findall(r"MEASURE idle_floppy scenario=(\d+) family=(\d+) native_request=(\d+) primary_ticks=(\d+) cpu_advances=(\d+)",out)]
     if [(r["scenario"],r["family"],r["native_request"]) for r in floppy]!=[(0,0,0),(1,1,0),(2,1,1)] or len({r["cpu_advances"] for r in floppy})!=1:
         raise ValueError("missing equal-work real CPU floppy fast/native comparisons")
-    for r in floppy:r["measured_hz"]=r["cpu_advances"]*57272728/r["primary_ticks"]
+    for r in floppy:r["measured_hz"]=r["cpu_advances"]*100227273/r["primary_ticks"]
     kernels=("shadow_kernel","shadow_store_kernel","mega2_store_kernel","mega2_load_kernel")
     rows=[{"workload":work,"speed":int(s),"primary_ticks":int(t),"cpu_advances":int(c)} for work,s,t,c in
           re.findall(r"MEASURE (shadow_kernel|shadow_store_kernel|mega2_store_kernel|mega2_load_kernel) speed=(\d+) primary_ticks=(\d+) cpu_advances=(\d+)",out)]
-    if [(row["workload"],row["speed"]) for row in rows]!=[(w,s) for w in kernels for s in (0,6)]:
+    if [(row["workload"],row["speed"]) for row in rows]!=[(w,s) for w in kernels for s in (0,7)]:
         raise ValueError("missing real CPU shadow-read/shadow-store/Mega II store kernel rates")
-    for row in rows:row["measured_hz"]=row["cpu_advances"]*57272728/row["primary_ticks"]
+    for row in rows:row["measured_hz"]=row["cpu_advances"]*100227273/row["primary_ticks"]
     dma=[{"target":target,"speed":int(s),"bytes":int(b),"primary_ticks":int(t),"min_delta":int(lo),"max_delta":int(hi)} for target,s,b,t,lo,hi in
          re.findall(r"MEASURE dma_(e1|shadow) speed=(\d+) bytes=(\d+) primary_ticks=(\d+) min_delta=(\d+) max_delta=(\d+)",out)]
-    if [(row["target"],row["speed"]) for row in dma]!=[("e1",0),("shadow",0),("e1",6),("shadow",6)] or any(row["bytes"]!=512 for row in dma):
+    if [(row["target"],row["speed"]) for row in dma]!=[("e1",0),("shadow",0),("e1",7),("shadow",7)] or any(row["bytes"]!=512 for row in dma):
         raise ValueError("missing HDD DMA pace rows")
     tick=lambda work,speed:next(row["primary_ticks"] for row in rows if row["workload"]==work and row["speed"]==speed)
     dma_row=lambda target,speed:next(row for row in dma if row["target"]==target and row["speed"]==speed)
@@ -81,34 +82,35 @@ def main():
     # measurement on the M0.5.4 sources, taken before the primary-clock
     # slow-RAM read/write staging (stock never uses that path).
     stock={"shadow_kernel":592636,"shadow_store_kernel":167508,"mega2_store_kernel":167004,"mega2_load_kernel":167004}
-    for work,expected in stock.items():
+    for work,legacy_ticks in stock.items():
+        expected=legacy_ticks*7//4
         if tick(work,0)!=expected:raise ValueError(f"stock {work} changed: {tick(work,0)} primary ticks, expected {expected}")
-    # Stock E1 DMA bytes are 1 MHz sync cycles (56 ticks, 64 with the NTSC
+    # Stock E1 DMA bytes are 1 MHz sync cycles (84 ticks, 96 with the NTSC
     # long cycle). 511 gaps hold 7 or 8 long cycles depending on where the
     # transfer starts on the 912-tick line, so check the pace, not one total.
     # Shadowed stock DMA writes DDR too; posted writes keep the same pace.
     for target in ("e1","shadow"):
         slow=dma_row(target,0)
-        if slow["min_delta"]!=56 or slow["max_delta"]!=64 or not 511*56+7*8<=slow["primary_ticks"]<=511*56+8*8:
+        if slow["min_delta"]!=98 or slow["max_delta"]!=112 or not 511*98+7*14<=slow["primary_ticks"]<=511*98+8*14:
             raise ValueError(f"stock {target} DMA pace changed: {slow}")
     # At maximum a store costs at most one extra primary tick, when it
     # retires on the video read edge while the previous store is staged.
     row=lambda work,speed:next(r for r in rows if r["workload"]==work and r["speed"]==speed)
     for work in ("shadow_store_kernel","mega2_store_kernel"):
-        fast_row=row(work,6)
+        fast_row=row(work,7)
         if fast_row["primary_ticks"]-fast_row["cpu_advances"]>1024:
             raise ValueError(f"{work} at maximum spends more than one extra tick per store: {fast_row}")
-        if tick(work,0)/tick(work,6)<20:
-            raise ValueError(f"{work} maximum/stock speedup {tick(work,0)/tick(work,6):.2f}x is below 20x")
-    ratio=tick("mega2_store_kernel",0)/tick("mega2_store_kernel",6)
-    load_ratio=tick("mega2_load_kernel",0)/tick("mega2_load_kernel",6)
+        if tick(work,0)/tick(work,7)<20:
+            raise ValueError(f"{work} maximum/stock speedup {tick(work,0)/tick(work,7):.2f}x is below 20x")
+    ratio=tick("mega2_store_kernel",0)/tick("mega2_store_kernel",7)
+    load_ratio=tick("mega2_load_kernel",0)/tick("mega2_load_kernel",7)
     if load_ratio<8:raise ValueError(f"Mega II load loop maximum/stock speedup {load_ratio:.2f}x is below 8x")
     glu=[{"speed":int(s),"held_request_ticks":int(h)} for s,h in re.findall(r"MEASURE sound_glu speed=(\d+) holds=(\d+)",out)]
-    if [row["speed"] for row in glu]!=[3,6] or any(row["held_request_ticks"]==0 for row in glu):
+    if [row["speed"] for row in glu]!=[3,6,7] or any(row["held_request_ticks"]==0 for row in glu):
         raise ValueError(f"missing sound GLU hold rows: {glu}")
     # Accelerated DMA: three CLK14 ticks per byte, plus the NTSC line stretch.
-    fast=dma_row("e1",6)
-    if fast["min_delta"]!=12 or fast["max_delta"]>20 or fast["primary_ticks"]>511*12+64:
+    fast=dma_row("e1",7)
+    if fast["min_delta"]!=21 or fast["max_delta"]>35 or fast["primary_ticks"]>511*21+112:
         raise ValueError(f"accelerated E1 DMA is not paced at three CLK14 ticks per byte: {fast}")
     negatives=[]
     if a.negative_controls or a.joystick_negative_control or a.floppy_idle_negative_control or a.floppy_policy_negative_controls:
@@ -127,8 +129,8 @@ def main():
              (";",") begin"),"+ONLY_IWM_MODE","IWM motor-on write changed the mode register"),
             ("paddle_alias",iigs,"(addr_bef[11:0] == 12'h070)","(addr_bef[7:4] == 4'h7)","+ONLY_PADDLE",
              "IRQ dispatch falsely arms paddle holdoff"),
-            ("shadow_write_class",iigs,"cpu_slowram_read || cpu_slowram_write || cpu_mega2_rom_read",
-             "cpu_slowram_read || cpu_mega2_rom_read","+ONLY_SHADOW","RAM shadow class"),
+            ("shadow_write_class",iigs,"(cpu_direct_ram || cpu_direct_rom)",
+             "((cpu_direct_ram && !cpu_slowram_write) || cpu_direct_rom)","+ONLY_SHADOW","RAM shadow class"),
             ("iwm_motor_on_view",core/"ports/iwm_woz.sv"," &&\n                             !(bus_addr[3:1] == 3'b100);",";",
              "+ONLY_IWM_MODE","IWM motor-on write changed the immediate mode view"),
             ("sound_hold",adapter,"&& !cpu_native_hold &&","&&","+ONLY_SOUND","sound GLU"),
@@ -195,7 +197,7 @@ def main():
             "IWM mode register latches on any odd address except motor-on with Q6=Q7=1 while idle; the immediate mode view agrees on the motor-on write; mode bit 2 makes motor-off immediate",
             "every slow-RAM port-A write is staged once and never lands on the video read edge",
             "real 65816 bank-E1 load loop exact; each fast Mega II read takes three primary ticks; stock cadence unchanged",
-            "real 65816 sound GLU register stores, auto-increment wave upload and their read-back exact at speeds 3 and 6 via the GLU native hold",
+            "real 65816 sound GLU register stores, auto-increment wave upload and their read-back exact at speeds 3, 6 and 7 via the GLU native hold",
             "real 65816 IRQ dispatch enters shadow-RAM warm loop at stock and maximum",
             "shadow and bank-E1 store loops preserve 1024 exact slow-RAM writes at each rate; shadow DDR retirements exact, merged lanes bounded; stock cadence unchanged; at maximum at most one extra tick per store and at least 20x stock",
             "real 65816 slot-7 ROM copy at maximum returns exact bytes; HDD DMA into E1 and shadowed bank 00 exact at stock and maximum",
@@ -203,7 +205,7 @@ def main():
         "limits":["Synthetic ROM only; no full-system boot, FPGA timing or physical hardware claim.",
             "Shadow-read loop excludes256 warmup iterations; store loops exclude16 warmup iterations.",
             "CPU advances include instruction-internal cycles. The bench DDR model answers in a few cycles; board DDR latency is not modeled.",
-            "57.272728MHz is the nominal primary clock, not a measured physical oscillator."]},indent=2)+"\n")
+            "100.227273MHz is the nominal primary clock, not a measured physical oscillator."]},indent=2)+"\n")
     print(out.strip());return 0
 if __name__=="__main__":
     try:raise SystemExit(main())

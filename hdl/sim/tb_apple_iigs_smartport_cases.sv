@@ -166,7 +166,7 @@
     task smartport_reset_checks;
         reg [31:0] abandoned_id,abandoned_gen,new_id;
         begin
-            disk_bypass=0;start_machine(1,6);wait_media(0);
+            disk_bypass=0;start_machine(1,7);wait_media(0);
             abandoned_id=media_request_id;abandoned_gen=media_request_generation;
             core_reset_request=1;repeat(100)@(negedge core_clk);
             if(media_request_valid || dut.pending || dut.sd_ack!=0 || dut.machine_i.hdd.DMA)
@@ -214,7 +214,7 @@
                     dut.machine_i.hdd.hdd_size[2],dut.machine_i.hdd.hdd_protect);
             // A whole-adapter reset clears native metadata, unlike a warm CPU
             // reset. Then two ejects queue during a real disk DMA operation.
-            disk_bypass=0;start_machine(1,6);
+            disk_bypass=0;start_machine(1,7);
             media_slot=1;media_kind=8'h43;media_image_size=10;media_read_only=0;media_generation=32'h901;media_mount=1;
             @(negedge core_clk);media_mount=0;wait_media(0);
             if(dut.machine_i.hdd.hdd_mounted!==3)$fatal(1,"adapter reset retained stale native drives");

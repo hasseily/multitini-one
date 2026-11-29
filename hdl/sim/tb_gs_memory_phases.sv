@@ -34,6 +34,7 @@ module tb_gs_memory_phases;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
     multitini_apple_iigs_adapter dut(.*);
     localparam integer WORDS=16;
     localparam [23:0] BASE=24'h020000;

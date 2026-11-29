@@ -24,14 +24,14 @@ def main() -> int:
     captured=[adapter,model,bench,Path(__file__).resolve()]
     def hashes():return {p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in captured}
     before=hashes();source=adapter.read_text()
-    start=source.index('    reg [1:0] phase;')
+    start=source.index('    reg [2:0] phase;')
     end=source.index('    wire pixel_ce=',start)
     clock_block=source[start:end]
     # Compile the actual production block. Only its internal clock wire
     # declaration becomes module outputs; the logic is copied byte for byte.
     if clock_block.count('    wire clk14,clk28;')!=1:raise ValueError('Native clock declaration changed')
     extracted=build/'native_clock_extracted.sv'
-    extracted.write_text('`timescale 1ns/1ps\nmodule native_clock_extracted(input wire core_clk,reset,output wire clk14,clk28,output wire [1:0] phase_value);\n'+
+    extracted.write_text('`timescale 1ns/1ps\nmodule native_clock_extracted(input wire core_clk,reset,clk28_source,output wire clk14,clk28,output wire [2:0] phase_value);\n'+
         clock_block.replace('    wire clk14,clk28;','')+'\nassign phase_value=phase;\nendmodule\n')
     runtime=Path(os.environ.get('MULTITINI_UCRT_BIN','C:/msys64/ucrt64/bin'))
     env=os.environ.copy()
@@ -62,7 +62,7 @@ def main() -> int:
         matches=re.findall(pattern,output)
         if 'PASS:' not in output or len(matches)!=1:raise ValueError('Missing native clock coverage')
         values=dict(zip(('reset_tests','startup_omissions','live_edges','live_comparisons','pulse_width_checks'),map(int,matches[0])))
-        if values['reset_tests']!=5 or values['startup_omissions']!=5 or values['live_comparisons']<500 or values['pulse_width_checks']<5000:
+        if values['reset_tests']!=8 or values['startup_omissions']!=8 or values['live_comparisons']<500 or values['pulse_width_checks']<5000:
             raise ValueError('Native clock reset/pulse coverage incomplete')
         experiments.append({'status':'PASS','clock_delay_ps':int(delayed),'summary':values,'log':name+'.log'})
         print(output.strip())

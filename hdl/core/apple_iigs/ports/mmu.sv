@@ -85,23 +85,16 @@ module mmu #(
   wire flat_low = low_bank && shadow[6];
 
   // SPEED.4 extends aux switches and video shadowing to installed fast banks.
-  wire [7:0] bank_eff = (bank_log == 8'he1 && !bank_latch) ? 8'he0 : bank_log;
-  wire switched_bank = !bank_eff[0] && (fast_mapped_bank || slow_bank);
-  always_comb begin
-    aux = 1'b0;
-    if (switched_bank) begin
-      if (addr_log < 16'h0200 || addr_log >= 16'hc000)
-        // Low-bank IOLC-inhibited Cxxx bypasses ALTZP.
-        aux = ALTZP && !(flat_low && addr_log[15:12] == 4'hc);
-      else if (STORE80 && (addr_log >= 16'h0400 && addr_log < 16'h0800 ||
-               HIRES_MODE && addr_log >= 16'h2000 && addr_log < 16'h4000))
-        aux = PAGE2;
-      else
-        aux = we ? RAMWRT : RAMRD;
-    end else if (bank_eff == 8'h01 || bank_eff == 8'he1)
-      aux = 1'b1;
-  end
-  wire [7:0] bank_phys = {bank_eff[7:1], bank_eff[0] | aux};
+  // Address switches and bank eligibility settle independently.
+  wire main_aux_page = addr_log < 16'h0200 || addr_log >= 16'hc000;
+  wire display_aux_page = STORE80 && (addr_log >= 16'h0400 && addr_log < 16'h0800 ||
+                           HIRES_MODE && addr_log >= 16'h2000 && addr_log < 16'h4000);
+  wire page_aux = main_aux_page ? ALTZP : display_aux_page ? PAGE2 : (we ? RAMWRT : RAMRD);
+  wire selectable_aux = (fast_mapped_bank || slow_bank) && page_aux &&
+                        !(flat_low && addr_log[15:12] == 4'hc);
+  wire original_odd = bank_log[0] && (!slow_bank || bank_latch);
+  assign aux = (!original_odd && selectable_aux) || (original_odd && (low_bank || slow_bank));
+  wire [7:0] bank_phys = {bank_log[7:1], original_odd || selectable_aux};
 
   // LC bank 1 is backed at Cxxx, bank 2 at Dxxx.
   // IOLC inhibit swaps C/D, exposing bank 2 at Cxxx and bank 1 at Dxxx.

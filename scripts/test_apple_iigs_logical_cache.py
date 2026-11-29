@@ -57,7 +57,9 @@ def main() -> int:
         config=replace_once(original,' || config_commit ||\n',' ||\n')
         config=replace_once(config,' && !config_commit;',';')
         valid=replace_once(original,'wire l0_hit=cpu_valid && cpu_vector_n &&','wire l0_hit=cpu_vector_n &&')
-        variants += [('missing-vector-bypass',vector,'Mapping data addr00ffee vector0 actual55 expected66'),
+        stale=replace_once(original,'l0_valid[l0_index]<=l0_valid[l0_index] && l0_rom[l0_index];','l0_valid[l0_index]<=l0_valid[l0_index];')
+        variants += [('missing-ram-write-invalidate',stale,'Mapping data addr001000 vector1 actual44 expected71'),
+                     ('missing-vector-bypass',vector,'Mapping data addr00ffee vector0 actual55 expected66'),
                      ('missing-config-commit',config,'Mapping data addrffe000 vector1 actual99 expected88'),
                      ('missing-raw-valid',valid,'Invalid-cycle raw cache validity gating failed')]
     controls=[];positive=None
@@ -78,11 +80,17 @@ def main() -> int:
             controls.append({'name':name,'status':'REJECTED_EXPECTED','exit_status':exit_status,'expected_failure':expected,'derived_adapter_sha256':hashlib.sha256(text.encode('utf-8')).hexdigest(),'log':name+'-simulate.log'})
             print('PASS: rejected '+name+' at exact '+expected,flush=True)
         else:
-            if output.count('PASS: raw logical mapping ')!=8 or 'PASS: raw logical mapping total=7' not in output:
+            if output.count('PASS: raw logical mapping ')!=9 or 'PASS: raw logical mapping total=8' not in output:
                 raise ValueError('Production did not complete all7 mapping groups')
             positive=output;print(output,flush=True)
     if hashes()!=before:raise ValueError('Production or test sources changed during logical cache qualification')
-    (build/'validation.json').write_text(json.dumps({'schema_version':1,'status':'PASS','files':before,'hdd_rom_sha256':hashlib.sha256(rom).hexdigest(),'result':positive,'negative_controls':controls,'checks':['LC bank switching by native IO reads','RAMRD main/aux alias','invalid internal cycle retains L1 floating bus','IOLC-inhibited RAM vectors','mapped LC RAM and ROM vectors in the same8B word','warm-reset mapping','hot ROM1/ROM3 selection with both loaded','raw/physical byte lanes agree','raw hit and local register are mutually exclusive'],'limits':['Synthetic P65 bus-boundary transport test; forced CPU outputs are separate from instruction execution tests.','No synthesis, routed timing or physical board test is implied.']},indent=2)+'\n')
+    checks=['LC bank switching by native IO reads','RAMRD main/aux alias',
+            'write to cached RAM through a second logical bank','self-modified fast RAM',
+            'invalid internal cycle retains L1 floating bus','IOLC-inhibited RAM vectors',
+            'mapped LC RAM and ROM vectors in the same 8-byte word','warm-reset mapping',
+            'hot ROM1/ROM3 selection with both loaded','raw and physical L0 indices and byte offsets agree',
+            'raw hit and local register are mutually exclusive']
+    (build/'validation.json').write_text(json.dumps({'schema_version':1,'status':'PASS','files':before,'hdd_rom_sha256':hashlib.sha256(rom).hexdigest(),'result':positive,'negative_controls':controls,'checks':checks,'limits':['Synthetic P65 bus-boundary transport test; forced CPU outputs are separate from instruction execution tests.','No synthesis, routed timing or physical board test is implied.']},indent=2)+'\n')
     return 0
 
 if __name__=='__main__':raise SystemExit(main())

@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Real guest instructions transfer original, fully formatted/checksummed tracks.
 // The only forced state is mechanical ready/spindle state, to avoid spin-up.
 module tb_apple_iigs_fast_floppy_protocol;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,7 +27,63 @@ module tb_apple_iigs_fast_floppy_protocol;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
+    // Compare the actual Sony drive output with the one-length arithmetic at
+    // every primary edge, including pending metadata and invalid media.
+    integer checked_geometry=0;
+    always @(posedge core_clk) if(!reset) begin
+        if (dut.machine_i.iwmc.drive35.geometry !==
+            dut.machine_i.iwmc.drive35.angular_geometry(dut.machine_i.iwmc.drive35.bit_position,dut.bit_count[0]))
+            $fatal(1,"cached/pending track geometry differs at position %0d length %0d",
+                dut.machine_i.iwmc.drive35.bit_position,dut.bit_count[0]);
+        if (dut.machine_i.iwmc.drive525.geometry !==
+            dut.machine_i.iwmc.drive525.angular_geometry(dut.machine_i.iwmc.drive525.bit_position,dut.bit_count[1]))
+            $fatal(1,"5.25 track geometry differs at position %0d length %0d",
+                dut.machine_i.iwmc.drive525.bit_position,dut.bit_count[1]);
+        checked_geometry++;
+    end
+    final $display("TRACK_LENGTH_COMPARISONS %0d",checked_geometry);
+    // Resolve each physical bus response and retire/drive gate independently
+    // using the original coherent-cache stall, including the first miss.
+    reg held_read=0;
+    reg [23:3] held_word;
+    always @(posedge core_clk)begin
+        held_read<=!reset && !dut.machine_reset && !dut.machine_reset_raw && !pause_request &&
+            !dut.pixel_ce && !dut.hdd_dma && !dut.loader_valid && !dut.config_commit && !dut.invalidate &&
+            dut.cpu_valid && !dut.bus_write && !dut.cpu_ce;
+        held_word<=dut.physical_addr[23:3];
+    end
+    wire live_hit=dut.cache_disable ? dut.cache_i.bypass_hit : dut.cache_i.hit;
+    wire legal_read=held_read && held_word==dut.physical_addr[23:3] && live_hit;
+    wire await_read=dut.cpu_memory_cycle && !dut.bus_write && !dut.l0_hit && !legal_read;
+    wire ref_fast_stall=dut.cache_stall || await_read;
+    wire ref_floppy_cpu_stall=!dut.cpu_address_ready || ref_fast_stall || pause_request || dut.machine_reset_raw ||
+        dut.machine_reset || dut.hdd_dma || dut.floppy_backend_cpu_hold;
+    wire ref_virtual_stall=ref_floppy_cpu_stall || dut.floppy_backend_wait ||
+        (dut.fast_floppy_active && dut.native_path && dut.native_io_virtual_age>=14);
+    wire ref_disk_ce=dut.machine_i.fast_floppy_clock_active ? (dut.legacy_tick && !ref_virtual_stall) : dut.pixel_ce;
+    wire ref_iwm_reply=dut.floppy_iwm_owned && dut.floppy_iwm_replied && ref_disk_ce;
+    wire ref_fast_response=!dut.native_pending && !dut.native_path && !dut.floppy_iwm_owned && !dut.cpu_floppy_access &&
+        (dut.cpu_slowram_read ? dut.cpu_slowram_ready : (!dut.cpu_valid || dut.cpu_local_read || dut.l0_hit || !ref_fast_stall)) &&
+        !(dut.bus_write && dut.cpu_slowram_pending && dut.pixel_ce);
+    wire ref_cpu_ce=dut.cpu_address_ready && !dut.machine_reset && !dut.machine_reset_raw && !pause_request && !dut.hdd_dma &&
+        !(dut.floppy_clock_active && ref_floppy_cpu_stall) &&
+        (dut.native_response || ref_iwm_reply || (ref_fast_response && dut.cpu_cooldown==0 &&
+         (dut.legacy_tick || (dut.cpu_speed==7 && !dut.cpu_floppy_guard && !dut.cpu_floppy_access))));
+    wire ref_tag_hit=dut.cache_i.lookup_tag[dut.cache_i.TAG_BITS] &&
+        dut.cache_i.lookup_tag[dut.cache_i.TAG_BITS-1:0]==dut.physical_addr[23:dut.cache_i.INDEX_BITS+5];
+    wire ref_l1_hit=!dut.cache_i.victim_lookup && dut.cache_i.initialized && dut.cache_i.lookup_match && dut.cache_i.lookup_tag_ok &&
+        dut.cache_i.lookup_data_ok && ref_tag_hit && !dut.cache_i.rs_valid && !dut.cache_i.commit_staged;
+    always @(posedge core_clk) if(!reset) begin
+        if(dut.cache_i.hit!==ref_l1_hit) $fatal(1,"registered cache tag result mismatch");
+        if(!dut.hdd_dma && !dut.bus_write && !pause_request && !dut.machine_reset && !dut.machine_reset_raw &&
+           !dut.invalidate && !dut.config_commit && dut.cpu_valid && dut.cpu_memory_cycle && dut.fast_l1_hit!==legal_read)
+            $fatal(1,"held read disagrees with physical lookup at %h",dut.physical_addr);
+        if({ref_cpu_ce,ref_disk_ce}!=={dut.cpu_ce,dut.floppy_engine_ce})
+            $fatal(1,"CPU or floppy tick mismatch at %h",dut.cpu_logical_addr);
+    end
+
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
     integer delay_count=0;
@@ -60,6 +116,7 @@ module tb_apple_iigs_fast_floppy_protocol;
     integer dither_period=1,dither_numerator=0,dither_phase=0,writer_cycles=32,writer_phase_cycles=0;
     integer writer_c036=0,writer_bank_cycles=4,writer_bank_chunk=512;
     integer last_write_tick=0,write_gap_sum=0,write_gap_min=8191,write_gap_max=0;
+    integer kernel_start_tick;
     integer engine_ticks=0,last_write_engine_tick=0;
     integer cadence_fd=0;
     integer write_gap_hist[0:8191];
@@ -445,7 +502,7 @@ module tb_apple_iigs_fast_floppy_protocol;
             @(negedge core_clk);timeout++;
         end
         if(timeout==2000000)$fatal(1,"guest setup did not reach read marker");
-        pause_request=1;packet(8'h43,16,6,0);arm_tick=ticks;armed=1;pause_request=0;
+        pause_request=1;packet(8'h43,16,7,0);arm_tick=ticks;armed=1;pause_request=0;
         timeout=0;
         if(drain_phase>=0)begin
             while(!(write_count>=64 && dut.phase==drain_phase && pending_changes_track &&
@@ -499,16 +556,18 @@ module tb_apple_iigs_fast_floppy_protocol;
         pause_request=0;
         while(dut.machine_i.cpu_addr[23:16]!=2)@(negedge core_clk);
         while(dut.machine_i.iwm_holdoff!=0)@(negedge core_clk);
+        @(negedge dut.clk14);
         start_ops=kernel_ops;start_steps=position_changes;start_native=native_edges;
         start_video=video_samples;start_audio=audio_samples;
-        repeat(100000)@(negedge core_clk);
+        kernel_start_tick=ticks;
+        repeat(25000)@(negedge dut.clk14);
         if(kernel_ops-start_ops<30000 || dut.machine_i.cpu_addr[23:16]!=2)
             $fatal(1,"selected-spindle pure CPU kernel did not stay accelerated dispatches=%0d pc=%06x",kernel_ops-start_ops,dut.machine_i.cpu_addr);
         if(native_edges-start_native<24999 || native_edges-start_native>25001 ||
             video_samples-start_video<24999 || video_samples-start_video>25001 ||
             audio_samples-start_audio<82 || audio_samples-start_audio>85)$fatal(1,"shared clock/sample cadence changed");
-        $display("PROTOCOL_RESULT family35=%0d fast=%0d transfer_primary_ticks=%0d stream_bytes=%0d bit_writes=%0d selected_kernel_ops=%0d selected_position_changes=%0d kernel_primary_ticks=100000 native_edges=%0d video_samples=%0d audio_samples=%0d",
-            family35,fast,write_end_tick-arm_tick,stream_bytes,bit_writes,kernel_ops-start_ops,position_changes-start_steps,
+        $display("PROTOCOL_RESULT family35=%0d fast=%0d transfer_primary_ticks=%0d stream_bytes=%0d bit_writes=%0d selected_kernel_ops=%0d selected_position_changes=%0d kernel_primary_ticks=%0d native_edges=%0d video_samples=%0d audio_samples=%0d",
+            family35,fast,write_end_tick-arm_tick,stream_bytes,bit_writes,kernel_ops-start_ops,position_changes-start_steps,ticks-kernel_start_tick,
             native_edges-start_native,video_samples-start_video,audio_samples-start_audio);
         if(!family35)begin
             $display("PROTOCOL_RESULT sync_write_count=%0d gap_sum=%0d gap_min=%0d gap_max=%0d c036=%0d cpu_cycles=%0d dither_num=%0d dither_period=%0d dither_phase=%0d initial_cycles=%0d bank_cycles=%0d bank_chunk=%0d",

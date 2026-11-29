@@ -3,8 +3,9 @@
 // MiSTer machine logic behind the common Multitini load/input/media services.
 module multitini_apple_iigs_adapter #(
     parameter integer AUDIO_SAMPLE_HZ=48000,
-    parameter integer MAX_ACCEL_SPEED=6
+    parameter integer MAX_ACCEL_SPEED=7
 )(
+    input wire clk28_source=1'b0,
     input wire core_clk,reset,core_reset_request,pause_request,clear_load_error,
     input wire [15:0] input_code,input_value,
     input wire input_valid,output wire input_ready,
@@ -37,24 +38,27 @@ module multitini_apple_iigs_adapter #(
     output reg [8:0] video_y,output wire video_pal,
     output reg signed [23:0] audio_l,audio_r,output reg audio_valid
 );
-    reg [1:0] phase;
-    reg clk28_divider;
+    // Seven primary cycles per native peripheral edge. Four of those edges
+    // reproduce the former 57.273 MHz enable stream for the legacy CPU rates,
+    // virtual floppy timeline and native service hold intervals.
+    reg [2:0] phase;
+    wire legacy_tick=!phase[0];
     wire clk14,clk28;
     always @(posedge core_clk)begin
-        if(reset)begin phase<=0;clk28_divider<=0;end
-        else begin phase<=phase+1'b1;clk28_divider<=!clk28_divider;end
+        if(reset)phase<=0;
+        else phase<=phase==6 ? 0 : phase+1'b1;
     end
-    // Ignored experiment: SYNC gate samples CE during the low input level.
-    // Native positive edges remain phase3; high pulse is one primary half-cycle.
-    BUFGCE clk14_buffer_i(.I(core_clk),.CE(phase==3),.O(clk14));
-    BUFG clk28_buffer_i(.I(clk28_divider),.O(clk28));
-    wire pixel_ce=phase==3;
+    // The synchronous buffer samples CE while the primary clock is low.
+    // Native positive edges occur on phase6; high pulse is one primary half-cycle.
+    BUFGCE clk14_buffer_i(.I(core_clk),.CE(phase==6),.O(clk14));
+    BUFG clk28_buffer_i(.I(clk28_source),.O(clk28));
+    wire pixel_ce=phase==6;
     // DIRECT_ENABLE keeps each phase tick on the CE pin of the registers it
     // enables. Control-set reduction must not fold a tick into D logic: the
     // build's phase proof checks publication/configuration CE pins directly.
     (* KEEP="TRUE", DIRECT_ENABLE="yes" *) wire byte_tick=phase==0;
-    (* KEEP="TRUE", DIRECT_ENABLE="yes" *) wire lookup_tick=phase==1;
-    (* KEEP="TRUE", DIRECT_ENABLE="yes" *) wire request_tick=phase==2;
+    (* KEEP="TRUE", DIRECT_ENABLE="yes" *) wire lookup_tick=phase==2;
+    (* KEEP="TRUE", DIRECT_ENABLE="yes" *) wire request_tick=phase==4;
     reg [10:0] key;
     reg [24:0] mouse;
     reg [15:0] mouse_low,joy,analog_xy;
@@ -79,7 +83,7 @@ module multitini_apple_iigs_adapter #(
     wire [23:0] loader_addr;
     wire [63:0] loader_data;
     wire [7:0] loader_strobe;
-    multitini_apple_iigs_loader loader_i(
+    multitini_apple_iigs_loader #(.MAX_ACCEL_SPEED(MAX_ACCEL_SPEED)) loader_i(
         .clk(core_clk),.reset(reset),.core_reset_request(core_reset_request),.clear_error(clear_load_error),
         .byte_tick(byte_tick),.load_abort(load_abort),.load_abort_epoch(load_abort_epoch),.load_epoch(load_epoch),
         .load_kind(load_kind),.load_data(load_data),.load_valid(load_valid),.load_first(load_first),.load_last(load_last),
@@ -97,7 +101,7 @@ module multitini_apple_iigs_adapter #(
     always @(posedge core_clk)begin
         if(reset)begin reset_count<=12'hfff;cold<=1;timestamp<=0;end
         else begin
-            if(reset_count!=0)reset_count<=reset_count-1'b1;
+            if(reset_count!=0 && legacy_tick)reset_count<=reset_count-1'b1;
             if(config_commit)begin
                 if(timestamp[31:0]!=config_bytes[63:32])timestamp<={~timestamp[32],config_bytes[63:32]};
                 if(config_bytes[65] || config_bytes[66])begin reset_count<=12'hfff;cold<=config_bytes[66];end
@@ -108,7 +112,7 @@ module multitini_apple_iigs_adapter #(
     wire machine_reset_raw=reset || core_reset_request || !rom_loaded || cache_error || memory_fault || reset_count!=0;
     reg native_reset_q,native_cold_q;
     // Global assertion is immediate. Publish native reset release and local
-    // reset requests only on phase0, three primary periods before CLK_14M.
+    // reset requests only on phase0, six primary periods before CLK_14M.
     always @(posedge core_clk or posedge reset)begin
         if(reset)begin native_reset_q<=1;native_cold_q<=1;end
         else if(byte_tick)begin native_reset_q<=machine_reset_raw;native_cold_q<=core_reset_request || cold;end
@@ -120,13 +124,14 @@ module multitini_apple_iigs_adapter #(
     wire [63:0] bus_read_word;
     wire bus_write,fast_ce,rom_ce,phi2,cpu_valid,cache_disable,cache_stall,hdd_dma;
     wire [2:0] cpu_speed;
-    wire cpu_fast_cycle,cpu_memory_cycle,cpu_local_read;
+    wire cpu_read_cycle,cpu_ddr_read,cpu_ddr_write;
+    wire cpu_address_ready,cpu_fast_cycle,cpu_memory_cycle,cpu_local_read;
     wire [23:0] cpu_logical_addr;
     wire cpu_vector_n;
     wire [7:0] cpu_local_data,native_read_data;
     wire native_return_toggle;
     wire cpu_slowram_read,cpu_slowram_write,cpu_slowram_ready,cpu_slowram_pending,cpu_native_two_edge,cpu_native_hold;
-    wire fast_floppy_active,floppy_engine_ce,floppy_backend_ce;
+    wire fast_floppy_active,floppy_engine_ce,floppy_backend_ce,floppy_iwm_native_pending;
     wire cpu_floppy_access,cpu_floppy_guard,cpu_floppy_slow;
     wire [1:0] floppy_write_pending;
     wire floppy_write_drain;
@@ -134,6 +139,8 @@ module multitini_apple_iigs_adapter #(
     reg floppy_iwm_owned,floppy_iwm_replied;
     reg [7:0] floppy_iwm_addr,floppy_iwm_data,floppy_iwm_response_data;
     reg floppy_iwm_read;
+    wire cache_available,write_available,read_available;
+    wire [23:3] read_word_addr;
     wire floppy_clock_active=fast_floppy_active || floppy_iwm_owned;
     reg fast_floppy_request;
     // Changing the saved option takes effect only while the guest is reset.
@@ -150,7 +157,7 @@ module multitini_apple_iigs_adapter #(
     // Outside those windows, unrelated CPU work can overlap storage service.
     wire floppy_backend_cpu_hold=floppy_backend_wait &&
         (cpu_floppy_guard || cpu_floppy_access || floppy_iwm_owned);
-    wire floppy_cpu_stall=cache_stall || pause_request || machine_reset_raw || machine_reset ||
+    wire floppy_cpu_stall=!cpu_address_ready || fast_cache_stall || pause_request || machine_reset_raw || machine_reset ||
         hdd_dma || floppy_backend_cpu_hold;
     reg [3:0] native_io_virtual_age;
     // A non-floppy register still traverses the native bridge. Charge its
@@ -168,9 +175,25 @@ module multitini_apple_iigs_adapter #(
     // Issue one edge before retirement within the existing 14-tick budget.
     // The response is the exact pre-edge byte observed by the IWM access;
     // the following enabled CEN-low edge acknowledges that same read.
+    // HDD DMA starts only on a native SmartPort command edge. The CPU cannot
+    // publish that command while an IWM access owns its bus. Preserve the
+    // registered IWM issue state without feeding the DMA signal from CLK14
+    // through the IWM mode decoder into the WOZ backend.
     wire floppy_iwm_request=floppy_iwm_owned && !floppy_iwm_replied && floppy_io_age>=12 &&
-        !pause_request && !machine_reset_raw && !machine_reset && !hdd_dma;
-    wire floppy_iwm_response=floppy_iwm_owned && floppy_iwm_replied && floppy_engine_ce;
+        !pause_request && !machine_reset_raw && !machine_reset;
+`ifdef VERILATOR
+    always @(posedge core_clk) if(!reset && !machine_reset)begin
+        if(floppy_iwm_owned && hdd_dma)
+            $fatal(1,"fast IWM and HDD DMA own the bus together");
+        if(pixel_ce && native_commit_q && hdd_dma)
+            $fatal(1,"native CPU committed on a DMA edge");
+    end
+`endif
+    // An owned IWM reply cannot be a native CPU access (native_path is low).
+    // Use the disk tick for that owner directly so the unrelated live CPU
+    // address and native I/O age cannot feed back into the 65816 enable.
+    wire floppy_iwm_response=floppy_iwm_owned && floppy_iwm_replied &&
+        (floppy_iwm_native_pending ? pixel_ce : (legacy_tick && !floppy_cpu_stall && !floppy_backend_wait));
     always @(posedge core_clk)begin
         if(reset || machine_reset || (!cpu_floppy_access && !floppy_iwm_owned) || cpu_ce)floppy_io_age<=0;
         else if(floppy_engine_ce && floppy_io_age!=15)floppy_io_age<=floppy_io_age+1'b1;
@@ -196,9 +219,9 @@ module multitini_apple_iigs_adapter #(
     end
     wire [7:0] cpu_slowram_data;
     reg native_stall_q;
-    // Publish the complete native hold condition on phase2. Lookup/tag/data
-    // have settled since phase1; late DDR responses or control requests must
-    // not change native EN after the parent samples it on phase3.
+    // Publish the complete native hold condition on phase4. Lookup/tag/data
+    // have settled since phase2; late DDR responses or control requests must
+    // not change native EN after the parent samples it on phase6.
     always @(posedge core_clk)begin
         if(reset)native_stall_q<=1;
         else if(request_tick)native_stall_q<=cache_stall || pause_request || machine_reset_raw;
@@ -210,61 +233,133 @@ module multitini_apple_iigs_adapter #(
     // latency from a warm instruction loop. Tags and word data are written
     // together. Raw CPU tags keep the FPI/MMU decode off this data path.
     // Every native CPU retirement invalidates: IO reads also change mapping.
-    // Reset/configuration, all writers, DMA and cache-disable invalidate too.
+    // Reset, configuration, DMA and cache-disable invalidate all entries.
     // Vector pulls bypass L0: with the language card mapped, ROM vectors can
     // share a raw word with ordinary RAM reads. L1 keeps physical tags throughout.
     (* ram_style="distributed" *) reg [63:0] l0_data[0:7];
     // Compare each registered tag in parallel so the late word index does not
     // traverse an asynchronous tag RAM before the equality comparison.
     reg [7:0][17:0] l0_tags;
-    reg [7:0] l0_valid;
+    reg [7:0] l0_valid,l0_rom;
     wire [2:0] l0_index=cpu_logical_addr[5:3];
+    // All fast RAM aliases retain A[11:0]. A RAM write can therefore
+    // change only the indexed word, including a write through another bank.
+    // The ROM region (physical A23=1) is written only by the loader.
+    wire plain_ram_store=fast_ce && !cpu_logical_addr[23] && cpu_logical_addr[15:12]!=4'hc;
     wire [7:0] l0_match;
     for(genvar l0_line=0;l0_line<8;l0_line++)begin:g_l0_match
         localparam logic [2:0] LINE_INDEX=l0_line;
         assign l0_match[l0_line]=l0_valid[l0_line] &&
             l0_tags[l0_line]==cpu_logical_addr[23:6] && l0_index==LINE_INDEX;
     end
-    wire l0_hit=cpu_valid && cpu_vector_n && (|l0_match) &&
-        !cache_disable && !hdd_dma && !bus_write && !invalidate && !loader_valid && !config_commit;
+    wire l0_hit=cpu_read_cycle && cpu_vector_n && (|l0_match) &&
+        !cache_disable && !hdd_dma && !invalidate && !loader_valid && !config_commit;
+    // A stalled CPU holds its bus through the next cache lookup. The
+    // native edge can change MMU state, even while the CPU is stopped.
+    // Drop the token on that edge and on every change of memory owner.
+    // Bytes four or five give the L1 RAM one tick to read the following
+    // eight bytes before the CPU crosses the word boundary. The raw-to-
+    // physical mapping is constant within each allowed 256-byte page.
+    // Speculation reads only the local L1 array. Cxxx and page crossings
+    // are excluded because an adjacent byte can be a different device.
+    wire cpu_program_read;
+    wire ahead_issue=cpu_program_read && l0_hit && cpu_logical_addr[2:1]==2 &&
+        cpu_logical_addr[7:3]!=5'h1f && cpu_logical_addr[15:12]!=4'hc;
+    reg ahead_pending,ahead_rom;
+    wire ahead_available;
+    wire [63:0] ahead_data;
+    reg [23:3] ahead_logical;
+    always @(posedge core_clk)begin
+        ahead_pending<=ahead_issue && !reset && !machine_reset && !machine_reset_raw &&
+            !pixel_ce && !pause_request && !(cpu_ce && native_pending);
+        ahead_rom<=physical_addr[23];
+        ahead_logical<={cpu_logical_addr[23:8],cpu_logical_addr[7:3]+5'd1};
+    end
+    wire ahead_fill=ahead_pending && ahead_available && cache_available && !pause_request && !fill_from_held;
+    reg cpu_lookup_held;
+    always @(posedge core_clk)begin
+        if(reset || machine_reset_raw || machine_reset || pixel_ce || hdd_dma ||
+           loader_valid || config_commit || invalidate || pause_request)
+            cpu_lookup_held<=0;
+        else cpu_lookup_held<=!cpu_ce && cpu_read_cycle;
+    end
+    wire fast_l1_hit=cpu_lookup_held && read_available;
+    // The token represents the unchanged, stalled CPU bus which produced
+    // the registered L1 tag and read word. Capture its eligibility on the
+    // same lookup edge, before the MMU can change on a native edge.
+    reg cpu_fill_eligible;
+    always @(posedge core_clk)
+        cpu_fill_eligible<=cpu_ddr_read && !l0_hit && cpu_vector_n;
+    wire fill_from_held=fast_l1_hit && cache_available && cpu_fill_eligible && !pause_request;
+`ifdef VERILATOR
+    always @(posedge core_clk)begin
+        if(fill_from_held && !reset && !machine_reset_raw && !machine_reset &&
+           !invalidate && !loader_valid && !config_commit && !cache_disable &&
+           !hdd_dma && !(cpu_ce && native_pending) && !bus_write &&
+           (!cpu_valid || !cpu_memory_cycle || !cpu_vector_n ||
+            read_word_addr!=physical_addr[23:3] || cache_stall))
+            $fatal(1,"L0 refill disagrees with live memory lookup at %h",cpu_logical_addr);
+    end
+`endif
+`ifdef VERILATOR
+    always @(posedge core_clk)begin
+        if(fast_l1_hit && !hdd_dma && !bus_write && !pause_request &&
+           !machine_reset && !machine_reset_raw && !invalidate && !config_commit &&
+           cpu_valid && cpu_memory_cycle && read_word_addr!=physical_addr[23:3])
+            $fatal(1,"Held L1 response changed physical word for CPU %h",cpu_logical_addr);
+    end
+`endif
+    // These enables already stop on pause and reset. The public cache stall
+    // also handles native shadow-write commitment through those controls.
+    wire fast_cache_stall=!cache_available || (cpu_ddr_write && !write_available) ||
+        (cpu_ddr_read && !l0_hit && !fast_l1_hit);
     // A native write's slow-RAM and peripheral side effects land on the
-    // phase3 CLK14 edge. Post its DDR copy on that same edge, so a reset or
+    // phase6 CLK14 edge. Post its DDR copy on that same edge, so a reset or
     // pause before the CPU retires cannot leave the two copies different.
+    wire [23:3] refill_word=ahead_fill ? ahead_logical : cpu_logical_addr[23:3];
     reg native_commit_q;
-    wire native_write_commit=phase==3 && native_commit_q && !hdd_dma && !machine_reset && bus_write;
+    wire native_write_commit=pixel_ce && native_commit_q && !hdd_dma && !machine_reset && bus_write;
     wire access_valid=cpu_memory_cycle && !l0_hit &&
         (native_write_commit || (!machine_reset_raw && !machine_reset && !pause_request));
     always @(posedge core_clk)begin
         // Retire after native_read_data was captured, not on the parent edge
         // that raises CLK14: native memory may still be reading this L0 word.
         if(reset || machine_reset_raw || machine_reset || invalidate || loader_valid || config_commit ||
-           cache_disable || hdd_dma || bus_write || (cpu_ce && native_pending))
+           cache_disable || hdd_dma || (cpu_ce && native_pending))
             l0_valid<=0;
-        else if(access_valid && !cache_stall && cpu_vector_n)begin
-            l0_data[l0_index]<=bus_read_word;
-            l0_tags[l0_index]<=cpu_logical_addr[23:6];
-            l0_valid[l0_index]<=1;
+        else if(bus_write)begin
+            if(!plain_ram_store)l0_valid<=0;
+            else for(integer line=0;line<8;line=line+1)begin
+                if(l0_index==3'(line) && !l0_rom[line] &&
+                   l0_tags[line][5:0]==cpu_logical_addr[11:6])
+                    l0_valid[line]<=0;
+            end
+        end else if(fill_from_held || ahead_fill)begin
+            l0_data[refill_word[5:3]]<=ahead_fill ? ahead_data : bus_read_word;
+            l0_tags[refill_word[5:3]]<=refill_word[23:6];
+            l0_rom[refill_word[5:3]]<=ahead_fill ? ahead_rom : read_word_addr[23];
+            l0_valid[refill_word[5:3]]<=1;
         end
     end
     reg native_pending,native_return_seen;
     reg native_prepare_q,native_prepared,native_prepared2;
     reg [4:0] cpu_cooldown;
-    wire native_path=!floppy_iwm_owned && (!cpu_fast_cycle || cpu_speed==0);
+    wire native_path=cpu_address_ready && !floppy_iwm_owned && (!cpu_fast_cycle || cpu_speed==0);
     wire native_response=native_pending && native_return_toggle!=native_return_seen;
     // Direct Mega II RAM reads complete from the machine's registered
     // slow-RAM read (ready and data are flops, set three edges after the bus
     // appears). Slow-RAM writes (E0/E1 or a shadow copy) are staged in the
-    // machine and written on the next non-phase3 edge, which may stage the
-    // next store. A phase3 edge defers a staged write, so no write retires on
+    // machine and written on the next non-phase6 edge, which may stage the
+    // next store. A phase6 edge defers a staged write, so no write retires on
     // it while one is pending. Both terms are registers, so neither deepens
     // CPU CE. A shadow write also waits for the cache's DDR copy.
     wire fast_response=!native_pending && !native_path && !floppy_iwm_owned && !cpu_floppy_access &&
-        (cpu_slowram_read ? cpu_slowram_ready : (!cpu_valid || cpu_local_read || l0_hit || !cache_stall)) &&
-        !(bus_write && cpu_slowram_pending && phase==3) &&
-        (!cpu_floppy_access || floppy_io_age>=13);
-    wire cpu_ce=!machine_reset && !machine_reset_raw && !pause_request && !hdd_dma &&
+        (cpu_slowram_read ? cpu_slowram_ready : (!cpu_valid || cpu_local_read || l0_hit || !fast_cache_stall)) &&
+        !(bus_write && cpu_slowram_pending && pixel_ce);
+    wire cpu_ce=cpu_address_ready && !machine_reset && !machine_reset_raw && !pause_request && !hdd_dma &&
         !(floppy_clock_active && floppy_cpu_stall) &&
-        (native_response || floppy_iwm_response || (fast_response && cpu_cooldown==0));
+        (native_response || floppy_iwm_response || (fast_response && cpu_cooldown==0 && (legacy_tick ||
+            (cpu_speed==7 && !cpu_floppy_guard && !cpu_floppy_access))));
     // A valid raw hit cannot overlap a local IO register: every mapping or
     // native IO transaction retires before the CPU can consume another hit.
     // Invalid internal cycles retain L1's floating-bus value via cpu_valid.
@@ -278,14 +373,14 @@ module multitini_apple_iigs_adapter #(
     wire cpu_read_l0=l0_hit && !native_pending && !cpu_slowram_ready && !floppy_iwm_owned;
     wire [7:0] cpu_read_data=cpu_read_l0 ? l0_data[l0_index][cpu_logical_addr[2:0]*8+:8] : cpu_read_other;
     wire [7:0] native_memory_data=l0_hit ? l0_data[l0_index][cpu_logical_addr[2:0]*8+:8] : bus_read_data;
-    // A native request is published one primary edge before CLK14 rises.
+    // A native request is published two primary edges before CLK14 rises.
     // Its bus stays held until the response toggle is observed on core_clk.
     always @(posedge core_clk)begin
         if(reset || machine_reset)begin
             native_commit_q<=0;native_pending<=0;native_return_seen<=0;cpu_cooldown<=0;
             native_prepare_q<=0;native_prepared<=0;native_prepared2<=0;
         end else begin
-            // A held native bus is identified at phase1, before its phase3
+            // A held native bus is identified at phase2, before its phase6
             // BRAM/HDD read-preparation edge. Publish readiness at phase0 only
             // after that edge; never commit a first-edge stale native read.
             // Slot reads from a twice-registered device need a second edge.
@@ -299,12 +394,12 @@ module multitini_apple_iigs_adapter #(
             if(request_tick)native_commit_q<=(cpu_native_two_edge ? native_prepared2 : native_prepared) &&
                 native_path && !native_pending && !hdd_dma && phi2 && !cpu_native_hold &&
                 !cache_stall && !pause_request && !machine_reset_raw;
-            if(phase==3 && native_commit_q && !hdd_dma)native_pending<=1;
+            if(pixel_ce && native_commit_q && !hdd_dma)native_pending<=1;
             if(hdd_dma)begin native_prepare_q<=0;native_prepared<=0;native_prepared2<=0;end
             // Independent CPU cycles keep their configured pacing while the
             // disk timeline waits for storage. Protected driver cycles still
             // count only enabled disk ticks, preserving their IWM bit timing.
-            if(cpu_cooldown!=0 && (!floppy_clock_active || floppy_engine_ce ||
+            if(cpu_cooldown!=0 && legacy_tick && (!floppy_clock_active || floppy_engine_ce ||
                 (floppy_backend_wait && !floppy_cpu_stall)))cpu_cooldown<=cpu_cooldown-1'b1;
             if(cpu_ce)begin
                 native_prepare_q<=0;native_prepared<=0;native_prepared2<=0;
@@ -328,14 +423,14 @@ module multitini_apple_iigs_adapter #(
     // change RDY before the CPU edge (and violate its physical hold time).
     always @(posedge core_clk)begin
         if(reset)committed_bus<=0;
-        else if(phase==3)committed_bus<=hdd_dma && phi2 && !native_stall_q && !machine_reset;
+        else if(pixel_ce)committed_bus<=hdd_dma && phi2 && !native_stall_q && !machine_reset;
     end
     // A native-path write already posted on its native edge; its later CPU
     // retirement must not post it again.
     wire bus_commit=(cpu_ce && !(native_pending && bus_write)) || native_write_commit || (phase==0 && committed_bus);
     multitini_apple_iigs_cache cache_i(
         .clk(core_clk),.reset(reset),.invalidate(invalidate),
-        .lookup_tick(hdd_dma ? lookup_tick : 1'b1),.request_tick(hdd_dma ? request_tick : 1'b1),
+        .ahead_available(ahead_available),.ahead_data(ahead_data),.lookup_tick(hdd_dma ? lookup_tick : 1'b1),.request_tick(hdd_dma ? request_tick : 1'b1),
         .bus_addr(physical_addr),.bus_wdata(bus_write_data),.bus_valid(access_valid),
         // HDD DMA's sector-to-bus byte is a native registered pipeline.
         // Capture its writes only once the native PH2 data window arrives.
@@ -343,6 +438,8 @@ module multitini_apple_iigs_adapter #(
         // staged at the PH2 request_tick before the bus moved on.
         .bus_write(bus_write),.bus_commit(bus_commit),.commit_staged(phase==0 && committed_bus),
         .write_launch(!hdd_dma || phi2),.bypass(cache_disable),
+        .cache_available(cache_available),.write_available(write_available),
+        .read_available(read_available),.read_word_addr(read_word_addr),
         .bus_rdata(bus_read_data),.bus_rword(bus_read_word),.stall(cache_stall),.fault(cache_error),.hits(),.misses(),.wait_cycles(),
         .loader_valid(loader_valid),.loader_write(loader_write),.loader_addr(loader_addr),
         .loader_wdata(loader_data),.loader_wstrb(loader_strobe),.loader_ready(loader_ready),
@@ -368,8 +465,8 @@ module multitini_apple_iigs_adapter #(
         if(reset)begin audio_phase<=0;audio_valid<=0;audio_l<=0;audio_r<=0;end
         else begin
             audio_valid<=0;
-            if(audio_phase>=57272728-AUDIO_SAMPLE_HZ)begin
-                audio_phase<=audio_phase+AUDIO_SAMPLE_HZ-57272728;
+            if(audio_phase>=100227273-AUDIO_SAMPLE_HZ)begin
+                audio_phase<=audio_phase+AUDIO_SAMPLE_HZ-100227273;
                 audio_l<=machine_reset || pause_request ? 24'd0 : {chip_audio_l,8'd0};
                 audio_r<=machine_reset || pause_request ? 24'd0 : {chip_audio_r,8'd0};
                 audio_valid<=1;
@@ -403,7 +500,7 @@ module multitini_apple_iigs_adapter #(
     reg [4:0] woz_reset_hold;
     always @(posedge core_clk)begin
         if(reset)woz_reset_hold<=31;
-        else if(woz_reset_hold!=0)woz_reset_hold<=woz_reset_hold-1'b1;
+        else if(woz_reset_hold!=0 && legacy_tick)woz_reset_hold<=woz_reset_hold-1'b1;
     end
     // The divider is stopped during global reset. Keep WOZ-only reset high
     // through several native edges after its clock restarts. CPU warm reset
@@ -457,8 +554,8 @@ module multitini_apple_iigs_adapter #(
             for(slot=0;slot<11;slot=slot+1)begin sizes[slot]<=0;generations[slot]<=0;end
         end else begin
             if(clear_load_error)media_error<=0;
-            if(mount_hold!=0)mount_hold<=mount_hold-1'b1;else hdd_mount_pulse<=0;
-            if(retry_delay!=0)retry_delay<=retry_delay-1'b1;
+            if(mount_hold==0)hdd_mount_pulse<=0;else if(legacy_tick)mount_hold<=mount_hold-1'b1;
+            if(retry_delay!=0 && legacy_tick)retry_delay<=retry_delay-1'b1;
             if(media_mount && (!mount_valid || mount_waits_for_eject || (pending && selected==media_slot)))media_error<=1;
             if(media_mount && mount_valid && !mount_waits_for_eject && (!pending || selected!=media_slot))begin
                 mounted[media_slot]<=media_image_size!=0;readonly[media_slot]<=media_read_only;
@@ -528,7 +625,7 @@ module multitini_apple_iigs_adapter #(
                 if(selected==4)begin pram_read<=0;pram_write<=0;end
             end
             if(pending && media_request_valid && media_request_write && !send_done && retry_delay==0)begin
-                if(send_delay!=0)send_delay<=send_delay-1'b1;
+                if(send_delay!=0)begin if(legacy_tick)send_delay<=send_delay-1'b1;end
                 else if(!media_write_data_valid)begin
                     media_write_data<=sd_data[selected];media_write_data_valid<=1;media_write_data_last<=send_addr==511;
                 end
@@ -555,7 +652,7 @@ module multitini_apple_iigs_adapter #(
                     retry_delay<=31;send_addr<=0;send_delay<=20;send_done<=0;
                 end
             end
-            if(completion_delay!=0)begin
+            if(completion_delay!=0 && legacy_tick)begin
                 completion_delay<=completion_delay-1'b1;
                 if(completion_delay==1)begin sd_ack[selected]<=0;pending<=0;retry_delay<=16;end
             end
@@ -584,6 +681,7 @@ module multitini_apple_iigs_adapter #(
         end
     end
     wire [1:0] track_valid,load_complete,flux,wp;
+    wire [65:0] track_length_sources[0:1];
     wire [31:0] bit_count[0:1],flux_size[0:1],flux_ticks[0:1];
     wire [7:0] bit_data[0:1];
     reg [8:0] woz_sd_addr_q;
@@ -596,7 +694,7 @@ module multitini_apple_iigs_adapter #(
     reg [63:0] hdd_size_q;
     // Publish complete ARM/file-service tuples on phase0. Held loader bytes
     // are observed once at the next native edge, and all tuple fields have
-    // three primary periods of setup. Twenty send-delay ticks cover this
+    // six primary periods of setup. Twenty legacy send-delay ticks cover this
     // publication plus the native RAM and save-data register read latency.
     always @(posedge core_clk)begin
         if(reset)begin
@@ -618,21 +716,38 @@ module multitini_apple_iigs_adapter #(
     wire [7:0] track525_id=qtrack>=2 ? qtrack[7:0]-8'd2 : 0;
     genvar drive;
     generate for(drive=0;drive<2;drive=drive+1)begin:g_woz
-        // Normal CE keeps the original phase3 controller/RAM sequence. Fast
+`ifdef VERILATOR
+        // The registered flux write strobe is itself one of the pending bits.
+        // Fast mode always drains a pending write. Outside drain mode the
+        // backend and bit clock use the same native edge.
+        wire drive_write=drive==0 ? bit_we35 : bit_we525;
+        always @(posedge core_clk) if(!reset && drive_write)begin
+            if(!floppy_write_pending[drive])
+                $fatal(1,"WOZ write strobe lacks a pending drive operation");
+            if(floppy_backend_ce && !(floppy_engine_ce ||
+               (floppy_write_drain && floppy_write_pending[drive])))
+                $fatal(1,"backend WOZ write without a qualified bit clock");
+        end
+`endif
+        // Normal CE keeps the original phase6 controller/RAM sequence. Fast
         // port A/backend service continues while virtual time waits for SD;
         // port B follows virtual steps plus any pending bit's RMW drain.
-        woz_floppy_controller #(.IS_35_INCH(drive==0),.CLOCK_MULTIPLIER(1)) floppy_i(
+        woz_floppy_controller #(.IS_35_INCH(drive==0),.CLOCK_MULTIPLIER(1),.DRAINED_BIT_WRITES(1)) floppy_i(
             .clk(core_clk),.CLOCK_ENABLE(floppy_backend_ce),.BIT_CLOCK_ENABLE(floppy_engine_ce || (floppy_write_drain && floppy_write_pending[drive])),
             .WRITE_PENDING(floppy_write_drain && floppy_write_pending[drive]),.reset(woz_reset),.sd_lba(woz_lba[drive]),.sd_rd(woz_read[drive]),.sd_wr(woz_write[drive]),
             .sd_ack(woz_sd_ack_q[drive]),.sd_buff_addr(woz_sd_addr_q),.sd_buff_dout(woz_sd_data_q),.sd_buff_din(sd_data[drive+2]),
             .sd_buff_wr(woz_sd_write_q[drive] && pixel_ce),
             .img_mounted(woz_mount_q[drive]),.img_readonly(woz_readonly_q[drive]),.img_size({32'd0,woz_size_q[drive]}),
             .track_id(drive==0 ? track35 : track525_id),.ready(woz_ready[drive]),.disk_mounted(woz_mounted[drive]),
-            .busy(woz_busy[drive]),.dirty(woz_dirty[drive]),.force_flush(eject_pending[drive+2] && (!floppy_write_drain || !floppy_write_pending[drive])),
-            .active((drive==0 ? motor35 : motor525) || (floppy_write_drain && floppy_write_pending[drive])),.bit_count(bit_count[drive]),
+            .busy(woz_busy[drive]),.dirty(woz_dirty[drive]),.force_flush(eject_pending[drive+2]),
+            .active(drive==0 ? motor35 : motor525),.bit_count(bit_count[drive]),.track_length_sources(track_length_sources[drive]),
             .bit_addr(drive==0 ? bit_addr35 : bit_addr525),.stable_side(drive==0 ? stable_side : 1'b0),
             .bit_data(bit_data[drive]),.bit_data_in(drive==0 ? track35_data_in : track525_data_in),
-            .bit_we((floppy_engine_ce || floppy_write_drain) && (drive==0 ? bit_we35 : bit_we525)),.bit_wr_addr(drive==0 ? bit_wr_addr35 : bit_wr_addr525),
+            // Both track RAM and dirty state sample only on floppy_backend_ce.
+            // Such an edge is either a drain edge or an enabled native edge.
+            // Using the drive strobe directly keeps CPU/cache stall off the
+            // track RAM's read/write address mux, even in Fast mode.
+            .bit_we(drive==0 ? bit_we35 : bit_we525),.bit_wr_addr(drive==0 ? bit_wr_addr35 : bit_wr_addr525),
             .track_load_complete(load_complete[drive]),.is_flux_track(flux[drive]),
             .flux_data_size(flux_size[drive]),.flux_total_ticks(flux_ticks[drive]),
             .track_data_valid(track_valid[drive]),.disk_type_mismatch(),.disk_write_protected(wp[drive]),
@@ -643,11 +758,12 @@ module multitini_apple_iigs_adapter #(
     generate for(genvar disk=5;disk<11;disk=disk+1)begin:g_hdd_data
         assign sd_data[disk]=sd_data[0];
     end endgenerate
-    iigs #(.RAMSIZE(128),.EXTERNAL_CPU(1),.MAX_ACCEL_SPEED(MAX_ACCEL_SPEED)) machine_i(
-        .CPU_CLK(core_clk),.CPU_CE(cpu_ce),.CPU_PUBLISH(byte_tick),.CPU_DIN(cpu_read_data),.NATIVE_COMMIT(native_commit_q),
+    iigs #(.RAMSIZE(128),.EXTERNAL_CPU(1),.STAGE_CPU_ADDRESS(1),.EXCLUSIVE_IWM_BUS(1),.SPLIT_READ(1),.MAX_ACCEL_SPEED(MAX_ACCEL_SPEED),.SPLIT_TRACK_LENGTH(1)) machine_i(
+        .CPU_CLK(core_clk),.CPU_CE(cpu_ce),.CPU_PUBLISH(byte_tick),.CPU_DIN(cpu_read_data),.CPU_DIN_L0(l0_data[l0_index][cpu_logical_addr[2:0]*8+:8]),.CPU_DIN_OTHER(cpu_read_other),.CPU_DIN_USE_L0(cpu_read_l0),.NATIVE_COMMIT(native_commit_q),
         .CPU_FAST_CE(cpu_ce && !native_pending),.NATIVE_EDGE(pixel_ce),
-        .fast_floppy_request(fast_floppy_request),.fast_floppy_stall(floppy_virtual_stall),
+        .fast_floppy_request(fast_floppy_request),.fast_floppy_stall(floppy_virtual_stall || !legacy_tick),
         .fast_floppy_active(fast_floppy_active),.floppy_engine_ce(floppy_engine_ce),.floppy_backend_ce(floppy_backend_ce),
+        .floppy_iwm_native_pending(floppy_iwm_native_pending),
         .cpu_floppy_access(cpu_floppy_access),.cpu_floppy_guard(cpu_floppy_guard),.cpu_floppy_slow(cpu_floppy_slow),
         .CPU_FLOPPY_PENDING(floppy_iwm_owned),.CPU_FLOPPY_REQUEST(floppy_iwm_request),
         .CPU_FLOPPY_ADDR(floppy_iwm_addr),.CPU_FLOPPY_DATA(floppy_iwm_data),.CPU_FLOPPY_READ(floppy_iwm_read),
@@ -657,7 +773,8 @@ module multitini_apple_iigs_adapter #(
         .cpu_slowram_read(cpu_slowram_read),.cpu_slowram_write(cpu_slowram_write),
         .cpu_slowram_ready(cpu_slowram_ready),.cpu_slowram_data(cpu_slowram_data),.cpu_slowram_pending(cpu_slowram_pending),
         .cpu_native_two_edge(cpu_native_two_edge),.cpu_native_hold(cpu_native_hold),
-        .cpu_speed(cpu_speed),.cpu_fast_cycle(cpu_fast_cycle),.cpu_local_read(cpu_local_read),.cpu_local_data(cpu_local_data),
+        .cpu_speed(cpu_speed),.cpu_address_ready(cpu_address_ready),.cpu_program_read(cpu_program_read),.cpu_fast_cycle(cpu_fast_cycle),.cpu_local_read(cpu_local_read),.cpu_local_data(cpu_local_data),
+        .cpu_read_cycle(cpu_read_cycle),.cpu_ddr_read(cpu_ddr_read),.cpu_ddr_write(cpu_ddr_write),
         .cpu_memory_cycle(cpu_memory_cycle),.cpu_logical_addr(cpu_logical_addr),.cpu_vector_n(cpu_vector_n),
         .native_read_data(native_read_data),.native_return_toggle(native_return_toggle),
         .load_rom_clk(core_clk),.load_rom_we(aux_write),.load_rom_addr(aux_addr),.load_rom_data(aux_data),
@@ -685,12 +802,13 @@ module multitini_apple_iigs_adapter #(
         .img_readonly(hdd_readonly_q),.img_size(hdd_size_q),.HDD_RAM_ADDR(hdd_sd_addr_q),.HDD_RAM_DI(hdd_sd_data_q),
         .HDD_RAM_DO(sd_data[0]),.HDD_RAM_WE(hdd_sd_write_q),.HDD_ACK(hdd_sd_ack_q),.HDD_ERROR(hdd_sd_error_q),
         .WOZ_TRACK3(track35),.WOZ_TRACK3_BIT_ADDR(bit_addr35),.WOZ_TRACK3_STABLE_SIDE(stable_side),
-        .WOZ_TRACK3_BIT_DATA(bit_data[0]),.WOZ_TRACK3_BIT_COUNT(bit_count[0]),.WOZ_TRACK3_READY(woz_ready[0]),
+        .WOZ_TRACK3_BIT_DATA(bit_data[0]),.WOZ_TRACK3_BIT_COUNT(bit_count[0]),.WOZ_TRACK3_LENGTH_SOURCES(track_length_sources[0]),.WOZ_TRACK3_READY(woz_ready[0]),
         .WOZ_TRACK3_DATA_VALID(track_valid[0]),.WOZ_TRACK3_LOAD_COMPLETE(load_complete[0]),
         .WOZ_TRACK3_IS_FLUX(flux[0]),.WOZ_TRACK3_FLUX_SIZE(flux_size[0]),.WOZ_TRACK3_FLUX_TOTAL_TICKS(flux_ticks[0]),
         .WOZ_TRACK3_WP(wp[0] || woz_readonly_q[0]),.WOZ_TRACK3_BIT_DATA_IN(track35_data_in),.WOZ_TRACK3_BIT_WE(bit_we35),.WOZ_TRACK3_BIT_WR_ADDR(bit_wr_addr35),
         .WOZ_TRACK1(track525),.WOZ_TRACK1_QTRACK(qtrack),.WOZ_TRACK1_DATA_VALID(track_valid[1]),
         .WOZ_TRACK1_BIT_ADDR(bit_addr525),.WOZ_TRACK1_BIT_DATA(bit_data[1]),.WOZ_TRACK1_BIT_COUNT(bit_count[1]),
+        .WOZ_TRACK1_LENGTH_SOURCES(track_length_sources[1]),
         .WOZ_TRACK1_LOAD_COMPLETE(load_complete[1]),.WOZ_TRACK1_IS_FLUX(flux[1]),.WOZ_TRACK1_FLUX_SIZE(flux_size[1]),
         .WOZ_TRACK1_FLUX_TOTAL_TICKS(flux_ticks[1]),.WOZ_TRACK1_WP(wp[1] || woz_readonly_q[1]),
         .WOZ_TRACK1_BIT_DATA_IN(track525_data_in),.WOZ_TRACK1_BIT_WE(bit_we525),.WOZ_TRACK1_BIT_WR_ADDR(bit_wr_addr525),

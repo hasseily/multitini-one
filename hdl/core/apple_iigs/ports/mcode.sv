@@ -24,18 +24,22 @@
 import P65C816_pkg::*;
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-// Synchronous block-ROM lookup retains the original one-edge microcode
+// Registered LUT decode retains the original one-edge microcode
 // timing; only its small default-word selector has asynchronous reset.
-module mcode
+module mcode #(parameter FETCH_LANES=0)
   (
    input       CLK,
    input       RST_N,
    input       EN,
+   input FETCH=0, FORCE_BRK=0, USE_L0=0,
+   input [7:0] OP_L0=0, OP_OTHER=0,
    input [7:0] IR,
    input [3:0] STATE,
+   output logic [3:0] BANK_MODE,
+   output logic [9:0] LOW_MODE,
    output MCode_r   M
    );
-(* rom_style="block" *) logic [52:0] M_TAB[0:2047] = '{
+(* rom_style="distributed" *) logic [52:0] M_TAB[0:2047] = '{
 // 00 BRK
 {3'b111, 4'b0000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b00}, // ['PC++']
 {3'b000, 4'b1100, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b000, 3'b011, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b100, 2'b10}, // ['PBR->[00:SP--]']
@@ -2371,8 +2375,42 @@ module mcode
    logic [52:0] rom_word;
    logic use_default;
    wire [3:0] state_minus_one=STATE-4'd1;
-   always @(posedge CLK) if (EN)
-      rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+   // Address sources for A[5:0], predecoded at the same clock edge as M.
+   // The two stack modes always use zero increment in the pinned ROM. The
+   // only emulation stack operation with a different low byte is PLD.
+   function automatic logic [9:0] low_mode(input MicroInst_r op, input [7:0] opcode);
+      case (op.addrBus)
+         4'h0: low_mode=10'b1;
+         4'h1,4'h2,4'h5,4'h6: low_mode=10'd2 << op.addrInc;
+         4'h3,4'h7: low_mode=10'd16 << op.addrInc;
+         4'h8: low_mode=10'd128;
+         4'hc: low_mode=10'd128;
+         4'hf: low_mode=10'd512;
+         default: low_mode=0;
+      endcase
+   endfunction
+   function automatic logic [3:0] bank_mode(input MicroInst_r op);
+      return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) BANK_MODE<=1;
+      else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
+   end
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) LOW_MODE <= 10'd1;
+      else if (EN) LOW_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+   end
+   if (FETCH_LANES) begin
+      always @(posedge CLK) if (EN) begin
+         if (FETCH)
+            rom_word <= FORCE_BRK ? M_TAB[0] :
+                        USE_L0 ? M_TAB[{OP_L0,3'b000}] : M_TAB[{OP_OTHER,3'b000}];
+         else
+            rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+      end
+   end else begin
+      always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+   end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) use_default <= 1'b1;
       else if (EN) use_default <= (STATE==4'b0000);

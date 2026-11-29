@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Exercise the complete production adapter with synthetic ROMs and a real
 // 65816 program. No Apple ROM, game or operating-system bytes are included.
 module tb_apple_iigs_accel_gates;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,6 +27,7 @@ module tb_apple_iigs_accel_gates;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -68,7 +69,7 @@ module tb_apple_iigs_accel_gates;
         end
     endtask
     reg [7:0] rom[0:131071];
-    integer speed=6,cursor=0,cases=0,slow_writes=0,native_commits=0,paddle_triggers=0;
+    integer speed=7,cursor=0,cases=0,slow_writes=0,native_commits=0,paddle_triggers=0;
     reg [23:0] forced_addr=0;
     reg forced_we_n=1,forced_vda=0,forced_vpa=0,forced_vpb_n=1;
     reg [7:0] forced_data=0;
@@ -189,7 +190,7 @@ module tb_apple_iigs_accel_gates;
             side_read(24'h00c0e9);
             if(dut.machine_i.iwm_holdoff==0 || !dut.machine_i.iwmc.drive_on)
                 $fatal(1,"empty-drive IWM access lost native command");
-            if(dut.cpu_speed!=6) $fatal(1,"empty-drive IWM access held the accelerator");
+            if(dut.cpu_speed!=7) $fatal(1,"empty-drive IWM access held the accelerator");
             side_read(24'h00c0ee); // Leave a prior mode-register Q7 setting in read mode.
             force dut.machine_i.iwmc.motor_spinning=test_motor525;
             force dut.machine_i.iwmc.drive35_motor_spinning=test_motor35;
@@ -200,25 +201,25 @@ module tb_apple_iigs_accel_gates;
             // The hold follows the selected drive, not its family: probes of
             // the empty drive 2 stay accelerated while drive 1 holds a disk.
             side_read(24'h00c0eb);
-            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=6) $fatal(1,"empty selected 5.25 drive 2 kept IWM hold");
+            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=7) $fatal(1,"empty selected 5.25 drive 2 kept IWM hold");
             side_read(24'h00c0ea);
             if(dut.cpu_speed!=0) $fatal(1,"mounted selected 5.25 drive 1 lost IWM hold");
             write_byte(24'h00c031,8'h40); // Select the 3.5-inch family (empty).
-            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=6) $fatal(1,"empty selected 3.5 family kept IWM hold");
+            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=7) $fatal(1,"empty selected 3.5 family kept IWM hold");
             test_disks=4'b0100;#1;
             if(dut.cpu_speed!=0) $fatal(1,"mounted 3.5 IWM access lost two-ms hold");
             side_read(24'h00c0eb);
-            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=6) $fatal(1,"empty selected 3.5 drive 2 kept IWM hold");
+            if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=7) $fatal(1,"empty selected 3.5 drive 2 kept IWM hold");
             side_read(24'h00c0ea);
             if(dut.cpu_speed!=0) $fatal(1,"mounted selected 3.5 drive 1 lost IWM hold");
             write_byte(24'h00c031,8'h00);
-            if(dut.cpu_speed!=6) $fatal(1,"empty selected 5.25 family kept IWM hold");
+            if(dut.cpu_speed!=7) $fatal(1,"empty selected 5.25 family kept IWM hold");
             test_disks=4'b0001;side_read(24'h00c0ec);
             if(dut.machine_i.iwm_holdoff==0 || dut.cpu_speed!=0) $fatal(1,"mounted IWM access did not rearm hold");
-            repeat(4*28636+8) @(negedge core_clk);
-            if(dut.machine_i.iwm_holdoff!=0 || dut.cpu_speed!=6) $fatal(1,"IWM access delay failed to expire");
+            repeat(28636+2) @(negedge dut.clk14);
+            if(dut.machine_i.iwm_holdoff!=0 || dut.cpu_speed!=7) $fatal(1,"IWM access delay failed to expire");
             test_motor525=1;test_motor35=0;test_disks=0;#1;
-            if(dut.cpu_speed!=6) $fatal(1,"unmounted IWM motor latch falsely clamps accelerator");
+            if(dut.cpu_speed!=7) $fatal(1,"unmounted IWM motor latch falsely clamps accelerator");
             if(!dut.machine_i.floppy_motor_on || !dut.machine_i.iwmc.drive_on)
                 $fatal(1,"accelerator gating changed raw motor output or command");
             force dut.machine_i.iwm_holdoff=15'd0;
@@ -235,7 +236,7 @@ module tb_apple_iigs_accel_gates;
                     #0.001;
                     selected_media=disks[family*2+drive];
                     expected_native=selected_media && (!request_bits[0] || (!family && request_bits[1] && command_on));
-                    if(dut.cpu_speed!==(expected_native ? 3'd0:3'd6))
+                    if(dut.cpu_speed!==(expected_native ? 3'd0:3'd7))
                         $fatal(1,"floppy guest timing matrix failed family%0d drive%0d disks%0h motors%0d request%0d command%0d speed%0d",family,drive,test_disks,motors,request_bits,command_on,dut.cpu_speed);
                     if(dut.machine_i.iwm_motor_command!==test_command || dut.machine_i.floppy_motor_on!==test_motor525 || dut.machine_i.floppy35_motor_on!==test_motor35)
                         $fatal(1,"raw motor status or command changed with accelerator gate");
@@ -247,17 +248,17 @@ module tb_apple_iigs_accel_gates;
             write_byte(24'h00c036,8'hc0);write_byte(24'h00c031,0);side_read(24'h00c0ea);
             test_disks=1;test_motor525=1;test_motor35=0;
             side_read(24'h00c0e8);
-            repeat(4*28636+8) @(negedge core_clk);
-            if(dut.cpu_speed!=6 || !dut.machine_i.floppy_motor_on || dut.machine_i.iwm_motor_command)
+            repeat(28636+2) @(negedge dut.clk14);
+            if(dut.cpu_speed!=7 || !dut.machine_i.floppy_motor_on || dut.machine_i.iwm_motor_command)
                 $fatal(1,"Disk II coast retained the command-based native hold");
             write_byte(24'h00c036,8'hc4);side_read(24'h00c0e9);
-            repeat(4*28636+8) @(negedge core_clk);
+            repeat(28636+2) @(negedge dut.clk14);
             if(dut.machine_i.iwm_holdoff!=0 || dut.cpu_speed!=0 || !dut.machine_i.clk_div_inst.slow)
                 $fatal(1,"Disk II motor native request did not outlive the access lease");
             memory[24'h001008>>3]=64'h3c3c3c3c3c3c3c3c;
             read_byte(24'h001008,8'h3c,1);
-            side_read(24'h00c0e8);repeat(4*28636+8) @(negedge core_clk);
-            if(dut.cpu_speed!=6 || !dut.machine_i.floppy_motor_on)
+            side_read(24'h00c0e8);repeat(28636+2) @(negedge dut.clk14);
+            if(dut.cpu_speed!=7 || !dut.machine_i.floppy_motor_on)
                 $fatal(1,"Disk II motor-off did not release acceleration while coasting");
             read_byte(24'h001008,8'h3c,0);
             // Actual IWM write-mode entry must protect a long gap, including
@@ -267,7 +268,7 @@ module tb_apple_iigs_accel_gates;
             side_read(24'h00c0e9);side_read(24'h00c0ed);write_byte(24'h00c0ef,8'hd5);
             repeat(8) @(negedge core_clk);
             if(!dut.machine_i.iwm_write_timing) $fatal(1,"IWM write protocol did not enter timing guard");
-            repeat(4*28636+8) @(negedge core_clk);
+            repeat(28636+2) @(negedge dut.clk14);
             if(dut.machine_i.iwm_holdoff!=0 || dut.cpu_speed!=0)
                 $fatal(1,"IWM active write lost native timing after access lease");
             write_byte(24'h00c031,0);
@@ -275,14 +276,14 @@ module tb_apple_iigs_accel_gates;
                 $fatal(1,"Sony write cleanup deselection lost native timing");
             side_read(24'h00c0eb);
             repeat(8) @(negedge core_clk);
-            if(dut.machine_i.iwm_write_timing || dut.cpu_speed!=6)
+            if(dut.machine_i.iwm_write_timing || dut.cpu_speed!=7)
                 $fatal(1,"empty routed write drive retained native timing");
             test_disks=12;repeat(8) @(negedge core_clk);
             if(!dut.machine_i.iwm_write_timing || dut.cpu_speed!=0)
                 $fatal(1,"mounted routed write drive 2 lost native timing");
             side_read(24'h00c0ea);write_byte(24'h00c031,8'h40);side_read(24'h00c0ee);
-            repeat(4*28636+8) @(negedge core_clk);
-            if(dut.machine_i.iwm_write_timing || dut.cpu_speed!=6 || !dut.machine_i.floppy35_motor_on)
+            repeat(28636+2) @(negedge dut.clk14);
+            if(dut.machine_i.iwm_write_timing || dut.cpu_speed!=7 || !dut.machine_i.floppy35_motor_on)
                 $fatal(1,"write completion failed to restore selected-spinning acceleration");
             // Reset must clear an asserted exported guard on its native edge.
             side_read(24'h00c0ed);write_byte(24'h00c0ef,8'hd5);
@@ -327,7 +328,8 @@ module tb_apple_iigs_accel_gates;
                     @(posedge core_clk);
                     if(dut.cpu_ce) begin
                         received=dut.cpu_read_data;
-                        if(dut.native_pending!==expected_native) $fatal(1,"wrong bridge class address%06x native%0b expected%0b",address,dut.native_pending,expected_native);
+                        if(dut.native_pending!==expected_native) $fatal(1,"wrong bridge class address%06x write%0b data=%02x native=%b expected=%b speed=%d fastram=%b slowram=%b rom=%b LC_WE=%b RDROM=%b",
+                            address,wr,data,dut.native_pending,expected_native,dut.cpu_speed,dut.fast_ce,dut.machine_i.slowram_ce,dut.rom_ce,dut.machine_i.LC_WE,dut.machine_i.RDROM);
                         disable wait_response;
                     end
                     polls++;
@@ -433,7 +435,7 @@ module tb_apple_iigs_accel_gates;
             paddle_age(255*158+4);paddle_bit(0,0);paddle_bit(1,0);
             joystick_packet(16'h8080);joystick_axes(16'h8080,"neutral after travel");
             // Leave the following compatibility checks at maximum speed.
-            repeat(4*57272+8) @(negedge core_clk);
+            repeat(57272+2) @(negedge dut.clk14);
             mark("unsigned joystick full X/Y ranges, reset/release center and C070-triggered C064/C065 timing at center and independent endpoints");
         end
     endtask
@@ -467,8 +469,8 @@ module tb_apple_iigs_accel_gates;
                 if(dut.machine_i.pdl_holdoff==0) $fatal(1,"paddle timer read lost compatibility delay");
             end
             // Four native milliseconds must elapse before acceleration returns.
-            repeat(4*57272+8) @(negedge core_clk);
-            if(dut.machine_i.pdl_holdoff!=0 || dut.cpu_speed!=6) $fatal(1,"paddle compatibility delay failed to expire");
+            repeat(57272+2) @(negedge dut.clk14);
+            if(dut.machine_i.pdl_holdoff!=0 || dut.cpu_speed!=7) $fatal(1,"paddle compatibility delay failed to expire");
             mark("C070 read/write and C064-C067 retain four-ms delay then restore max");
             write_byte(24'h00c035,8'h7f); // C070 becomes RAM in bank00/01.
             memory[24'h00d070>>3]=64'h3333333333333333; // KEGS inhibited Cxxx backing.
@@ -543,8 +545,8 @@ module tb_apple_iigs_accel_gates;
             if(dut.cpu_speed!=0) $fatal(1,"stock configuration did not apply");
             read_byte(24'he02000,8'ha6,1);write_ram(24'he02000,8'hc4,1);read_byte(24'he02000,8'hc4,1);
             write_ram(24'h002000,8'hd5,1);read_byte(24'he02000,8'hd5,1);read_byte(24'h002000,8'hd5,1);
-            speed=6;packet(8'h43,16);
-            if(dut.cpu_speed!=6) $fatal(1,"maximum configuration did not apply");
+            speed=7;packet(8'h43,16);
+            if(dut.cpu_speed!=7) $fatal(1,"maximum configuration did not apply");
             read_byte(24'he02000,8'hd5,0);
             mark("fast and stock shadow and Mega II writes retire once and preserve DDR/slow-RAM mirrors");
         end
@@ -575,7 +577,7 @@ module tb_apple_iigs_accel_gates;
     endtask
     task mega2_mapping_checks;
         begin
-            if(dut.cpu_speed!=6) $fatal(1,"Mega II mapping checks require maximum speed");
+            if(dut.cpu_speed!=7) $fatal(1,"Mega II mapping checks require maximum speed");
             // Bank latch on (NEWVIDEO[0]=1 after reset): E0 and E1 are distinct.
             write_ram(24'he03000,8'h11,0);write_ram(24'he13000,8'h22,0);
             read_byte(24'he03000,8'h11,0);read_byte(24'he13000,8'h22,0);
@@ -596,8 +598,8 @@ module tb_apple_iigs_accel_gates;
             write_byte(24'he0c003,0);read_byte(24'he01000,8'h66,0);
             write_byte(24'he0c002,0);write_byte(24'he0c004,0);read_byte(24'he01000,8'h77,0);
             expect_slow(17'h01000,8'h77,"RAMWRT main");expect_slow(17'h11000,8'h66,"RAMWRT aux");
-            // KEGS slow-bank LC: bank1 folds to C000, bank2 stays D000.
-            // RDROM never overlays ROM and LC write protection is fast-bank only.
+            // Slow-bank LC bank 1 folds to C000. Bank 2 stays at D000.
+            // The physical ROM 03 shares the LC write latch and ROM overlay.
             side_read(24'he0c08b);side_read(24'he0c08b); // Bank1 RAM read/write.
             write_ram(24'he0d000,8'h88,0);read_byte(24'he0d000,8'h88,0);
             side_read(24'he0c083);side_read(24'he0c083); // Bank2 RAM read/write.
@@ -606,10 +608,10 @@ module tb_apple_iigs_accel_gates;
             side_read(24'he0c08b);read_byte(24'he0d000,8'h88,0);
             expect_slow(17'h0c000,8'h88,"LC bank1");expect_slow(17'h0d000,8'h99,"LC bank2");
             side_read(24'he0c080); // Bank2 RAM read, write protected.
-            write_ram(24'he0d000,8'hcc,0);read_byte(24'he0d000,8'hcc,0);
-            expect_slow(17'h0d000,8'hcc,"KEGS slow LC remains writable");
+            write_ram(24'he0d000,8'hcc,1);read_byte(24'he0d000,8'h99,0);
+            expect_slow(17'h0d000,8'h99,"protected slow LC retains RAM");
             side_read(24'he0c082); // ROM read, write protected.
-            read_byte(24'he0e000,8'hab,0);read_byte(24'he0d000,8'hcc,0);
+            read_byte(24'he0e000,8'ha3,0);read_byte(24'he0d000,8'ha4,0);
             mark("Mega II fast reads/writes honor bank latch, ALTZP, RAMRD/RAMWRT and LC banks; video port coherent");
         end
     endtask
@@ -650,7 +652,7 @@ module tb_apple_iigs_accel_gates;
             release dut.machine_i.cpu_we_n;release dut.machine_i.cpu_dout;release dut.machine_i.cpu_vpb;
             release dut.machine_i.cpu_i_flag;
             for(integer setting=0;setting<2;setting++) begin
-                speed=setting==0 ? 0:6;loop_elapsed=0;measuring=0;
+                speed=setting==0 ? 0:7;loop_elapsed=0;measuring=0;
                 for(integer i=0;i<131072;i++) rom[i]=8'hea;
                 rom[131068]=0;rom[131069]=8'he0;
                 rom[65536+16'hc074]=8'h5c;rom[65536+16'hc075]=0;
@@ -662,11 +664,11 @@ module tb_apple_iigs_accel_gates;
                 memory[24'h002000>>3]=64'h0201008ffcd0ca1a;
                 memory[(24'h002000>>3)+1]=64'heaeaeaeaeaeaeAdb;
                 start_machine();beam_sync();pause_request=0;polls=0;
-                while(!dut.machine_i.cpu.STPExec && polls<2000000) begin @(negedge core_clk);polls++;end
+                while(!dut.machine_i.cpu.STPExec && polls<3000000) begin @(negedge core_clk);polls++;end
                 pause_request=1;drain();
                 if(!dut.machine_i.cpu.STPExec || loop_elapsed==0 || dut.machine_i.cpu.A!==16'h2234 || dut.machine_i.cpu.X!==0 ||
                    memory[24'h020100>>3][15:0]!==16'h2234) $fatal(1,"real shadow-RAM kernel architectural state incorrect");
-                if(speed==6 && loop_elapsed!=loop_advances) $fatal(1,"warm shadow RAM kernel did not reach one primary tick per CPU advance ticks%0d advances%0d",loop_elapsed,loop_advances);
+                if(speed==7 && loop_elapsed!=loop_advances) $fatal(1,"warm shadow RAM kernel did not reach one primary tick per CPU advance ticks%0d advances%0d",loop_elapsed,loop_advances);
                 $display("MEASURE shadow_kernel speed=%0d primary_ticks=%0d cpu_advances=%0d",speed,loop_elapsed,loop_advances);
             end
             mark("real 65816 IRQ-ROM-to-shadow-RAM loop exact stock/max execution and 57MHz warm cadence");
@@ -684,7 +686,7 @@ module tb_apple_iigs_accel_gates;
             release dut.machine_i.cpu_addr;release dut.machine_i.cpu_vpa;release dut.machine_i.cpu_vda;
             release dut.machine_i.cpu_we_n;release dut.machine_i.cpu_dout;release dut.machine_i.cpu_vpb;
             release dut.machine_i.cpu_i_flag;
-            speed=6;kernel_start=16'h2000;kernel_end=16'h2004;kernel_warm_x=16'h0f00;
+            speed=7;kernel_start=16'h2000;kernel_end=16'h2004;kernel_warm_x=16'h0f00;
             for(integer scenario=0;scenario<3;scenario++) begin
                 family=scenario!=0;
                 loop_elapsed=0;measuring=0;
@@ -711,14 +713,14 @@ module tb_apple_iigs_accel_gates;
                 force dut.machine_i.iwmc.motor_spinning=test_motor525;
                 force dut.machine_i.iwmc.drive35_motor_spinning=test_motor35;
                 beam_sync();pause_request=0;polls=0;
-                while(!dut.machine_i.cpu.STPExec && polls<2000000) begin @(negedge core_clk);polls++;end
+                while(!dut.machine_i.cpu.STPExec && polls<3000000) begin @(negedge core_clk);polls++;end
                 pause_request=1;drain();
                 if(!dut.machine_i.cpu.STPExec || loop_elapsed==0 || dut.machine_i.cpu.A!==16'h2234 || dut.machine_i.cpu.X!==0 ||
                    memory[24'h020100>>3][15:0]!==16'h2234)
                     $fatal(1,"idle Sony kernel architectural state incorrect family%0d",family);
                 if(!dut.machine_i.floppy35_motor_on || dut.machine_i.DISK_READY!==4'b0100)
                     $fatal(1,"idle Sony kernel changed raw media/spindle status");
-                if(scenario!=2 && (dut.cpu_speed!=6 || loop_elapsed!=loop_advances))
+                if(scenario!=2 && (dut.cpu_speed!=7 || loop_elapsed!=loop_advances))
                     $fatal(1,"selected spinning Sony fast work failed to regain maximum cadence scenario%0d ticks%0d advances%0d",scenario,loop_elapsed,loop_advances);
                 if(scenario==2 && (dut.cpu_speed!=0 || dut.machine_i.iwm_holdoff!=0))
                     $fatal(1,"long floppy guest-native countdown resumed acceleration or did not outlive the access lease");
@@ -743,7 +745,7 @@ module tb_apple_iigs_accel_gates;
         begin
             write_kernel=1;kernel_start=16'he080;kernel_end=16'he088;kernel_warm_x=16'h01f0;
             for(integer setting=0;setting<2;setting++) begin
-                speed=setting==0 ? 0:6;loop_elapsed=0;measuring=0;
+                speed=setting==0 ? 0:7;loop_elapsed=0;measuring=0;
                 for(integer i=0;i<131072;i++) rom[i]=8'hea;
                 rom[131068]=0;rom[131069]=8'he0;
                 cursor=122880;emit(8'h78);emit(8'h18);emit(8'hfb);emit(8'hc2);emit(8'h30);
@@ -754,7 +756,7 @@ module tb_apple_iigs_accel_gates;
                 emit(8'h8f);emit(0);emit(8'h20);emit(target_bank); // STA long $xx2000.
                 emit(8'hca);emit(8'hd0);emit(8'hf8);emit(8'hdb);
                 start_machine();beam_sync();slow_before=slow_writes;ddr_before=target_lanes;retired_before=target_retired;pause_request=0;polls=0;
-                while(!dut.machine_i.cpu.STPExec && polls<2000000) begin @(negedge core_clk);polls++;end
+                while(!dut.machine_i.cpu.STPExec && polls<3000000) begin @(negedge core_clk);polls++;end
                 pause_request=1;drain();
                 mirror_ok=target_bank==8'he1 ?
                     (dut.machine_i.slowram.g_bank[4].ram.mem[8192]===8'h34 && dut.machine_i.slowram.g_bank[4].ram.mem[8193]===8'h14) :
@@ -788,7 +790,7 @@ module tb_apple_iigs_accel_gates;
         begin
             write_kernel=0;kernel_start=16'he080;kernel_end=16'he087;kernel_warm_x=16'h01f0;
             for(integer setting=0;setting<2;setting++) begin
-                speed=setting==0 ? 0:6;loop_elapsed=0;measuring=0;
+                speed=setting==0 ? 0:7;loop_elapsed=0;measuring=0;
                 for(integer i=0;i<131072;i++) rom[i]=8'hea;
                 rom[131068]=0;rom[131069]=8'he0;
                 cursor=122880;emit(8'h78);emit(8'h18);emit(8'hfb);emit(8'hc2);emit(8'h30);
@@ -800,13 +802,13 @@ module tb_apple_iigs_accel_gates;
                 start_machine();
                 dut.machine_i.slowram.g_bank[4].ram.mem[8192]=8'h5c;dut.machine_i.slowram.g_bank[4].ram.mem[8193]=8'h3e;
                 beam_sync();pause_request=0;polls=0;
-                while(!dut.machine_i.cpu.STPExec && polls<2000000) begin @(negedge core_clk);polls++;end
+                while(!dut.machine_i.cpu.STPExec && polls<3000000) begin @(negedge core_clk);polls++;end
                 pause_request=1;drain();
                 if(!dut.machine_i.cpu.STPExec || loop_elapsed==0 || dut.machine_i.cpu.A!==16'h3e5c || dut.machine_i.cpu.X!==0)
                     $fatal(1,"mega2_load_kernel architectural state incorrect A%04x X%04x",dut.machine_i.cpu.A,dut.machine_i.cpu.X);
                 // At maximum every other advance takes one primary tick and each
                 // fast Mega II read three: the read waits for its arm and data edges.
-                if(speed==6 && (loop_slow_reads!=992 || loop_elapsed!=loop_advances+2*loop_slow_reads))
+                if(speed==7 && (loop_slow_reads!=992 || loop_elapsed!=loop_advances+2*loop_slow_reads))
                     $fatal(1,"Mega II fast read is not three primary ticks ticks%0d advances%0d reads%0d",loop_elapsed,loop_advances,loop_slow_reads);
                 if(speed==0 && loop_slow_reads!=0) $fatal(1,"stock Mega II load used the fast slow-RAM path");
                 $display("MEASURE mega2_load_kernel speed=%0d primary_ticks=%0d cpu_advances=%0d loads=1024 fast_reads=%0d",speed,loop_elapsed,loop_advances,loop_slow_reads);
@@ -847,7 +849,7 @@ module tb_apple_iigs_accel_gates;
             release dut.machine_i.cpu_we_n;release dut.machine_i.cpu_dout;release dut.machine_i.cpu_vpb;
             release dut.machine_i.cpu_i_flag;
             for(integer setting=0;setting<2;setting++) begin
-                speed=setting==0 ? 0:6;
+                speed=setting==0 ? 0:7;
                 for(integer i=0;i<131072;i++) rom[i]=8'hea;
                 rom[131068]=0;rom[131069]=8'he0;
                 cursor=122880;emit(8'h78);emit(8'h58); // SEI; CLI (IRQ delay enabled, no IRQ sources).
@@ -907,7 +909,7 @@ module tb_apple_iigs_accel_gates;
             mark("real 65816 slot-7 ROM copy and HDD DMA into E1 and shadowed bank 00 at stock and maximum");
         end
     endtask
-    // Real 65816 sound GLU program at accelerated speeds 3 and 6. The GLU runs
+    // Real 65816 sound GLU program at accelerated speeds 3, 6 and 7. The GLU runs
     // one host access per DOC oscillator slot (every 16 CLK14), so without a
     // native hold back-to-back C03E/C03D stores and an auto-increment wave
     // upload outrun it. DOC registers and wave RAM must hold every byte.
@@ -919,6 +921,19 @@ module tb_apple_iigs_accel_gates;
     function automatic [7:0] doc_ptr(input integer k);doc_ptr=8'(8'hc3^(k*7));endfunction
     integer glu_holds=0;
     always @(posedge core_clk) if(!dut.machine_reset && dut.request_tick && dut.native_prepared && dut.cpu_native_hold) glu_holds++;
+
+    // Observe the real GLU pins at the native side-effect edge. With DMA
+    // or a CPU commit in progress its select must match the live MMU. For
+    // a selected GLU operation the register, direction and data must also
+    // match. This detects both missed and spurious writes.
+    always @(posedge dut.clk14) if(!dut.machine_reset && dut.machine_i.bus_phi2)begin
+        if(dut.machine_i.snd.select!==dut.machine_i.native_snd_sel)
+            $fatal(1,"native sound select differs from live I/O decode");
+        if(dut.machine_i.snd.select &&
+           {dut.machine_i.snd.wr,dut.machine_i.snd.host_addr,dut.machine_i.snd.host_data_in} !==
+           {dut.machine_i.we,dut.machine_i.addr_bef[1:0],dut.machine_i.cpu_dout})
+            $fatal(1,"native sound register, direction or data differs on commit");
+    end
     task sound_program;
         integer polls,holds_before;
         reg [7:0] got;
@@ -927,8 +942,8 @@ module tb_apple_iigs_accel_gates;
             release dut.machine_i.cpu_addr;release dut.machine_i.cpu_vpa;release dut.machine_i.cpu_vda;
             release dut.machine_i.cpu_we_n;release dut.machine_i.cpu_dout;release dut.machine_i.cpu_vpb;
             release dut.machine_i.cpu_i_flag;
-            for(integer setting=0;setting<2;setting++) begin
-                speed=setting==0 ? 3:6;
+            for(integer setting=0;setting<3;setting++) begin
+                speed=setting==0 ? 3 : setting==1 ? 6 : 7;
                 for(integer i=0;i<131072;i++) rom[i]=8'hea;
                 rom[131068]=0;rom[131069]=8'he0;
                 cursor=122880;emit(8'h78);emit(8'h58); // SEI; CLI (no IRQ sources): keep acceleration.
@@ -985,7 +1000,7 @@ module tb_apple_iigs_accel_gates;
                 if(glu_holds==holds_before) $fatal(1,"sound GLU program never waited for the GLU speed%0d",speed);
                 $display("MEASURE sound_glu speed=%0d holds=%0d",speed,glu_holds-holds_before);
             end
-            mark("real 65816 sound GLU register writes, auto-increment wave upload and read-back exact at speeds 3 and 6");
+            mark("real 65816 sound GLU register writes, auto-increment wave upload and read-back exact at speeds 3, 6 and 7");
         end
     endtask
     initial begin
@@ -995,6 +1010,8 @@ module tb_apple_iigs_accel_gates;
         force dut.machine_i.cpu_vda=forced_vda;force dut.machine_i.cpu_we_n=forced_we_n;
         force dut.machine_i.cpu_dout=forced_data;force dut.machine_i.cpu_vpb=forced_vpb_n;
         force dut.machine_i.cpu_i_flag=1'b0;
+        rom[65536+16'he000]=8'ha3;
+        rom[65536+16'hd000]=8'ha4;
         pause_request=1;start_machine();
         if($test$plusargs("ONLY_DMA")) dma_program();
         else if($test$plusargs("ONLY_KERNELS")) begin real_cpu_kernel();native_write_kernel();load_kernel();dma_program();end

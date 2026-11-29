@@ -13,6 +13,28 @@ module tb_apple_iigs_smartport;
     reg load_rom_we=0;reg [11:0] load_rom_addr=0;reg [7:0] load_rom_data=0;
     hdd #(.EXTERNAL_BUS(1)) dut(.load_rom_clk(CLK_14M),.*);
     integer dma_bytes=0;reg [23:0] expected_address=0;reg checking_read=0;
+    reg [23:0] dma_base=0;
+    reg dma_extended=0;
+    reg [23:0] reference_address;
+    // Compare against the former base-plus-sector-offset bus at every edge,
+    // including ACK waits, inactive phi0 phases and the sector wrap.
+    always @(posedge CLK_14M)begin
+        if(RESET)begin dma_base=0;dma_extended=0;end
+        else if(phi0 && dut.dma_state==dut.ST_IDLE && DEVICE_SELECT && RD && A[3:0]==0)begin
+            if(dut.unit_valid && dut.current_unit_mounted &&
+               (dut.reg_command[5:0]==1 || dut.reg_command[5:0]==2) &&
+               dut.block_number<dut.current_size &&
+               !(dut.reg_command[7] && {dut.reg_mem_bank,dut.reg_mem_h,dut.reg_mem_l}>24'hfffe00) &&
+               !(dut.reg_command[5:0]==2 && dut.current_unit_protect))begin
+                dma_extended=dut.reg_command[7];
+                dma_base={dma_extended ? dut.reg_mem_bank : DMA_BANK,dut.reg_mem_h,dut.reg_mem_l};
+            end
+        end
+        #1;
+        reference_address=dma_base+{15'd0,dut.a2_ram_addr};
+        if(!dma_extended)reference_address[23:16]=dma_base[23:16];
+        if(DMA_ADDR!==reference_address)$fatal(1,"DMA address %x expected %x",DMA_ADDR,reference_address);
+    end
     always @(posedge CLK_14M)if(!RESET && DMA && DMA_WE && phi0)begin
         if(!checking_read || DMA_ADDR!==expected_address+dma_bytes || D_OUT!==((dma_bytes*11+3)&255))
             $fatal(1,"DMA read byte%0d addr=%x expected=%x data=%x",dma_bytes,DMA_ADDR,expected_address+dma_bytes,D_OUT);
@@ -86,6 +108,11 @@ module tb_apple_iigs_smartport;
         setup(8'hc1,1,0,24'hfffe01);execute();read_reg(1,8'h22);
         if(DMA || sd_rd || sd_wr)$fatal(1,"24-bit buffer overflow wrapped into RAM");
         $display("PASS: read/write I/O failures, offline, protection,bad block and invalid unit/command");
+        setup(2,8'hf0,1,24'h00fff0);DMA_BANK=8'h06;execute();
+        DMA_BANK=8'h09;
+        for(integer i=0;i<520 && sd_wr==0;i=i+1)cycle_dma();
+        if(sd_wr!==2 || DMA_ADDR!==24'h06fff0)$fatal(1,"legacy sector wrap/base");
+        complete(1,0);drain();read_reg(1,0);
         setup(1,8'hf0,1,24'h007f80);DMA_BANK=8'h06;execute();
         if(sd_rd!==2 || DMA_ADDR!==24'h067f80)$fatal(1,"legacy unit/bank compatibility");
         RESET=1;idle(2);RESET=0;idle(2);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Measure production GS adapter execution at seven host rates and software100%."""
+"""Measure production GS adapter execution at eight host rates and software100%."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import sys
 from test_apple_iigs_ports import machine_sources
 
 ROOT=Path(__file__).resolve().parents[1]
-PRIMARY_HZ=57272728
+PRIMARY_HZ=100227273
 # A 2-tick NTSC line stretch every912 native ticks costs about0.22%.
 # 0.5% also bounds finite-window phase rounding, without masking cache stalls.
 RATE_TOLERANCE=0.005
@@ -66,14 +66,14 @@ def main() -> int:
     pattern=r"MEASURE speed=(\d+) primary_ticks=(\d+) cpu_advances=(\d+) iterations=(\d+) cache_misses=(\d+) cache_hits=(\d+) cache_wait_ticks=(\d+) software_max=(\d+) cache_bypass=(\d+) memory_reads=(\d+)"
     keys=("speed","primary_ticks","cpu_advances","iterations","cache_misses","cache_hits","cache_wait_ticks","software_max","cache_bypass","memory_reads")
     measurements=[dict(zip(keys,map(int,match))) for match in re.findall(pattern,output)]
-    expected=[6] if args.bypass_only else list(range(7))+[6,6]
+    expected=[7] if args.bypass_only else list(range(8))+[7,7]
     if [m["speed"] for m in measurements]!=expected or output.count("PASS:")!=len(expected):
         raise ValueError("Acceleration test did not complete selected speeds/software maximum/cache bypass")
     if hashes()!=before:raise ValueError("Production or test sources changed during acceleration test")
     previous=0.0
     for measure in measurements:
         speed=measure["speed"]
-        measure["nominal_hz"]=PRIMARY_HZ/((20,16,12,8,4,2,1)[speed])
+        measure["nominal_hz"]=(57272728/((20,16,12,8,4,2,1)[speed]) if speed<7 else PRIMARY_HZ)
         measure["measured_hz"]=measure["cpu_advances"]*PRIMARY_HZ/measure["primary_ticks"]
         measure["nominal_fraction"]=measure["measured_hz"]/measure["nominal_hz"]
         measure["relative_to_native"]=measure["measured_hz"]/(measurements[0]["cpu_advances"]*PRIMARY_HZ/measurements[0]["primary_ticks"])
@@ -86,13 +86,13 @@ def main() -> int:
     (build/"validation.json").write_text(json.dumps({"schema_version":1,"files":before,
         "hdd_rom_sha256":hashlib.sha256(data).hexdigest(),"primary_hz":PRIMARY_HZ,
         "rate_tolerance":RATE_TOLERANCE,"measurements":measurements,
-        "checks":["production adapter runtime configuration0..6 and software100% maximum","normal ZipGS delay defaults; IRQs enabled by CLI",
+        "checks":["production adapter runtime configuration 0..7 and software 100% maximum","normal ZipGS delay defaults; IRQs enabled by CLI",
             "16384 native 16-bit loop iterations;256 warmup iterations excluded",
             "145151 accepted CPU advances measured for every setting","zero cache misses in measured loop",
-            "strict rate ordering and primary divide-by20/16/12/8/4/2/1 within0.5%",
+            "strict rate ordering and all eight selected speeds within 0.5%",
             "exact final CPU registers and native long RAM store"],
         "limits":["Synthetic register-only warm-ROM workload; excludes setup, cache misses, I/O and final store.",
-            "57.272728 MHz nominal primary clock; physical oscillator and hardware performance not measured.",
+            "100.227273 MHz nominal primary clock; physical oscillator and hardware performance not measured.",
             "Normal IRQ delay deliberately restores native speed with I=1; this fixture executes CLI."]},indent=2)+"\n")
     print(output.strip())
     for m in measurements:

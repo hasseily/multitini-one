@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 
+from test_apple_iigs_cpu import production_cpu_sources
+
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -23,9 +25,7 @@ def main() -> int:
     if not build.is_relative_to(ROOT/"build"):
         raise ValueError("test output must stay under the repository build directory")
     build.mkdir(parents=True,exist_ok=True)
-    cpu=ROOT/"third_party/apple-iigs/upstream/rtl/65C816"
-    sources=[cpu/"P65C816_pkg.sv"]+sorted(p for p in cpu.glob("*") if p.suffix in (".sv",".v") and p.name not in ("P65C816_pkg.sv","P65C816.sv","mcode.sv"))
-    sources += [ROOT/"hdl/core/apple_iigs/ports"/name for name in ("P65C816.sv","mcode.sv")]
+    sources = production_cpu_sources()
     sources += [ROOT/"hdl/sim/tb_apple_iigs_interrupts.sv"]
     inputs=sources+[Path(__file__).resolve()]
     def hashes():

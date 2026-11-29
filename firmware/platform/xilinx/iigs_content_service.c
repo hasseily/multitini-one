@@ -39,7 +39,7 @@ static uint8_t raw_header[MT_IIGS_FLOPPY_HEADER_BYTES],staged_sector[512];
 static char remembered[MT_IIGS_DRIVE_COUNT][GS_NAME];
 static mt_iigs_config_t config;
 static uint16_t mouse_sensitivity;
-static uint32_t speed_mask;
+static uint32_t accel_caps;
 static uint32_t next_generation, pram_generation, seen_id, seen_generation;
 static uint32_t completion_id, completion_status, completion_blocks, completion_generation;
 static unsigned completion_slot;
@@ -658,13 +658,13 @@ void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_lin
      * configuration below replaces this default, including an explicit On. */
     config=(mt_iigs_config_t){1U,0U,0U,UINT8_C(0x10),0U,0U};
     mouse_sensitivity=100U;
-    speed_mask=MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
+    accel_caps=MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
     if(link!=NULL && link->read32!=NULL) {
         const uint32_t abi=link->read32(link->context,MT_REG_ABI_VERSION);
         if((abi>>16U)==MT_ABI_MAJOR && (abi&UINT32_C(0xffff))>=MT_IIGS_ACCEL_MIN_ABI_MINOR) {
             const uint32_t caps=link->read32(link->context,MT_REG_IIGS_ACCEL_CAPS);
             if((caps&MT_IIGS_ACCEL_CAPS_VALID)!=0U) {
-                speed_mask=(caps&MT_IIGS_ACCEL_SPEED_MASK)|UINT32_C(1);
+                accel_caps=caps|UINT32_C(1);
                 media_target_drain_supported=(caps&MT_IIGS_MEDIA_TARGET_DRAIN_SUPPORTED)!=0U;
                 fast_floppy_supported=(caps&MT_IIGS_FAST_FLOPPY_SUPPORTED)!=0U;
             }
@@ -683,7 +683,7 @@ void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_lin
     memcpy(rom_root+parent_length,"/roms",6U);
     memcpy(root,content_root,strlen(content_root)+1U); settings_load();
     /* Clamp a saved faster setting to the image's advertised speed range. */
-    while(config.speed!=0U && (speed_mask&(UINT32_C(1)<<config.speed))==0U)--config.speed;
+    while(config.speed!=0U && (accel_caps&(UINT32_C(1)<<config.speed))==0U)--config.speed;
 }
 static int load_rom(const char *name,uint8_t kind,size_t bytes)
 {
@@ -772,7 +772,7 @@ int iigs_content_service_configure(const mt_iigs_config_t *candidate)
         return fail("Unsupported Apple IIgs configuration");
     mt_iigs_config_t next=*candidate;
     normalize_config(&next);
-    if((speed_mask&(UINT32_C(1)<<next.speed))==0U)return fail("Unsupported Apple IIgs configuration");
+    if((accel_caps&(UINT32_C(1)<<next.speed))==0U)return fail("Unsupported Apple IIgs configuration");
     const mt_iigs_config_t previous=config;
     const bool fast_changed=((previous.flags^next.flags)&MT_IIGS_FLAG_FAST_FLOPPY)!=0U;
     if(fast_changed && !fast_floppy_supported)return fail("Update IIgs core for Fast floppy");
@@ -795,7 +795,8 @@ int iigs_content_service_set_mouse_sensitivity(uint16_t percent)
     if(settings_save()!=0) { mouse_sensitivity=previous; return -1; }
     return 0;
 }
-uint32_t iigs_content_service_speed_mask(void) { return speed_mask; }
+uint32_t iigs_content_service_accel_caps(void) { return accel_caps; }
+uint32_t iigs_content_service_speed_mask(void) { return accel_caps&MT_IIGS_ACCEL_SPEED_MASK; }
 bool iigs_content_service_fast_floppy_supported(void) { return fast_floppy_supported; }
 void iigs_content_service_set_timestamp(uint32_t timestamp) { config.timestamp=timestamp; }
 const char *iigs_content_service_name(unsigned d) { return d<MT_IIGS_DRIVE_COUNT && drives[d].mounted ? drives[d].name:NULL; }

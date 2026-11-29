@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Measure real production CPU execution through the normal ZipGS speed path.
 // Original synthetic native program; assembled licensed HDD ROM is auxiliary.
 module tb_gs_acceleration;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,6 +27,7 @@ module tb_gs_acceleration;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
+    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -95,6 +96,26 @@ module tb_gs_acceleration;
             end
         end
     end
+    // Independently tabulated installed 5x rates for the sixteen CDA DSWR
+    // settings, 100% down through 6.25%.
+    localparam logic [2:0] DSWR_CODE[16]='{7,6,6,6,6,6,6,5,5,5,5,5,4,4,3,2};
+    reg [15:0] dswr_seen=0;
+    reg dswr_pending=0;
+    reg [3:0] dswr_nibble;
+    always @(posedge dut.clk14) begin
+        if(dut.machine_reset)begin dswr_seen<=0;dswr_pending<=0;end
+        else begin
+            if(dswr_pending && (dut.machine_i.zipgs.speed_reg!==DSWR_CODE[dswr_nibble] ||
+                               dut.machine_i.zipgs.sp!==dswr_nibble))
+                $fatal(1,"CDA DSWR %h speed or readback nibble mismatch",dswr_nibble);
+            dswr_pending<=dut.machine_i.zipgs.wr_stb && dut.machine_i.zipgs.wr_addr==5 && dut.machine_i.zip_unlocked;
+            if(dut.machine_i.zipgs.wr_stb && dut.machine_i.zipgs.wr_addr==5 && dut.machine_i.zip_unlocked)begin
+                if(dut.machine_i.zipgs.wr_data!==dut.machine_i.dout)$fatal(1,"CDA write byte mismatch");
+                dswr_nibble<=dut.machine_i.zipgs.wr_data[7:4];
+                dswr_seen[dut.machine_i.zipgs.wr_data[7:4]]<=1;
+            end
+        end
+    end
     task emit(input [7:0] value);begin rom[cursor]=value;cursor=cursor+1;end endtask
     task program_rom;
         begin
@@ -105,6 +126,7 @@ module tb_gs_acceleration;
             if(software_max)begin
                 emit(8'ha9);emit(8'h50);
                 repeat(4)begin emit(8'h8d);emit(8'h5a);emit(8'hc0);end
+                emit(8'h20);emit(0);emit(8'he2); // Exercise every CDA percentage at $E200.
                 emit(8'ha9);emit(0);emit(8'h8d);emit(8'h5d);emit(8'hc0);
                 emit(8'h8d);emit(8'h5b);emit(8'hc0); // Software100% uses installed maximum.
                 if(cache_bypass)begin emit(8'ha9);emit(8'hf7);emit(8'h8d);emit(8'h59);emit(8'hc0);end
@@ -119,6 +141,13 @@ module tb_gs_acceleration;
             emit(8'h1a);emit(8'hc8);emit(8'hca);emit(8'hd0);emit(8'hfb); // INC A; INY; DEX; BNE.
             emit(8'h8f);emit(0);emit(0);emit(2); // Exact final long RAM store.
             emit(8'hdb); // STP.
+            cursor=122880+512;
+            emit(8'ha2);emit(15);             // LDX #15
+            emit(8'h8a);repeat(4)emit(8'h0a); // TXA; ASL four times
+            emit(8'h8d);emit(8'h5d);emit(8'hc0);
+            emit(8'had);emit(8'h5a);emit(8'hc0); // Read the CDA timer/speed register.
+            emit(8'hca);emit(8'h10);emit(8'hf2);  // DEX; BPL back to TXA
+            emit(8'h60);
         end
     endtask
     task packet(input [7:0] kind,input integer size,input integer speed);
@@ -138,7 +167,7 @@ module tb_gs_acceleration;
     endtask
     task start_machine(input integer speed);
         begin
-            @(negedge core_clk);reset=1;core_reset_request=1;measuring=0;measured=0;current_speed=software_max ? 6 : speed;
+            @(negedge core_clk);reset=1;core_reset_request=1;measuring=0;measured=0;current_speed=software_max ? 7 : speed;
             memory[24'h020000>>3]=0;
             repeat(20)@(negedge core_clk);reset=0;
             program_rom();packet(8'h43,16,speed);packet(8'h41,131072,0);
@@ -151,7 +180,7 @@ module tb_gs_acceleration;
         integer polls;
         begin
             polls=0;
-            while(!dut.machine_i.cpu.STPExec && polls<5000000)begin @(negedge core_clk);polls=polls+1;end
+            while(!dut.machine_i.cpu.STPExec && polls<7500000)begin @(negedge core_clk);polls=polls+1;end
             if(!dut.machine_i.cpu.STPExec || !measured || load_error)
                 $fatal(1,"accelerated CPU failed to stop: speed=%0d PC=%x X=%x measured=%0d",current_speed,
                     dut.machine_i.cpu.PC,dut.machine_i.cpu.X,measured);
@@ -165,6 +194,7 @@ module tb_gs_acceleration;
                 $fatal(1,"accelerated native loop final state incorrect A=%x X=%x Y=%x P=%x SP=%x PC=%x RAM=%x",
                     dut.machine_i.cpu.A,dut.machine_i.cpu.X,dut.machine_i.cpu.Y,dut.machine_i.cpu.P,dut.machine_i.cpu.SP,
                     dut.machine_i.cpu.PC,memory[24'h020000>>3]);
+            if(software_max && dswr_seen!==16'hffff)$fatal(1,"CDA settings missing: %h",dswr_seen);
             $display("PASS: accelerated native loop speed=%0d exact registers and RAM",current_speed);
         end
     endtask
@@ -172,7 +202,7 @@ module tb_gs_acceleration;
         if(!$value$plusargs("HDD_ROM=%s",rom_path))$fatal(1,"licensed HDD ROM fixture required");
         $readmemh(rom_path,hdd_rom);
         if(!$test$plusargs("BYPASS_ONLY"))begin
-            for(integer speed=0;speed<7;speed=speed+1)begin start_machine(speed);wait_stopped();end
+            for(integer speed=0;speed<8;speed=speed+1)begin start_machine(speed);wait_stopped();end
             software_max=1;start_machine(3);wait_stopped();
         end
         software_max=1;cache_bypass=1;start_machine(6);wait_stopped();

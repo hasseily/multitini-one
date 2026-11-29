@@ -18,6 +18,23 @@ PIN="c5f9c8b32c7d9a207340df6960571bbda252c8fa"
 REGISTERS=("pc","s","p","a","x","y","dbr","d","pbr","e")
 DEFAULT_OPS=("08","22","28","40","69","6b","cb","db","e9")
 
+def production_cpu_sources() -> list[Path]:
+    hdl = ROOT / "hdl"
+    upstream = ROOT / "third_party/apple-iigs/upstream/rtl/65C816"
+    ports = hdl / "core/apple_iigs/ports"
+    cpu_modules = {path.stem for path in upstream.iterdir() if path.suffix in (".sv", ".v")}
+    sources = []
+    section = ""
+    for row in (hdl / "hdl_sources.txt").read_text().splitlines():
+        row = row.partition("#")[0].strip()
+        if row.startswith("["):
+            section = row
+        elif row and section == "[apple_iigs]":
+            path = (hdl / row.partition("|")[0].strip()).resolve()
+            if path.parent == upstream or (path.parent == ports and path.stem in cpu_modules):
+                sources.append(path)
+    return sources
+
 def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vectors",type=Path,default=ROOT/"build/65816-single-step")
@@ -95,8 +112,7 @@ def main() -> int:
     runtime=Path(os.environ.get("MULTITINI_UCRT_BIN","C:/msys64/ucrt64/bin"))
     env=os.environ.copy();env["PATH"]=str(runtime)+os.pathsep+env.get("PATH","")
     env["VERILATOR_ROOT"]=(runtime.parent/"share/verilator").as_posix()
-    cpu=ROOT/"third_party/apple-iigs/upstream/rtl/65C816"
-    sources=[cpu/"P65C816_pkg.sv"]+sorted(path for path in cpu.glob("*") if path.suffix in (".sv",".v") and path.name not in ("P65C816_pkg.sv","P65C816.sv","mcode.sv","adder4.v"))+[ROOT/"hdl/core/apple_iigs/ports/P65C816.sv",ROOT/"hdl/core/apple_iigs/ports/mcode.sv",ROOT/"hdl/core/apple_iigs/ports/adder4.sv"]
+    sources=production_cpu_sources()
     directory=build/"model";executable=directory/"cpu-tests.exe"
     model_inputs={path.relative_to(ROOT).as_posix():hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in sources+[ROOT/"hdl/sim/apple_iigs_single_step.cpp",policy_path,Path(__file__).resolve()]}
@@ -108,7 +124,7 @@ def main() -> int:
         if result.returncode:print(text[-12000:]);raise ValueError(f"65816 {stage} failed: {log}")
         return text
     if not executable.is_file() or not stamp.is_file() or json.loads(stamp.read_text())!=model_inputs:
-        run([runtime/"verilator_bin.exe","--cc","--public-flat-rw","--top-module","P65C816","--Mdir",directory,"-Wno-fatal",*sources],"generate")
+        run([runtime/"verilator_bin.exe","-GSPLIT_READ=1","--cc","--public-flat-rw","--top-module","P65C816","--Mdir",directory,"-Wno-fatal",*sources],"generate")
         include=runtime.parent/"share/verilator/include"
         run([runtime/"g++.exe","-std=c++20","-O2","-pthread","-DVL_TIME_CONTEXT","-I"+str(include),"-I"+str(include/"vltstd"),"-I"+str(directory),
              *sorted(directory.glob("*.cpp")),ROOT/"hdl/sim/apple_iigs_single_step.cpp",

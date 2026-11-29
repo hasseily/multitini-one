@@ -19,9 +19,28 @@ module tb_apple_iigs_ports;
     reg [7:0] pram_addr=0,pram_data=0;
     reg pram_write=0;
     wire [7:0] pram_q;
-    prtc rtc(.CLK_14M(clk),.cen(1'b0),.reset(1'b1),.addr(1'b0),.timestamp(33'b0),.din(8'b0),
-        .dout(),.onesecond_irq(),.qtrsecond_irq(),.rw(1'b1),.strobe(1'b0),
+    reg rtc_reset=1,rtc_addr=0,rtc_rw=1,rtc_strobe=0;
+    reg [7:0] rtc_din=0;
+    wire [7:0] rtc_dout;
+    reg [7:0] expected_pram[0:255];
+    prtc rtc(.CLK_14M(clk),.cen(1'b1),.reset(rtc_reset),.addr(rtc_addr),.timestamp(33'b0),.din(rtc_din),
+        .dout(rtc_dout),.onesecond_irq(),.qtrsecond_irq(),.rw(rtc_rw),.strobe(rtc_strobe),
         .bk_addr(pram_addr),.bk_wr(pram_write),.bk_data(pram_data),.bk_q(pram_q));
+
+    task automatic rtc_write(input bit control, input logic [7:0] data);
+        @(negedge clk);
+        rtc_addr=control; rtc_rw=0; rtc_din=data; rtc_strobe=1;
+        @(posedge clk); #1;
+        rtc_strobe=0; rtc_rw=1;
+    endtask
+
+    task automatic select_pram(input logic [7:0] address);
+        rtc_write(0, {5'b00111,address[7:5]});
+        rtc_write(1, 8'h80);
+        rtc_write(0, {1'b0,address[4:0],2'b00});
+        rtc_write(1, 8'h80);
+    endtask
+
     initial begin
         #1;
         if (qa!==0 || qb!==0) $fatal(1,"BRAM zero initialization");
@@ -62,8 +81,41 @@ module tb_apple_iigs_ports;
         @(negedge clk); pram_addr=8'h42;pram_data=8'hCD;pram_write=1;
         @(posedge clk); #1;
         if(pram_q!==8'hCD) $fatal(1,"Runtime PRAM backup restore");
-        @(negedge clk); pram_write=0;
-        $display("PASS: IIgs inferred RAM latency/enables/write-first, runtime ROM and blank/restored PRAM");
+        pram_write=0; rtc_reset=0;
+        for (integer i=0; i<256; i=i+1) expected_pram[i]=0;
+        expected_pram[8'h42]=8'hCD;
+
+        for (integer i=0; i<256; i=i+1) begin
+            select_pram(i[7:0]);
+            rtc_write(0, i[7:0] ^ 8'h3C);
+            pram_addr=i[0] ? i[7:0] : ~i[7:0];
+            pram_data=i[7:0] ^ 8'hA5; pram_write=1;
+            rtc_write(1, 8'h80);
+            pram_write=0;
+            expected_pram[i]=i[7:0] ^ 8'h3C;
+            expected_pram[pram_addr]=pram_data;
+            if (pram_q!==expected_pram[pram_addr]) $fatal(1,"PRAM backup write at %h",pram_addr);
+            pram_addr=i[7:0]; #1;
+            if (pram_q!==expected_pram[i]) $fatal(1,"Concurrent PRAM writes at %h",pram_addr);
+        end
+
+        for (integer i=0; i<256; i=i+1) begin
+            select_pram(i[7:0]);
+            pram_addr=i[7:0]; pram_data=~expected_pram[i]; pram_write=1;
+            rtc_write(1, 8'hC0);
+            pram_write=0; rtc_addr=0; #1;
+            if (rtc_dout!==expected_pram[i]) $fatal(1,"Guest PRAM read sampled wrong byte at %h",pram_addr);
+            if (pram_q!==pram_data) $fatal(1,"Backup read after concurrent guest read at %h",pram_addr);
+            expected_pram[i]=pram_data;
+        end
+
+        rtc_reset=1;
+        @(posedge clk); #1;
+        for (integer i=0; i<256; i=i+1) begin
+            pram_addr=i[7:0]; #1;
+            if (pram_q!==expected_pram[i]) $fatal(1,"PRAM changed at reset at %h",pram_addr);
+        end
+        $display("PASS: IIgs inferred RAM, runtime ROM, PRAM persistence and simultaneous guest/backup accesses");
         $finish;
     end
     initial begin #100000; $fatal(1,"timeout"); end

@@ -3,21 +3,27 @@
 module BUFG(input wire I,output wire O);assign O=I;endmodule
 module tb_apple_iigs_native_clock;
     reg core_clk=0,reset=1;
-    always #8.730 core_clk=~core_clk;
-    wire [1:0] phase;
-    reg [1:0] reference_phase=0;
+    always #4.989 core_clk=~core_clk;
+    wire [2:0] phase;
+    reg [2:0] reference_phase=0;
     reg original_divider=0;
     reg [11:0] reset_count=12'hfff;
     reg native_reset=1;
     wire candidate;
     wire unused_clk28;
-    native_clock_extracted dut(.core_clk(core_clk),.reset(reset),.clk14(candidate),.clk28(unused_clk28),.phase_value(phase));
+    reg clk28_source=0;
+    always #17.460 clk28_source=~clk28_source;
+    always @(clk28_source) begin
+        #0.002;
+        if(unused_clk28!==clk28_source)$fatal(1,"reserved 28 MHz clock did not follow its MMCM source");
+    end
+    native_clock_extracted dut(.core_clk(core_clk),.clk28_source(clk28_source),.reset(reset),.clk14(candidate),.clk28(unused_clk28),.phase_value(phase));
     always @(posedge core_clk)begin
         if(reset)begin reference_phase<=0;original_divider<=0;reset_count<=12'hfff;end
         else begin
-            reference_phase<=reference_phase+1'b1;
-            original_divider<=(reference_phase==3 || reference_phase==0);
-            if(reset_count!=0)reset_count<=reset_count-1'b1;
+            reference_phase<=reference_phase==6 ? 0 : reference_phase+1'b1;
+            original_divider<=(reference_phase==6 || reference_phase<2);
+            if(reset_count!=0 && !reference_phase[0])reset_count<=reset_count-1'b1;
         end
     end
     always @(posedge core_clk or posedge reset)begin
@@ -40,12 +46,12 @@ module tb_apple_iigs_native_clock;
     end
     always @(negedge candidate)begin
         if(candidate_rise>=0)begin
-            if($realtime-candidate_rise<8.729 || $realtime-candidate_rise>8.731)
+            if($realtime-candidate_rise<4.988 || $realtime-candidate_rise>4.990)
                 $fatal(1,"candidate pulse width changed: %0t",$realtime-candidate_rise);
             pulse_checks++;
         end
     end
-    reg [1:0] sampled_phase;
+    reg [2:0] sampled_phase;
     reg sampled_reset,sampled_native_reset;
     integer previous_original,previous_candidate;
     always @(posedge core_clk)begin
@@ -56,10 +62,10 @@ module tb_apple_iigs_native_clock;
         if(!sampled_reset && !sampled_native_reset)begin
             if((original_edges-previous_original)!=(candidate_edges-previous_candidate))
                 $fatal(1,"live edge mismatch phase=%0d original=%0d candidate=%0d",sampled_phase,original_edges-previous_original,candidate_edges-previous_candidate);
-            if((candidate_edges-previous_candidate)!=(sampled_phase==3))
-                $fatal(1,"candidate native positive edge was not phase3");
-            if(sampled_phase==3 && (candidate_rise-original_rise < -0.001 || candidate_rise-original_rise > 0.002))
-                $fatal(1,"native edge does not align with primary phase3");
+            if((candidate_edges-previous_candidate)!=(sampled_phase==6))
+                $fatal(1,"candidate native positive edge was not phase6");
+            if(sampled_phase==6 && (candidate_rise-original_rise < -0.001 || candidate_rise-original_rise > 0.002))
+                $fatal(1,"native edge does not align with primary phase6");
             live_comparisons++;
         end
     end
@@ -68,7 +74,7 @@ module tb_apple_iigs_native_clock;
         begin
             epoch_original=0;epoch_candidate=0;
             @(negedge core_clk);reset=0;
-            repeat(4204)@(negedge core_clk);
+            repeat(7357)@(negedge core_clk);
             if(native_reset)$fatal(1,"native reset did not release");
             // Current divider has one reset-release phase0 edge. The SYNC
             // gate omits only this edge while native reset remains asserted.
@@ -82,7 +88,7 @@ module tb_apple_iigs_native_clock;
     initial begin
         repeat(3)@(negedge core_clk);
         release_and_check();
-        for(selected=0;selected<4;selected++)begin
+        for(selected=0;selected<7;selected++)begin
             while(phase!=selected)@(negedge core_clk);
             reset=1;
             repeat(3)@(negedge core_clk);
@@ -91,7 +97,7 @@ module tb_apple_iigs_native_clock;
         #1;
         if(original_live_edges!=candidate_live_edges || live_comparisons<500 || pulse_checks<5000)
             $fatal(1,"edge/pulse coverage incomplete");
-        $display("PASS: phase3 positive edges match after held reset; original startup phase0 edge explicitly omitted");
+        $display("PASS: phase6 positive edges match after held reset; original startup phase0 edge explicitly omitted");
         $display("CLOCK_SUMMARY reset_tests=%0d startup_omissions=%0d live_edges=%0d live_comparisons=%0d pulse_width_checks=%0d",reset_tests,omitted_startup,candidate_live_edges,live_comparisons,pulse_checks);
         $finish;
     end
