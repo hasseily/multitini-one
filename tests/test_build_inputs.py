@@ -401,7 +401,7 @@ class BuildInputTests(unittest.TestCase):
         self.assertIn("set_property CONFIG.ASSOCIATED_RESET {c64_aresetn} $c64_clk", other)
         self.assertNotIn("S_AXI_HP2_0", other.split("$control_clk", 1)[1])
 
-        self.assertIn('set machine_native_output [expr {$machine eq "C64" ? "clk_out2" : "clk_out1"}]', script)
+        self.assertIn('set machine_native_output [expr {$machine in {C64 APPLE_IIGS} ? "clk_out2" : "clk_out1"}]', script)
         self.assertIn(
             'if {$machine in {C64 APPLE_IIGS AMIGA}} {\n'
             '    connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] [get_bd_pins $ps/S_AXI_HP2_ACLK]\n'

@@ -150,11 +150,13 @@ int main(void)
     assert(mt_iigs_config_valid(&c));mt_iigs_config_encode(&c,wire);
     assert(wire[3]==UINT8_C(0x88));
     c.speed=5U; assert(mt_iigs_config_valid(&c));c.speed=6U;assert(mt_iigs_config_valid(&c));
-    c.speed=7U; assert(!mt_iigs_config_valid(&c));
+    c.speed=7U; assert(mt_iigs_config_valid(&c));mt_iigs_config_encode(&c,wire);assert(wire[1]==7U);
+    c.speed=8U; assert(!mt_iigs_config_valid(&c));
     assert(mt_iigs_next_speed(4U,MT_IIGS_ACCEL_LEGACY_SPEED_MASK)==0U);
     assert(mt_iigs_next_speed(4U,MT_IIGS_ACCEL_SPEED_MASK)==5U);
     assert(mt_iigs_next_speed(5U,MT_IIGS_ACCEL_SPEED_MASK)==6U);
-    assert(mt_iigs_next_speed(6U,MT_IIGS_ACCEL_SPEED_MASK)==0U);
+    assert(mt_iigs_next_speed(6U,UINT32_C(0x7f))==0U);
+    assert(mt_iigs_next_speed(6U,MT_IIGS_ACCEL_SPEED_MASK)==7U && mt_iigs_next_speed(7U,MT_IIGS_ACCEL_SPEED_MASK)==0U);
     assert(mt_iigs_next_speed(0U,UINT32_C(0x21))==5U && mt_iigs_next_speed(5U,UINT32_C(0x21))==0U);
     assert(mt_iigs_next_speed(4U,0U)==0U);
     mt_core_frontend_t frontend; mt_menu_view_t view={0};
@@ -189,10 +191,15 @@ int main(void)
     assert(strcmp(view.core_options[8].value,"Off")==0);
     assert(strcmp(view.core_options[4].value,"On")==0 && strcmp(view.core_options[5].value,"On")==0 &&
         strcmp(view.core_options[6].value,"On")==0 && strcmp(view.core_options[7].value,"Off")==0);
-    state.iigs_speed_mask=MT_IIGS_ACCEL_SPEED_MASK;state.iigs_config.speed=5U;
+    state.iigs_accel_caps=MT_IIGS_ACCEL_SPEED_MASK;state.iigs_config.speed=5U;
     mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"28.6 MHz")==0);
     state.iigs_config.speed=6U;mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"57.3 MHz")==0);
-    state.iigs_speed_mask=MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
+    state.iigs_config.speed=7U;mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"85.9 MHz")==0);
+    state.iigs_accel_caps|=MT_IIGS_ACCEL_100_MHZ;
+    mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"100.2 MHz")==0);
+    state.iigs_accel_caps=MT_IIGS_ACCEL_SPEED_MASK|MT_IIGS_ACCEL_71_MHZ;
+    mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"71.6 MHz")==0);
+    state.iigs_accel_caps=UINT32_C(0x7f)|MT_IIGS_ACCEL_100_MHZ;
     mt_core_frontend_apply(&frontend,&state,&view);assert(strcmp(view.core_options[0].value,"Unavailable")==0);
     assert(view.media_items[3].argument==3U && view.media_items[3].action==MT_MENU_ACTION_BROWSE_IIGS_DRIVE);
     assert(mt_core_frontend_accepts_content(MT_IIGS_CORE_ID,MT_MENU_BROWSER_DRIVE8,MT_CONTENT_IIGS_HDD));

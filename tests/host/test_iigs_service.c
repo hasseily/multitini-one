@@ -518,8 +518,11 @@ static void test_speed_capability(void)
     regs[MT_REG_IIGS_ACCEL_CAPS/4U]=TEST_IIGS_CAPS;
     iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
     assert(iigs_content_service_speed_mask()==MT_IIGS_ACCEL_SPEED_MASK);
-    c=*iigs_content_service_config();c.speed=6U;
+    c=*iigs_content_service_config();c.speed=7U;
     assert(iigs_content_service_configure(&c)==0);
+    regs[MT_REG_IIGS_ACCEL_CAPS/4U]=MT_IIGS_ACCEL_CAPS_VALID|UINT32_C(0x7f);
+    iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+    assert(iigs_content_service_config()->speed==6U && iigs_content_service_configure(&c)!=0);
     /* Retained ABI21 images do not implement the new register. Saved settings
      * clamp to their actual legacy range without rejecting the settings file. */
     regs[MT_REG_ABI_VERSION/4U]=21U;
@@ -717,7 +720,8 @@ static void test_legacy_none_and_card_rollback(void)
     iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
     mt_iigs_config_t c=*iigs_content_service_config();c.speed=6U;
     assert(iigs_content_service_configure(&c)==0 && config_stream[1]==0U);
-    c.speed=7U;assert(iigs_content_service_configure(&c)!=0); /* Invalid wire values still fail. */
+    c.speed=7U;assert(iigs_content_service_configure(&c)==0 && config_stream[1]==0U);
+    c.speed=8U;assert(iigs_content_service_configure(&c)!=0); /* Invalid wire values still fail. */
 
     start_accelerated();(void)disk("boot.hdv");assert(iigs_content_service_mount(0U,"boot.hdv")==0);
     saved=file_find(TEST_MEDIA_ROOT "/gs-settings.bin",false);assert(saved!=NULL);

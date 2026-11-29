@@ -442,7 +442,7 @@ static void test_iigs_card_speed(void)
     mt_menu_view_t view = {0};
     state.core_id = MT_IIGS_CORE_ID;
     state.services_ready = true;
-    state.iigs_speed_mask = MT_IIGS_ACCEL_SPEED_MASK;
+    state.iigs_accel_caps = MT_IIGS_ACCEL_SPEED_MASK;
     state.iigs_config.speed = 6U;
     mt_core_frontend_apply(&frontend, &state, &view);
     check(view.core_options[0].enabled &&

@@ -110,14 +110,17 @@ advertise this contract. See [C64 expansions](../docs/C64_EXPANSIONS.md).
 ## IIgs installed capabilities
 
 ABI 0.22 adds read-only `IIGS_ACCEL_CAPS` at `0x0CC`. Bit 31 marks a valid
-IIgs capability; bits 6:0 advertise supported CPU speed codes. Bit 8 advertises
+IIgs capability. Bits 7:0 advertise supported CPU speed codes. Bit 8 advertises
 retained media requests across mount/eject and fresh-ID retry publication.
 Bit 9 (`MT_IIGS_FAST_FLOPPY_SUPPORTED`, `0x200`) permits configuration flags
 bit 7 (wire byte 3 bit 7): Fast floppy. It defaults Off. Changing it saves and
 ejects media under the old timing, then applies the new value while reset is
 asserted and remounts media. Firmware retains a saved On preference with an
 older image, disables its menu toggle and transmits the bit as zero.
-Other bits are zero. Other machine images return zero. Never read this register on older
+When bit 7 advertises speed code 7, bits 11:10 identify its frequency.
+Field values 0, 1 and 2 select 85.909091, 100.227273 and 71.590909 MHz
+respectively. Firmware displays "FPGA maximum" for the reserved value 3.
+Other machine images return zero. Never read this register on older
 ABIs; those IIgs images support the legacy mask `0x1F`.
 
 | Code | Fast-cycle target |
@@ -129,6 +132,7 @@ ABIs; those IIgs images support the legacy mask `0x1F`.
 | 4 | 14.318182 MHz |
 | 5 | 28.636364 MHz |
 | 6 | 57.272728 MHz |
+| 7 | Maximum advertised by the installed core (bits 11:10) |
 
 These are eligible cached CPU cycle rates; native peripheral access, cache
 misses, acknowledged writes and compatibility delays reduce application
