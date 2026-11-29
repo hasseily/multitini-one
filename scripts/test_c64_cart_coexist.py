@@ -40,7 +40,7 @@ def main():
             if path.suffix in ('.sv', '.v', '.vhd'):
                 sources.append(path)
     sources.append(ROOT / 'hdl/sim/tb_c64_cart_coexist.sv')
-    evidence = sources + [Path(__file__).resolve(), ROOT / 'scripts/run_native_tool.py', ROOT / 'hdl/hdl_sources.txt']
+    evidence = sources + [ROOT / 'hdl/sim/c64_adapter_test_ram.svh', Path(__file__).resolve(), ROOT / 'scripts/run_native_tool.py', ROOT / 'hdl/hdl_sources.txt']
     receipt = {'status': 'FAIL', 'source_sha256': {p.relative_to(ROOT).as_posix(): sha(p) for p in evidence},
                'cases': [], 'negative_controls': []}
     for path in evidence:
@@ -72,7 +72,7 @@ def main():
             sv = [p for p in sources if p.suffix != '.vhd']
             run(folder, 'imported', [vivado / 'xvlog.bat', '--nolog', '--sv', '--relax',
                                     *[snap(p) for p in sv if 'third_party' in p.parts]])
-            run(folder, 'local', [vivado / 'xvlog.bat', '--nolog', '--sv',
+            run(folder, 'local', [vivado / 'xvlog.bat', '--nolog', '--sv', '-i', out / 'sources/hdl/sim',
                                  *[snap(p) for p in sv if 'third_party' not in p.parts], wrapper])
             run(folder, 'vhdl', [vivado / 'xvhdl.bat', '--nolog', '--2008',
                                 *[snap(p) for p in sources if p.suffix == '.vhd']])
@@ -168,7 +168,7 @@ def main():
             'Streamed FC3 subtypes 0/1, Magic Desk, Epyx, CRT type 0 in 8K/16K/split-16K/Ultimax layouts and ROM-only CRT IDs 11/54/64/65/66/71/86/87; no private cartridge code or board acceptance claim.',
             'On PAL, Megabyter and TwoMegabyter each stream the full 2 MiB window and select all 256 register values; smaller images exercise mirroring on both standards.',
             'Delayed bounded memory responders model transactions; physical PSRAM/DDR timing and routed timing are separate gates.',
-            'Both video modes use functional 32MHz native/64MHz CPU clocks; no physical-frequency timing signoff.']
+            'Both video modes use functional 32 MHz native and 128 MHz CPU clocks.']
         receipt['status'] = 'PASS'
     except Exception as error:
         receipt['error'] = str(error)

@@ -3,12 +3,14 @@
 // Full adapter: actual T65/island/proxy, UCI, VIC/CIA, REU and REU cache.
 // Only ROM contents, host UCI buffer/operations and DDR responses are fixtures.
 module tb_c64_cart_coexist #(parameter integer NTSC=0);
+    `include "c64_adapter_test_ram.svh"
     reg clk=0,fastclk=0;
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #7.8125;clk=1;fastclk=1;
-        #7.8125;fastclk=0;
-        #7.8125;clk=0;fastclk=1;
-        #7.8125;fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #3.90625; fastclk=1; clk=(phase<2);
+            #3.90625; fastclk=0;
+        end
     end
     reg reset=1,pause_request=1,guest_reset=0,uci_config_epoch=0;
     reg [31:0] config_word=0;
@@ -655,8 +657,8 @@ module tb_c64_cart_coexist #(parameter integer NTSC=0);
         for(integer a=0;a<64;a++)begin
             if(mode==1)check(backing[256+a]===8'h60+a,"FC3 stash exact DDR bytes");
             else if(mode==2)check(backing[256+a]===8'h42,"FC3 mapped ROM stash exact DDR bytes");
-            else if(mode==3)check(dut.main_ram_i.main_high[a]===8'h80+a,"FC3 fetch writes RAM underneath ROM");
-            else check(dut.main_ram_i.main_low[16'h3000+a]===8'h80+a,"FC3 fetch exact C64 bytes");
+            else if(mode==3)check(read_test_ram(16'h8000+a)===8'h80+a,"FC3 fetch writes RAM underneath ROM");
+            else check(read_test_ram(16'h3000+a)===8'h80+a,"FC3 fetch exact C64 bytes");
         end
         check(dut.cart_loaded&&dut.loader_cart_id==3,"DMA preserves attached FC3");
         $display("CART_DMA PASS NTSC=%0d mode=%0d bytes=64 requests=%0d",NTSC,mode,requests);
@@ -670,7 +672,7 @@ module tb_c64_cart_coexist #(parameter integer NTSC=0);
         repeat(8)@(negedge clk);reset=0;
         for(integer kind=1;kind<=3;kind++)for(integer a=0;a<(kind==3?4096:8192);a++)
             send(kind,a,kind==3?4096:8192,kind==2?rom[a]:8'hea);
-        for(integer a=0;a<32768;a++)begin dut.main_ram_i.main_low[a]=8'h5a;dut.main_ram_i.main_high[a]=8'h5a;end
+        for(integer a=0;a<65536;a++)write_test_ram(a,8'h5a);
         for(integer a=0;a<1024;a++)dut.main_ram_i.colour[a]=4'h5;
         pause_request=0;repeat(20000)@(negedge clk);
         force dut.cpu_island_i.cpu_enable=0;
@@ -701,7 +703,7 @@ module tb_c64_cart_coexist #(parameter integer NTSC=0);
         guest_reset=1;repeat(32)@(negedge clk);guest_reset=0;
         repeat(512)@(negedge clk);active_state(3,"guest reset retains FC3 policy");
         video_idle();
-        for(integer a=0;a<64;a++)dut.main_ram_i.main_low[16'h3100+a]=8'h60+a;
+        for(integer a=0;a<64;a++)write_test_ram(16'h3100+a,8'h60+a);
         transfer(0);transfer(1);
         native_write(16'hdfff,8'h42);read_value(16'h8000,8'h42,"REU enabled preserves DFFF bank control");
         transfer(2);transfer(3);

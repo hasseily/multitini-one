@@ -18,7 +18,10 @@ def make_lane() -> str:
     wire [15:0] uci_ram_address=0,uci_peek_address=0,peek_address=0;
     wire [7:0] uci_ram_data=0;
 '''
-    memory=adapter[adapter.index('    multitini_c64_island_memory main_ram_i'):adapter.index('    assign proxy_native_data')]
+    # Keep the reset-sampled speed selection and native write reservation
+    # alongside the RAM instance, exactly as wired in the board adapter.
+    memory=adapter[adapter.index('    logic allow_high ='):adapter.index('    assign proxy_native_data')]
+    memory=memory.replace('cpu_config[19]', "1'b0").replace('reu_dma_write', 'dma_we')
     links=adapter[adapter.index('    assign proxy_native_data'):adapter.index('    multitini_c64_turbo_regs #')]
     links=links.replace('.diag_armed(cpu_config[19])','.diag_armed(1\'b0)')
     links=links.replace('ext_cs_vic && native_rd_override ? native_rd_data : ext_cpu_di','ext_cpu_di')

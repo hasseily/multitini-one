@@ -52,11 +52,11 @@ def main():
         snap=lambda s:out/'sources'/s.relative_to(ROOT)
         run('xvlog',['xvlog','--nolog','--sv',*[island if s.name=='multitini_c64_cpu_island.sv' else snap(s) for s in sv]])
         run('xvhdl',['xvhdl','--nolog','--2008',*[wrapper if s==vhdl[-1] else snap(s) for s in vhdl]])
-        run('xelab',['xelab','--nolog','--timescale','1ns/1ps','-s','island_cpu','tb_island_cpu'])
+        run('xelab',['xelab','--mt','off','--nolog','--timescale','1ns/1ps','-s','island_cpu','tb_island_cpu'])
         for mode in a.mode or [16,0,1,2,3,7,12,14,15]:
             if mode not in range(17):raise RuntimeError('mode must be 0..16 (16=exact)')
             case=out/f'mode-{mode:02d}';case.mkdir()
-            for name,data in {'memory':mem,'low':mem[:32768],'high':mem[32768:],'rom':mem[0xa000:0xc000]+mem[0xe000:],
+            for name,data in {'memory':mem,**{f'lane{i}':mem[i::4] for i in range(4)},'rom':mem[0xa000:0xc000]+mem[0xe000:],
                               'char':mem[0xd000:0xe000]}.items():
                 (out/f'{name}.hex').write_text(''.join(f'{b:02x}\n' for b in data))
             (out/'mode.txt').write_text(str(mode)+'\n')

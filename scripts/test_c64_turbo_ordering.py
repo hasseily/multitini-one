@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def make_lane(io2=False):
     lane=exact.make_lane()
     lane=lane.replace('input wire clk,fastclk,','input wire [31:0] test_config,\n     input wire clk,fastclk,',1)
+    lane=lane.replace("allow_high <= 1'b0;", "allow_high <= test_config[19];")
     constants="assign policy_turbo=0; assign policy_blocked=0; assign policy_badline=1;\n    assign policy_index=0; assign policy_c64u_top=0;"
     if lane.count(constants)!=1:raise ValueError('exact policy anchor')
     adapter=(ROOT/'hdl/core/c64/multitini_c64_adapter.sv').read_text()
@@ -86,7 +87,7 @@ def main():
     island=(cp/'multitini_c64_cpu_island.sv').read_text()
     declaration='    output wire [7:0] observe_cpu_di,\n'
     connection='        .debug_read(observe_cpu_di),\n'
-    instrumented=island.replace('    output wire nmi_ack,',declaration+'    output wire nmi_ack,',1).replace('    cpu_6510 cpu_i (','    cpu_6510 cpu_i (\n'+connection,1)
+    instrumented=island.replace('    output wire nmi_ack,',declaration+'    output wire nmi_ack,',1).replace('cpu_i (.port_enable','cpu_i (\n'+connection+'.port_enable',1)
     if instrumented.replace(declaration,'',1).replace('\n'+connection,'',1)!=island:raise ValueError('island observation changed body')
     (out/'island_observed.sv').write_text(instrumented)
     memory=bytearray(base.synthetic_memory())
@@ -162,7 +163,7 @@ def main():
         rows=list(csv.DictReader((out/'ordering_trace.csv').open(newline='')))
         mismatch=lambda row: row['native']!=row['accelerated']
         cases={(row['ntsc'],row['badline'],row['index'],row.get('ua','0')) for row in rows}
-        required=128 if io2 else 64
+        required=128 if io2 else 68
         if len(cases)!=required or len(rows)<required*100 or any(mismatch(row) for row in rows):raise RuntimeError('incomplete or unequal traces')
         mutant=dict(rows[len(rows)//2]);mutant['accelerated']=f"{int(mutant['accelerated'],16)^1:07x}"
         if not mismatch(mutant):raise RuntimeError('mutation negative control accepted')

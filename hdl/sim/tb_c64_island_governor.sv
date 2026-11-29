@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 `timescale 1ns/1ps
 module tb_island_governor;
-    reg clk=0,reset=1,turbo=0,policy_changed=0,c64u_top=0;
+    reg clk=0,advance=1,reset=1,turbo=0,policy_changed=0,c64u_top=0;
     reg [3:0] rate_index=0;
     reg [5:0] slot_next=0;
     reg frame_run_next=1,forward_wait=0,completion_enable=0;
@@ -38,9 +38,12 @@ module tb_island_governor;
             end
         end
         // A completion can use a previous waiting grant, exactly once.
-        @(negedge clk);rate_index=0;c64u_top=0;slot_next=5;forward_wait=1;
+        @(negedge clk);policy_changed=1;tick();
+        @(negedge clk);policy_changed=0;rate_index=0;c64u_top=0;slot_next=5;forward_wait=1;
         tick();check(grant_q,"grant registered for slot5");
-        @(negedge clk);slot_next=6;tick();check(credit_q,"unused waiting grant becomes credit");
+        @(negedge clk);advance=0;slot_next=6;tick();
+        check(grant_q && !credit_q,"inactive phase retains grant without spending credit");
+        @(negedge clk);advance=1;tick();check(credit_q,"unused waiting grant becomes credit");
         repeat(5)begin @(negedge clk);slot_next++;tick();check(credit_q,"credit retained across wait");end
         @(negedge clk);completion_enable=1;tick();check(!credit_q,"completion consumes credit");
         @(negedge clk);completion_enable=0;policy_changed=1;slot_next=5;tick();

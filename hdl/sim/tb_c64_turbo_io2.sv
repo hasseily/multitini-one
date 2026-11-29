@@ -5,9 +5,13 @@
 // external island, proxy, split memory and fast ports, at every speed policy.
 module tb_c64_turbo_io2;
     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
-    always #5 clk=~clk;
-    // First CPU rising edge lies a quarter native cycle after a native edge.
-    initial begin #1.25; fastclk=1; forever #2.5 fastclk=~fastclk; end
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
+    initial forever begin
+        for (int phase=0; phase<4; phase++) begin
+            #1.25; fastclk=1; clk=(phase<2);
+            #1.25; fastclk=0;
+        end
+    end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
     reg[13:0]rom_addr=0;

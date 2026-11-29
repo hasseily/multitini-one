@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 `timescale 1ns/1ps
 // Derived from tb_c64_turbo_ordering: real native and island machines.
-// Check the Store_Port contract at the actual falling-edge BRAM write.
+// Check the Store_Port contract at the actual rising-edge BRAM write.
 // Read-cycle memory data is deliberately outside this helper contract.
 module tb_c64_cpu_write_path;
     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
-    always #5 clk=~clk;
-    // First CPU rising edge lies a quarter native cycle after a native edge.
-    initial begin #1.25; fastclk=1; forever #2.5 fastclk=~fastclk; end
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
+    initial forever begin
+        for (int phase=0; phase<4; phase++) begin
+            #1.25; fastclk=1; clk=(phase<2);
+            #1.25; fastclk=0;
+        end
+    end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
     reg[13:0]rom_addr=0;
@@ -99,12 +103,12 @@ module tb_c64_cpu_write_path;
     wire [7:0] expected_data=checked_address[15:1]==0 ?
         lane[1].dut.accelerated.cpu_island_i.last_vic_q :
         lane[1].dut.accelerated.cpu_island_i.cpu_wdata;
-    integer fall_port0=0,fall_port1=0,fall_regular=0,fall_colour=0,disabled_writes=0,retired_stack=0;
+    integer stores_port0=0,stores_port1=0,stores_regular=0,stores_colour=0,disabled_writes=0,retired_stack=0;
     integer retired_port0=0,retired_port1=0;
     wire exact_policy=badline&&rate==0;
-    always @(negedge fastclk)begin
+    always @(posedge fastclk)begin
         reg [7:0] observed;
-        if(!reset_n)begin fall_port0=0;fall_port1=0;fall_regular=0;fall_colour=0;disabled_writes=0;end
+        if(!reset_n)begin stores_port0=0;stores_port1=0;stores_regular=0;stores_colour=0;disabled_writes=0;end
         else if(!checked_reset)begin
             if(checked_write&&checked_helper!==(checked_address[15:1]==0))
                 $fatal(1,"write helper mismatch address=%h helper=%b",checked_address,checked_helper);
@@ -114,10 +118,10 @@ module tb_c64_cpu_write_path;
                 if($test$plusargs("mutate_write")&&checked_address<2)observed=observed^8'h01;
                 if($isunknown(expected_data)||observed!==expected_data)
                     $fatal(1,"WRITE_PATH_MUTATION_REJECT address=%h data=%h expected=%h",checked_address,observed,expected_data);
-                if(checked_colour_we)fall_colour++;
-                else if(checked_address==0)fall_port0++;
-                else if(checked_address==1)fall_port1++;
-                else fall_regular++;
+                if(checked_colour_we)stores_colour++;
+                else if(checked_address==0)stores_port0++;
+                else if(checked_address==1)stores_port1++;
+                else stores_regular++;
             end else if(checked_write)disabled_writes++;
         end else if(checked_ram_we||checked_colour_we)$fatal(1,"memory write during reset");
     end
@@ -165,7 +169,7 @@ module tb_c64_cpu_write_path;
                 while(trace_finished!=3&&timeout_ticks<1000000)begin
                     @(negedge clk);timeout_ticks++;
                     if(warmed==3)setup_ready=1;
-                    if(!injected&&((fall_port0>0&&fall_port1>0)||
+                    if(!injected&&((stores_port0>0&&stores_port1>0)||
                        (exact_policy&&setup_ready&&retired_port0>0&&retired_port1>0)))begin
                         memory_wait=1;repeat(17)@(negedge clk);memory_wait=0;
                         pause=1;repeat(128)@(negedge clk);
@@ -193,16 +197,16 @@ module tb_c64_cpu_write_path;
                 total_cycles+=trace_length[0];cases++;
                 if(!injected||disabled_writes==0||retired_stack==0||retired_port0==0||retired_port1==0)
                     $fatal(1,"held/retired write coverage missing");
-                if(exact_policy&&(fall_port0!=0||fall_port1!=0||fall_regular!=0||fall_colour!=0))
+                if(exact_policy&&(stores_port0!=0||stores_port1!=0||stores_regular!=0||stores_colour!=0))
                     $fatal(1,"exact policy issued a fast-memory write");
-                if(!exact_policy&&(fall_port0==0||fall_port1==0||fall_regular==0||fall_colour==0))
-                    $fatal(1,"write-path nonvacuous coverage p0=%0d p1=%0d regular=%0d colour=%0d disabled=%0d stack=%0d",fall_port0,fall_port1,fall_regular,fall_colour,disabled_writes,retired_stack);
-                $display("WRITE_PATH_SUMMARY ntsc=%0d badline=%0d index=%0d exact=%0d cycles=%0d p0=%0d p1=%0d regular=%0d colour=%0d disabled=%0d stack=%0d retired_p0=%0d retired_p1=%0d",ntsc,badline,index,exact_policy,trace_length[0],fall_port0,fall_port1,fall_regular,fall_colour,disabled_writes,retired_stack,retired_port0,retired_port1);
+                if(!exact_policy&&(stores_port0==0||stores_port1==0||stores_regular==0||stores_colour==0))
+                    $fatal(1,"write-path nonvacuous coverage p0=%0d p1=%0d regular=%0d colour=%0d disabled=%0d stack=%0d",stores_port0,stores_port1,stores_regular,stores_colour,disabled_writes,retired_stack);
+                $display("WRITE_PATH_SUMMARY ntsc=%0d badline=%0d index=%0d exact=%0d cycles=%0d p0=%0d p1=%0d regular=%0d colour=%0d disabled=%0d stack=%0d retired_p0=%0d retired_p1=%0d",ntsc,badline,index,exact_policy,trace_length[0],stores_port0,stores_port1,stores_regular,stores_colour,disabled_writes,retired_stack,retired_port0,retired_port1);
             end
         end
         $fclose(trace_file);
         if(cases!=10)$fatal(1,"accelerated ordering coverage");
-        $display("PASS: actual CPU falling-edge write path cases=%0d cycles=%0d fio_writes=%0d",cases,total_cycles,fio_entries_seen);$finish;
+        $display("PASS: actual CPU rising-edge write path cases=%0d cycles=%0d fio_writes=%0d",cases,total_cycles,fio_entries_seen);$finish;
     end
     initial begin #100000000;$fatal(1,"ordering global timeout");end
 endmodule

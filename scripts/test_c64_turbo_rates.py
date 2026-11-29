@@ -10,7 +10,7 @@ RATES=[1,2,3,4,6,8,10,12,14,16,20,24,32,40,48,64]
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 
 def forward_cadence_ok(row):
-    interval=(4 if row['index']==0 else 2 if row['index']<=3 else 1)*64
+    interval=(4 if row['index']==0 else 2 if row['index']<=3 else 1)*128
     return row['de_reads']==32 and row['de_min']==interval and row['de_max']==interval and row['de_span']==31*interval
 def fixture():
     mem=bytearray([0xea]*65536)
@@ -60,32 +60,35 @@ def main():
         run('xvhdl',[v/'xvhdl.bat','--nolog','--2008',*[out/'fpga64_sid_iec_observed.vhd' if s.name=='fpga64_sid_iec.vhd' else out/'cpu_6510_observed.vhd' if s.name=='cpu_6510.vhd' else snap(s) for s in vhdl]])
         run('xelab',[v/'xelab.bat','--nolog','--relax','--mt','off','--timescale','1ns/1ps','-s','rate_sim','tb_c64_turbo_rates'])
         log=run('simulate',[v/'xsim.bat','--nolog','rate_sim','--runall'])
-        if 'TURBO_RATES PASS cases=32 groups=10' not in log:raise RuntimeError('incomplete rate run')
+        if 'TURBO_RATES PASS cases=34 groups=10' not in log:raise RuntimeError('incomplete rate run')
         rows=[]
         for row in csv.DictReader((out/'rates.csv').open()):rows.append({k:v.strip() if k=='group' else int(v) for k,v in row.items()})
-        expected_inventory={(video,index,g['name']) for video in range(2) for index in range(16) for g in groups}
-        if len(rows)!=320 or {(r['ntsc'],r['index'],r['group']) for r in rows}!=expected_inventory:raise RuntimeError('rate inventory')
+        expected_inventory={(video,index,g['name']) for video in range(2) for index in range(17) for g in groups}
+        if len(rows)!=340 or {(r['ntsc'],r['index'],r['group']) for r in rows}!=expected_inventory:raise RuntimeError('rate inventory')
         failures=[];spec={g['name']:g for g in groups};data={(r['ntsc'],r['index'],r['group']):r for r in rows}
         for r in rows:
-            index=r['index'];name=r['group'];cycles=spec[name]['cpu_cycles'];n=RATES[index]
+            index=r['index'];name=r['group'];cycles=spec[name]['cpu_cycles']
             if r['cpu_enables']!=cycles:failures.append(f'{r}: wrong delivered NMOS cycle count')
-            if name in ('ram','ram_rmw','zp_rmw','ram_move','indirect_y'):
-                expected=cycles*64/n
-                if abs(r['fast_clocks']-expected)>1:failures.append(f'{r}: RAM grant rate expected {expected}')
+            if index<16 and name in ('ram','ram_rmw','zp_rmw','ram_move','indirect_y'):
+                expected=cycles*128/RATES[index]
+                if abs(r['fast_clocks']-expected)>2:failures.append(f'{r}: RAM grant rate expected {expected}')
+            if index==16 and name=='ram':
+                clock_mhz=130.9 if r['ntsc'] else 126.1
+                if cycles*clock_mhz/r['fast_clocks']<=100:failures.append(f'{r}: RAM reads below 100 MHz')
             if name in ('vic','potx','poty','collision_zero'):
-                if index<=12 and abs(r['fast_clocks']-data[(r['ntsc'],index,'ram')]['fast_clocks'])>1:failures.append(f'{r}: fast read must equal RAM at <=32 slots')
-                if index==15 and abs(r['fast_clocks']/32/64-0.078125)>0.003:failures.append(f'{r}: IO2 read target .078125phi2')
+                if index<=12 and abs(r['fast_clocks']-data[(r['ntsc'],index,'ram')]['fast_clocks'])>2:failures.append(f'{r}: fast read must equal RAM at <=32 slots')
+                if index==15 and abs(r['fast_clocks']/32/128-0.078125)>0.003:failures.append(f'{r}: IO2 read target .078125phi2')
             if name=='forward':
-                expected=(4 if index==0 else 2 if index<=3 else 1)*64
+                expected=(4 if index==0 else 2 if index<=3 else 1)*128
                 if not forward_cadence_ok(r):failures.append(f'{r}: forward cadence expected {expected}')
-            r['phi2_per_operation']=r['fast_clocks']/32/64
-        receipt.update(cases=rows,case_count=32,measured_groups=320,failed=failures,groups=groups,artifact_sha256={q.name:digest(q) for q in out.iterdir() if q.suffix in ('.csv','.hex') or q.name in ('rate_groups.txt','c64_turbo_exact_lane.sv') or q.name.endswith('_observed.vhd')})
+            r['phi2_per_operation']=r['fast_clocks']/32/128
+        receipt.update(cases=rows,case_count=34,measured_groups=340,failed=failures,groups=groups,artifact_sha256={q.name:digest(q) for q in out.iterdir() if q.suffix in ('.csv','.hex') or q.name in ('rate_groups.txt','c64_turbo_exact_lane.sv') or q.name.endswith('_observed.vhd')})
         receipt['sources_unchanged']=all(digest(ROOT/k)==v for k,v in receipt['source_sha256'].items())
         if failures:raise RuntimeError(f'{len(failures)} rate gates failed: {failures[:3]}')
         if not receipt['sources_unchanged']:raise RuntimeError('source changed')
         # Start with a passing measured row and corrupt only its cadence.
         baseline=data[(0,0,'forward')]
-        corrupted={**baseline,'de_min':3*64,'de_max':3*64,'de_span':31*3*64}
+        corrupted={**baseline,'de_min':3*128,'de_max':3*128,'de_span':31*3*128}
         if not forward_cadence_ok(baseline) or forward_cadence_ok(corrupted):raise RuntimeError('index0 negative cadence not rejected')
         receipt['negative_control']={'status':'PASS','baseline':baseline,'corrupted':corrupted,'result':'Measured index0 DE80 baseline passes; replacing its 4-phi2 cadence by 3-phi2 is rejected by the same predicate.'}
         receipt['limits']=['Actual production CPU/island/proxy/FIO/VIC/SID/CIA and adapter wiring, synthetic ROM/program.','Badline timing disabled and screen/sprites off isolate delivered rates; BA timing is covered separately.','32 unrolled operations per class; ten classes, all16 indices and PAL/NTSC.','Does not include nonzero collision-read rates, C64U top rates, measured external Doom/irqtest loops, or broad instruction conformance.','No physical board performance claim.']

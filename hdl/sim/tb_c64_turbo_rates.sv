@@ -4,12 +4,12 @@
 // read and RAM-operation rates at every acceleration index, PAL and NTSC.
 module tb_c64_turbo_rates;
     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
-    // One generator, exact 2:1 clocks with coincident rising edges.
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #(ntsc?7.638:7.9295);fastclk=1;clk=1;
-        #(ntsc?7.638:7.9295);fastclk=0;
-        #(ntsc?7.638:7.9295);fastclk=1;clk=0;
-        #(ntsc?7.638:7.9295);fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #(ntsc ? 3.8195 : 3.965); fastclk=1; clk=(phase<2);
+            #(ntsc ? 3.8195 : 3.965); fastclk=0;
+        end
     end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
@@ -34,10 +34,10 @@ module tb_c64_turbo_rates;
     integer checks=0,retired=0,io_checks=0,mem_checks=0,ticks=0,ba_ticks=0,dma_checks=0,interrupt_checks=0;
     integer trace_file,failures=0,first_bad=-1;
     reg comparing=0,started=0,finished=0,setup_ready=0;
-    reg [3:0] rate=15;reg badline=1;integer irq_mode=0;
+    reg [3:0] rate=15; reg boost=0; reg badline=1; integer irq_mode=0;
     for(genvar g=1;g<2;g=g+1)begin: lane
         c64_turbo_exact_lane #(.EXTERNAL(g)) dut(
-            .test_config(32'h410 | {28'd0,rate}),
+            .test_config(32'h410 | {12'd0,boost,15'd0,rate}),
             .clk(clk),.fastclk(fastclk),.reset_n(reset_n),.pause(pause),.memory_wait(memory_wait),
             .ntsc(ntsc),.irq_n(irq_n),.nmi_n(nmi_n),.bios(bios),.rom_we(rom_we),.loader_we(loader_we),
             .rom_addr(rom_addr),.rom_data(rom_data),.loader_data(loader_data),.loader_addr(loader_addr),
@@ -108,8 +108,9 @@ module tb_c64_turbo_rates;
         trace_file=$fopen("rates.csv","w");$fdisplay(trace_file,"ntsc,index,group,fast_clocks,cpu_enables,de_reads,de_span,de_min,de_max");
         for(integer standard=0;standard<2;standard++)begin
             ntsc=standard;reset_n=0;pause=1;load_all();
-            for(integer index=0;index<16;index++)begin
-                measuring=0;done=0;reset_n=0;pause=1;rate=index;
+            for(integer index=0;index<17;index++)begin
+                measuring=0;done=0;reset_n=0;pause=1;
+                boost=(index==16);rate=boost ? 4'd15 : index;
                 repeat(160)@(negedge clk);
                 loader_we=1;loader_addr=16'h0020;loader_data=0;@(negedge clk);
                 loader_addr=16'h2000;@(negedge clk);loader_we=0;
@@ -120,9 +121,9 @@ module tb_c64_turbo_rates;
                 measuring=0;
                 if(!done)$fatal(1,"rate timeout index=%0d addr=%x",index,lane[1].dut.accelerated.cpu_island_i.cpu_address);
                 if(de_count!=32)$fatal(1,"forward sample count");
-                if(lane[1].dut.accelerated.main_ram_i.main_low[16'h20]!==8'd32 ||
-                   lane[1].dut.accelerated.main_ram_i.main_low[16'h2000]!==8'd32 ||
-                   lane[1].dut.accelerated.main_ram_i.main_low[16'h3000]!==8'd32)$fatal(1,"rate instruction result mismatch");
+                if(lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['h8]!==8'd32 ||
+                   lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['h800]!==8'd32 ||
+                   lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['hc00]!==8'd32)$fatal(1,"rate instruction result mismatch");
                 for(integer g=0;g<groups;g++)begin
                     if(start_tick[g]<0||end_tick[g]<start_tick[g])$fatal(1,"missing rate group");
                     $fdisplay(trace_file,"%0d,%0d,%s,%0d,%0d,%0d,%0d,%0d,%0d",ntsc,index,group_name[g],end_tick[g]-start_tick[g],end_count[g]-start_count[g],de_count,de_last-de_first,de_min,de_max);

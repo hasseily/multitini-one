@@ -19,9 +19,9 @@ def main():
             p=(ROOT/'hdl'/line.split('|')[0].strip()).resolve()
             if p.suffix in ('.sv','.v','.vhd'):sources.append(p)
     sources.append(ROOT/'hdl/sim/tb_c64_adapter_load_sid.sv')
-    evidence=sources+[Path(__file__),ROOT/'scripts/run_native_tool.py',ROOT/'hdl/hdl_sources.txt',ROOT/'scripts/test_c64_uci_machine.py']
+    evidence=sources+[ROOT / 'hdl/sim/c64_adapter_test_ram.svh', Path(__file__),ROOT/'scripts/run_native_tool.py',ROOT/'hdl/hdl_sources.txt',ROOT/'scripts/test_c64_uci_machine.py']
     receipt={'status':'FAIL','source_sha256':{p.relative_to(ROOT).as_posix():sha(p) for p in evidence},'cases':[],'negative_controls':[]}
-    for p in sources:
+    for p in evidence:
         target=out/'sources'/p.relative_to(ROOT);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target)
     snap=lambda p:out/'sources'/p.relative_to(ROOT)
     v=Path('C:/Xilinx/2025.2/Vivado/bin')
@@ -42,7 +42,7 @@ def main():
             # exceptions remain restricted to unchanged imported sources.
             sv=[p for p in sources if p.suffix!='.vhd']
             run(folder,'imported',[v/'xvlog.bat','--nolog','--sv','--relax',*[snap(p) for p in sv if 'third_party' in p.parts]])
-            run(folder,'local',[v/'xvlog.bat','--nolog','--sv',*[snap(p) for p in sv if 'third_party' not in p.parts],wrapper])
+            run(folder,'local',[v/'xvlog.bat','--nolog','--sv', '-i', out / 'sources/hdl/sim',*[snap(p) for p in sv if 'third_party' not in p.parts],wrapper])
             run(folder,'vhdl',[v/'xvhdl.bat','--nolog','--2008',*[snap(p) for p in sources if p.suffix=='.vhd']])
             run(folder,'elaborate',[v/'xelab.bat','--nolog','--relax','--mt','off','--timescale','1ns/1ps','-s','adapter_sim','profile'])
             text=run(folder,'positive',[v/'xsim.bat','--nolog','adapter_sim','--runall'])

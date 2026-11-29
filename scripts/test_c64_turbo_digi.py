@@ -88,13 +88,13 @@ def main():
         if len(rows)!=8 or {(r['ntsc'],r['irq'],r['badline']) for r in rows}!={(v,i,b) for v in range(2) for i in range(2) for b in range(2)}:raise RuntimeError('digi case coverage')
         for r in rows:
             if r['variation']!=r['max_interval']-r['min_interval'] or r['samples']<200 or r['ba_low_ticks']<10000 or r['badline_ticks']<10000 or r['sprite_dma_seen']!=255:raise RuntimeError('invalid measured interval')
-            if r['expected_period']!=(128 if r['ntsc'] else 123)*64 or abs(r['cia_acks']-r['samples'])>1 or abs(r['timer_edges']-r['samples'])>1:raise RuntimeError('timer event/ack relationship')
-            if not r['badline'] and (abs(r['span_error'])>64 or r['variation']>64 or min(r['io_low_acks'],r['sid_low_writes'],r['cpu_low_enables'])<=0):raise RuntimeError('8F jitter/ownership gate')
-            if r['badline'] and r['variation']<=64:raise RuntimeError('0F stall control not sensitive')
+            if r['expected_period']!=(128 if r['ntsc'] else 123)*128 or abs(r['cia_acks']-r['samples'])>1 or abs(r['timer_edges']-r['samples'])>1:raise RuntimeError('timer event/ack relationship')
+            if not r['badline'] and (abs(r['span_error'])>128 or r['variation']>128 or min(r['io_low_acks'],r['sid_low_writes'],r['cpu_low_enables'])<=0):raise RuntimeError('8F jitter/ownership gate')
+            if r['badline'] and r['variation']<=128:raise RuntimeError('0F stall control not sensitive')
         receipt['sources_unchanged']=all(digest(ROOT/k)==v for k,v in receipt['source_sha256'].items())
         if not receipt['sources_unchanged']:raise RuntimeError('source changed')
-        receipt.update(status='PASS',cases=rows,case_count=8,negative_control='D031=0F must expose greater than 64-fast-clock interval variation on both CIA and video variants',artifact_sha256={q.name:digest(q) for q in out.iterdir() if q.suffix in ('.csv','.hex') or q.name.endswith('_observed.vhd') or q.name=='c64_turbo_exact_lane.sv'})
-        receipt['limits']=['Actual production T65/island/proxy, CIA timers, VIC badlines/eight sprites, FIO and SID write landing; original synthetic program/ROM.','Two native frames per case, PAL/NTSC NMI and IRQ at approximately 8 kHz (integer native timer divisors).','The 64-fast-clock bound is write-interval variation, not total interrupt handler duration.','Simulation gate only; board audio/growl and broad compatibility remain separate.']
+        receipt.update(status='PASS',cases=rows,case_count=8,negative_control='D031=0F must expose greater than 128-fast-clock interval variation on both CIA and video variants',artifact_sha256={q.name:digest(q) for q in out.iterdir() if q.suffix in ('.csv','.hex') or q.name.endswith('_observed.vhd') or q.name=='c64_turbo_exact_lane.sv'})
+        receipt['limits']=['Actual production T65/island/proxy, CIA timers, VIC badlines/eight sprites, FIO and SID write landing; original synthetic program/ROM.','Two native frames per case, PAL/NTSC NMI and IRQ at approximately 8 kHz (integer native timer divisors).','The 128-fast-clock bound is write-interval variation, not total interrupt handler duration.','Simulation gate only; board audio/growl and broad compatibility remain separate.']
     except Exception as e:receipt['error']=repr(e)
     (out/'validation.json').write_text(json.dumps(receipt,indent=2)+'\n');print(json.dumps({k:v for k,v in receipt.items() if k!='source_sha256'},indent=2));return 0 if receipt['status']=='PASS' else 1
 if __name__=='__main__':raise SystemExit(main())

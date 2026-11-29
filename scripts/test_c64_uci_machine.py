@@ -118,7 +118,7 @@ def main():
         receipt['sources_unchanged']=all(digest(ROOT/k)==h for k,h in receipt['source_sha256'].items())
         if not receipt['sources_unchanged']:raise RuntimeError('source changed during validation')
         receipt['status']='PASS'
-        receipt['limits']=['32MHz native/64MHz island test clocks for both video standards; timing here is functional, not physical-frequency signoff.',
+        receipt['limits']=['32 MHz native and 128 MHz island test clocks for both video standards.',
             'Actual CPU reads DF1B=31 in stock and9 in accelerated modes. Only turbo policy startup reset window shortened to256 native ticks; scheduling, memory and bus modules unchanged.',
             'DDR responder completes linefill bursts within64 native clocks; real HP2 DDR bridge and ARM dispatcher are separately tested.',
             'Actual loaded ROM executes request/freeze, DF1E/DF1F read IRQ acknowledgments and DATA_ACC; DF1D49/C9 observed by CPU. One accepted FF00 starts deferred REU and UCI trigger freeze;64bytes drain before pause. Another64-byte fetch/stash drains while host HOLD arrives; cache drain and resumed CPU readback are checked.',

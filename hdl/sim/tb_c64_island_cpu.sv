@@ -4,8 +4,12 @@
 `timescale 1ns/1ps
 module tb_island_cpu;
     reg clk_cpu=0,clk_native=0,ext_reset=1;
-    always #5 clk_cpu=~clk_cpu;
-    always @(posedge clk_cpu) clk_native<=~clk_native;
+    always #2.5 clk_cpu=~clk_cpu;
+    reg native_div=0;
+    always @(posedge clk_cpu) begin
+        native_div<=~native_div;
+        if (!native_div) clk_native<=~clk_native;
+    end
     reg [4:0] ext_phase=0;
     always @(posedge clk_native)ext_phase<=ext_phase+1'b1;
     wire ext_frame_run=1,ext_rdy=1,ext_irq_n=1,ext_nmi_n=1,ext_dma_hold=0;
@@ -33,6 +37,8 @@ module tb_island_cpu;
         .pause_request(1'b0),.cart_present(1'b0),.*
     );
     wire cpu_mem_ce,cpu_mem_ram_we,cpu_mem_colour_we;
+    wire high_mode, mem_opportunity, mem_hit, mem_available, raw_cpu_write, main_read_accepted;
+    wire allow_high=1'b0;
     wire [15:0] cpu_mem_addr;
     wire [7:0] cpu_mem_wdata,ram_low_q,ram_high_q,rom_q,char_q;
     wire [3:0] colour_q;
@@ -53,6 +59,9 @@ module tb_island_cpu;
     wire machine_ce=(ext_phase==28)&&!ext_reset;
     multitini_c64_island_memory memory_i (
         .clk_cpu(clk_cpu),.clk_native(clk_native),.cpu_ce(cpu_mem_ce),
+        .native_write_reservation(1'b0),.cache_reset(ext_reset),.high_mode(high_mode),
+        .mem_opportunity(mem_opportunity),.mem_hit(mem_hit),.mem_available(mem_available),
+        .raw_cpu_write(raw_cpu_write),.main_read_accepted(main_read_accepted),
         .cpu_ram_we(cpu_mem_ram_we),.cpu_colour_we(cpu_mem_colour_we),
         .cpu_addr(cpu_mem_addr),.cpu_wdata(cpu_mem_wdata),
         .ram_low_q(ram_low_q),.ram_high_q(ram_high_q),.rom_q(rom_q),.char_q(char_q),.colour_q(colour_q),
@@ -81,14 +90,14 @@ module tb_island_cpu;
     );
     integer rf,df,mf,scan_result,rcount=0,dcount=0;
     reg rtrace=0,dtrace=0,rdone=0,ddone=0;
-    reg [63:0] enable_window=0;
+    reg [127:0] enable_window=0;
     integer turbo_enables=0,turbo_grants=0,max_window=0,window_count=0,rate=0;
     always @(posedge clk_cpu) begin
         if(turbo_active)begin
             if(cpu_enable)turbo_enables++;
-            if(island_i.grant_q)turbo_grants++;
+            if(island_i.advance && island_i.grant_q)turbo_grants++;
             if(turbo_enables>turbo_grants)$fatal(1,"CPU spent a grant twice");
-            enable_window={enable_window[62:0],cpu_enable};
+            enable_window={enable_window[126:0],cpu_enable};
             window_count=$countones(enable_window);
             if(window_count>max_window)max_window=window_count;
             if(window_count>rate+1)$fatal(1,"CPU exceeds N+1 window contract");
@@ -126,7 +135,10 @@ module tb_island_cpu;
             8:rate=14;9:rate=16;10:rate=20;11:rate=24;12:rate=32;13:rate=40;14:rate=48;default:rate=64;
         endcase
         $readmemh("memory.hex",reference_ram);
-        $readmemh("low.hex",memory_i.main_low);$readmemh("high.hex",memory_i.main_high);
+        $readmemh("lane0.hex",memory_i.ram_lanes[0].bytes);
+        $readmemh("lane1.hex",memory_i.ram_lanes[1].bytes);
+        $readmemh("lane2.hex",memory_i.ram_lanes[2].bytes);
+        $readmemh("lane3.hex",memory_i.ram_lanes[3].bytes);
         $readmemh("rom.hex",memory_i.basic_kernal);$readmemh("char.hex",memory_i.character);
         rf=$fopen("reference.csv","w");df=$fopen("island.csv","w");
         repeat(4)begin wait(ext_phase==31);@(posedge clk_native);#0.01;end

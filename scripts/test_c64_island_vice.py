@@ -43,7 +43,7 @@ def main():
         receipt['reference_receipt']=reference.relative_to(ROOT).as_posix()+'/validation.json'
         mem=(reference/'memory.bin').read_bytes()
         if hashlib.sha256(mem).hexdigest()!=gold['memory_sha256']:raise RuntimeError('reference memory changed')
-        for name,data in {'low':mem[:32768],'high':mem[32768:],'rom':mem[0xa000:0xc000]+mem[0xe000:],'char':mem[0xd000:0xe000]}.items():
+        for name,data in {**{f'lane{i}':mem[i::4] for i in range(4)},'rom':mem[0xa000:0xc000]+mem[0xe000:],'char':mem[0xd000:0xe000]}.items():
             (out/f'{name}.hex').write_text(''.join(f'{b:02x}\n' for b in data))
         cases=gold['cases']
         if [c['id'] for c in cases] != list(range(344)):
@@ -77,7 +77,7 @@ def main():
         snap=lambda s:out/'sources'/s.relative_to(ROOT)
         native('xvlog',['xvlog','--nolog','--sv',*[island if s==sv[0] else snap(s) for s in sv]])
         native('xvhdl',['xvhdl','--nolog','--2008',*[wrapper if s==vhdl[-1] else snap(s) for s in vhdl]])
-        native('xelab',['xelab','--nolog','--timescale','1ns/1ps','-s','island_vice','tb_c64_island_vice'])
+        native('xelab',['xelab','--mt','off','--nolog','--timescale','1ns/1ps','-s','island_vice','tb_c64_island_vice'])
         failures=[];total_accesses=0;total_holds=0
         for video in range(2):
             (out/'video.txt').write_text(str(video)+'\n')

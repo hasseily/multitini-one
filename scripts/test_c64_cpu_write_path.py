@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Prove the T65 store-port helper at real island falling-edge memory writes."""
+"""Prove the T65 store-port helper at real island rising-edge memory writes."""
 from pathlib import Path
 import argparse
 import csv
@@ -107,7 +107,7 @@ def main():
     declaration = '    output wire [7:0] observe_cpu_di,\n'
     connection = '        .debug_read(observe_cpu_di),\n'
     instrumented = island.replace('    output wire nmi_ack,', declaration + '    output wire nmi_ack,', 1).replace(
-        '    cpu_6510 cpu_i (', '    cpu_6510 cpu_i (\n' + connection, 1)
+        'cpu_i (.port_enable', 'cpu_i (\n' + connection + '.port_enable', 1)
     assert instrumented.replace(declaration, '', 1).replace('\n' + connection, '', 1) == island
     (out / 'island_observed.sv').write_text(instrumented)
     memory, directed = fixture()
@@ -160,7 +160,7 @@ def main():
             '--snapshot', 'write_path_sim', 'tb_c64_cpu_write_path'])
         text = run('simulate', [v / 'xsim.bat', '--nolog', 'write_path_sim', '--runall'])
         summaries = [line for line in text.splitlines() if line.startswith('WRITE_PATH_SUMMARY ')]
-        assert len(summaries) == 10 and 'PASS: actual CPU falling-edge write path' in text
+        assert len(summaries) == 10 and 'PASS: actual CPU rising-edge write path' in text
         rows = list(csv.DictReader((out / 'ordering_trace.csv').open(newline='')))
         assert rows and all(row['native'] == row['accelerated'] for row in rows)
         required = {(str(n), str(b), str(i)) for n in range(2) for b in range(2)
@@ -181,12 +181,12 @@ def main():
             selector_cases += 1
         negative = run('negative', [v / 'xsim.bat', '--nolog', 'write_path_sim',
             '--testplusarg', 'mutate_write', '--runall'], True)
-        assert 'WRITE_PATH_MUTATION_REJECT' in negative and 'PASS: actual CPU falling-edge write path' not in negative
+        assert 'WRITE_PATH_MUTATION_REJECT' in negative and 'PASS: actual CPU rising-edge write path' not in negative
         assert before == {p.relative_to(ROOT).as_posix(): digest(p) for p in sources}
         receipt.update(status='PASS', sources_unchanged=True, cases=10, accelerated_cases=8,
             exact_control_cases=2, trace_rows=len(rows),
             summaries=summaries, selector_model_cases=selector_cases,
-            negative_control='A deliberately corrupted accepted falling-edge store byte was rejected.',
+            negative_control='A deliberately corrupted accepted rising-edge store byte was rejected.',
             limits='Real T65/6510, island/proxy, BRAM and native VIC/CIA/SID. Synthetic ROM/program; eight accelerated PAL/NTSC cases plus two exact controls. Index0 with BA policy correctly remains exact; index1 supplies additional sparse accelerated BA-policy coverage. Selector-byte enumeration is an algebraic model, not additional RTL states. No routed timing or physical-board claim.')
         print('\n'.join(summaries))
         print('PASS:', len(rows), 'equal native/accelerated accepted CPU cycles')

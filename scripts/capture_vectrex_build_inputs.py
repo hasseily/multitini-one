@@ -85,6 +85,7 @@ def inputs(machine: str, *, amiga_ap68040: bool = False) -> list[Path]:
         paths.add(ROOT / "hdl/sim/c64_ua_upstream_bridge.vhd")
         paths.add(ROOT / "hdl/sim/c64_uci_upstream_bridge.vhd")
         paths.add(ROOT / "hdl/sim/c64_ua_reu_contention.inc")
+        paths.add(ROOT / "hdl/sim/c64_adapter_test_ram.svh")
         paths.add(ROOT / "hdl/sim/tb_multitini_audio_capture.sv")
         paths.add(ROOT / "hdl/sim/tb_multitini_word_mailbox.sv")
         for base in ("third_party/ultimate_reference", "tests/c64_ua", "tests/c64_turbo", "c64ua"):

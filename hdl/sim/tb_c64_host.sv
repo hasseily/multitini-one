@@ -3,7 +3,7 @@
 module tb_c64_host;
     reg clk=0,fastclk=0,reset=1,debug_enable=0,paused=0,loader_write=0;
     always #5 clk=~clk;
-    initial begin #1.25;fastclk=1;forever #2.5 fastclk=~fastclk;end
+    always #1.25 fastclk=~fastclk;
     reg[31:0]peek_word=0,reu_word=0;
     wire peek_request,peek_valid,invalidate;
     wire[15:0]peek_address;
@@ -16,6 +16,8 @@ module tb_c64_host;
     reg[3:0]seq=0;
     multitini_c64_host dut(.*);
     multitini_c64_island_memory ram(
+        .native_write_reservation(1'b0),.mem_opportunity(1'b1),.high_mode(1'b0),
+        .raw_cpu_write(1'b0),.main_read_accepted(1'b0),.mem_hit(),.mem_available(),.cache_reset(reset),
         .clk_cpu(fastclk),.clk_native(clk),.cpu_ce(1'b0),.cpu_ram_we(1'b0),.cpu_colour_we(1'b0),
         .cpu_addr(16'd0),.cpu_wdata(8'd0),.ram_low_q(),.ram_high_q(),.rom_q(),.char_q(),.colour_q(),
         .loader_we(loader_write),.loader_addr(load_addr),.loader_data(load_data),

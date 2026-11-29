@@ -75,7 +75,7 @@ def main():
     adapter = ROOT / 'hdl/core/c64/multitini_c64_adapter.sv'
     sync = ROOT / 'hdl/core/c64/ports/video_sync.vhd'
     fixture = ROOT / 'hdl/sim/tb_c64_cart_coexist.sv'
-    evidence = list(dict.fromkeys(sources + [bench, fixture, Path(__file__).resolve(),
+    evidence = list(dict.fromkeys(sources + [bench, fixture, ROOT / 'hdl/sim/c64_adapter_test_ram.svh', Path(__file__).resolve(),
         ROOT / 'scripts/run_native_tool.py', ROOT / 'hdl/hdl_sources.txt']))
     receipt = {'status': 'FAIL', 'phase': args.phase, 'cases': [], 'negative_controls': [],
                'source_sha256': {p.relative_to(ROOT).as_posix(): sha(p) for p in evidence}}
@@ -139,7 +139,7 @@ def main():
                 wrapper.write_text(f'module profile; tb_c64_cart_video_stall #(.NTSC({ntsc})) test(); endmodule\n')
                 sv = [p for p in sources if p.suffix != '.vhd']
                 run(folder, 'imported', [vivado / 'xvlog.bat', '--nolog', '--sv', '--relax', *[snap(p) for p in sv if 'third_party' in p.parts]])
-                run(folder, 'local', [vivado / 'xvlog.bat', '--nolog', '--sv', *[snap(p) for p in sv if 'third_party' not in p.parts], probe, wrapper])
+                run(folder, 'local', [vivado / 'xvlog.bat', '--nolog', '--sv', '-i', out / 'sources/hdl/sim', *[snap(p) for p in sv if 'third_party' not in p.parts], probe, wrapper])
                 run(folder, 'vhdl', [vivado / 'xvhdl.bat', '--nolog', '--2008', *[snap(p) for p in sources if p.suffix == '.vhd']])
                 run(folder, 'elaborate', [vivado / 'xelab.bat', '--nolog', '--relax', '--mt', 'off', '--timescale', '1ns/1ps', '-s', 'adapter_sim', 'profile'])
                 log = run(folder, 'positive', [vivado / 'xsim.bat', '--nolog', 'adapter_sim', '--runall'])
@@ -197,7 +197,7 @@ ADAPTER_STIMULUS = r'''
         repeat(8)@(negedge clk);reset=0;
         for(integer kind=1;kind<=3;kind++)for(integer a=0;a<(kind==3?4096:8192);a++)
             send(kind,a,kind==3?4096:8192,kind==2?rom[a]:8'hea);
-        for(integer a=0;a<32768;a++)begin dut.main_ram_i.main_low[a]=8'h5a;dut.main_ram_i.main_high[a]=8'h5a;end
+        for(integer a=0;a<65536;a++)write_test_ram(a,8'h5a);
         for(integer a=0;a<1024;a++)dut.main_ram_i.colour[a]=4'h1;
         pause_request=0;repeat(20000)@(negedge clk);
         force dut.cpu_island_i.cpu_enable=0;

@@ -5,8 +5,12 @@
 module tb_c64_island_vice;
     integer video=0;
     reg clk_cpu=0,clk_native=0,ext_reset=1;
-    always begin #(video==0?7.9295:7.638) clk_cpu=~clk_cpu;end
-    always @(posedge clk_cpu) clk_native<=~clk_native;
+    always begin #(video==0?3.96475:3.819) clk_cpu=~clk_cpu;end
+    reg native_div=0;
+    always @(posedge clk_cpu) begin
+        native_div<=~native_div;
+        if (!native_div) clk_native<=~clk_native;
+    end
     reg [4:0] ext_phase=0;
     reg ext_frame_run=1,ext_rdy=1,ext_irq_n=1,ext_nmi_n=1;wire ext_dma_hold=0;
     always @(posedge clk_native)if(ext_frame_run)ext_phase<=ext_phase+1'b1;
@@ -33,6 +37,8 @@ module tb_c64_island_vice;
         .pause_request(1'b0),.cart_present(1'b0),.*
     );
     wire cpu_mem_ce,cpu_mem_ram_we,cpu_mem_colour_we;
+    wire high_mode, mem_opportunity, mem_hit, mem_available, raw_cpu_write, main_read_accepted;
+    wire allow_high=1'b0;
     wire [15:0] cpu_mem_addr;
     wire [7:0] cpu_mem_wdata,ram_low_q,ram_high_q,rom_q,char_q;
     wire [3:0] colour_q;
@@ -54,6 +60,9 @@ module tb_c64_island_vice;
     wire machine_ce=(ext_phase==28)&&!ext_reset&&ext_frame_run;
     multitini_c64_island_memory memory_i (
         .clk_cpu(clk_cpu),.clk_native(clk_native),.cpu_ce(cpu_mem_ce),
+        .native_write_reservation(1'b0),.cache_reset(ext_reset),.high_mode(high_mode),
+        .mem_opportunity(mem_opportunity),.mem_hit(mem_hit),.mem_available(mem_available),
+        .raw_cpu_write(raw_cpu_write),.main_read_accepted(main_read_accepted),
         .cpu_ram_we(cpu_mem_ram_we),.cpu_colour_we(cpu_mem_colour_we),
         .cpu_addr(cpu_mem_addr),.cpu_wdata(cpu_mem_wdata),
         .ram_low_q(ram_low_q),.ram_high_q(ram_high_q),.rom_q(rom_q),.char_q(char_q),.colour_q(colour_q),
@@ -109,12 +118,15 @@ module tb_c64_island_vice;
     task automatic run_case;
         @(negedge clk_cpu);ext_reset=1;tracing=0;finished=0;access_count=0;tick=0;
         holds=0;writes_while_held=0;clocks=0;
-        $readmemh("low.hex",memory_i.main_low);$readmemh("high.hex",memory_i.main_high);
+        $readmemh("lane0.hex",memory_i.ram_lanes[0].bytes);
+        $readmemh("lane1.hex",memory_i.ram_lanes[1].bytes);
+        $readmemh("lane2.hex",memory_i.ram_lanes[2].bytes);
+        $readmemh("lane3.hex",memory_i.ram_lanes[3].bytes);
         $readmemh("rom.hex",memory_i.basic_kernal);$readmemh("char.hex",memory_i.character);
         $readmemh(controls_file,controls);
         repeat(4)begin wait(ext_phase==31);@(posedge clk_native);#0.01;end
         @(negedge clk_cpu);ext_reset=0;
-        while(!finished && clocks<160000 && tick<2047)begin @(negedge clk_cpu);clocks++;end
+        while(!finished && clocks<320000 && tick<2047)begin @(negedge clk_cpu);clocks++;end
         $display("BOUNDARY_SUMMARY,%0d,%0d,%0d,%0d,%0d,%0d",scenario,finished,access_count,tick,holds,writes_while_held);
         if(!finished)$fatal(1,"Island VICE matrix timeout case=%0d addr=%x state=%0d",scenario,cpu_address,island_i.state);
     endtask

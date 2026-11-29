@@ -3,12 +3,14 @@
 // Full adapter: actual T65/island/proxy, UCI, VIC/CIA, REU and REU cache.
 // Only ROM contents, host UCI buffer/operations and DDR responses are fixtures.
 module tb_c64_adapter_load_sid #(parameter integer NTSC=0);
+    `include "c64_adapter_test_ram.svh"
     reg clk=0,fastclk=0;
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #7.8125;clk=1;fastclk=1;
-        #7.8125;fastclk=0;
-        #7.8125;clk=0;fastclk=1;
-        #7.8125;fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #3.90625; fastclk=1; clk=(phase<2);
+            #3.90625; fastclk=0;
+        end
     end
     reg reset=1,pause_request=1,guest_reset=0,uci_config_epoch=0;
     reg [31:0] config_word=0;
@@ -169,10 +171,10 @@ module tb_c64_adapter_load_sid #(parameter integer NTSC=0);
         control[10]=1;repeat(256)@(negedge clk);check(dut.core_paused,"UCI HOLD acknowledged");
         for(integer a=0;a<6;a++)send(8'h17,a,6,a==0?8'h00:a==1?8'h30:8'h90+a);
         repeat(8)@(negedge clk);check(uci_bytes==4&&!load_error,"UCI RAM packet accepted once");
-        for(integer a=0;a<4;a++)check(dut.main_ram_i.main_low[16'h3000+a]==8'h92+a,"UCI exact RAM bytes");
+        for(integer a=0;a<4;a++)check(read_test_ram(16'h3000+a)==8'h92+a,"UCI exact RAM bytes");
         // Bus injection at the external CPU pins, through real PLA and eight
         // SID engines. RAM initialization supplies a defined VIC open bus.
-        for(integer a=0;a<32768;a++)begin dut.main_ram_i.main_low[a]=8'h5a;dut.main_ram_i.main_high[a]=8'h5a;end
+        for(integer a=0;a<65536;a++)write_test_ram(a,8'h5a);
         for(integer a=0;a<1024;a++)dut.main_ram_i.colour[a]=4'h5;
         control[10]=0;pause_request=0;repeat(20000)@(negedge clk);
         force dut.cpu_island_i.cpu_enable=0;

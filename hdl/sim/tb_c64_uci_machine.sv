@@ -5,10 +5,10 @@
 module tb_c64_uci_machine #(parameter integer NTSC=0);
     reg clk=0,fastclk=0;
     initial forever begin
-        #7.8125;clk=1;fastclk=1;
-        #7.8125;fastclk=0;
-        #7.8125;clk=0;fastclk=1;
-        #7.8125;fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #3.90625; fastclk=1; clk=(phase<2);
+            #3.90625; fastclk=0;
+        end
     end
     reg reset=1,pause_request=1;
     reg [31:0] config_word=0;

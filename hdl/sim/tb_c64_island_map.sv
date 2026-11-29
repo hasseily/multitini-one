@@ -2,6 +2,7 @@
 `timescale 1ns/1ps
 module tb_island_map;
     reg clk=0,reset=1,port_write_retired=0;
+    wire advance=1'b1;
     always #5 clk=~clk;
     reg [7:0] port_pins=0;
     reg [15:0] addr=0;
@@ -26,7 +27,7 @@ module tb_island_map;
             .FORWARD_PORT_WRITES((config_bits >> 3) & 1),
             .FF00_SNOOP((config_bits >> 4) & 1)
         ) mapper (
-            .clk(clk), .reset(reset), .port_write_retired(port_write_retired),
+            .clk(clk), .advance(advance), .reset(reset), .port_write_retired(port_write_retired),
             .port_pins(port_pins), .addr(addr), .write(write),
             .read_source(encoded), .read_select(direct)
         );

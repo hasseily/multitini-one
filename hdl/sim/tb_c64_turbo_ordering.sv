@@ -5,9 +5,13 @@
 // external island, proxy, split memory and fast ports, at every speed policy.
 module tb_c64_turbo_ordering;
     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
-    always #5 clk=~clk;
-    // First CPU rising edge lies a quarter native cycle after a native edge.
-    initial begin #1.25; fastclk=1; forever #2.5 fastclk=~fastclk; end
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
+    initial forever begin
+        for (int phase=0; phase<4; phase++) begin
+            #(ntsc ? 3.8195 : 3.965); fastclk=1; clk=(phase<2);
+            #(ntsc ? 3.8195 : 3.965); fastclk=0;
+        end
+    end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
     reg[13:0]rom_addr=0;
@@ -32,9 +36,10 @@ module tb_c64_turbo_ordering;
     integer trace_file,failures=0,first_bad=-1;
     reg comparing=0,started=0,finished=0,setup_ready=0;
     reg [3:0] rate=0;reg badline=1;
+    reg boost=0;
     for(genvar g=0;g<2;g=g+1)begin: lane
         c64_turbo_exact_lane #(.EXTERNAL(g)) dut(
-            .test_config(g ? (32'h410 | {28'd0,rate} | (badline?32'h40:0)) : 32'd0),
+            .test_config(g ? (32'h410 | {28'd0,rate} | (badline?32'h40:0) | (boost?32'h80000:0)) : 32'd0),
             .clk(clk),.fastclk(fastclk),.reset_n(reset_n),.pause(pause),.memory_wait(memory_wait),
             .ntsc(ntsc),.irq_n(irq_n),.nmi_n(nmi_n),.bios(bios),.rom_we(rom_we),.loader_we(loader_we),
             .rom_addr(rom_addr),.rom_data(rom_data),.loader_data(loader_data),.loader_addr(loader_addr),
@@ -102,9 +107,10 @@ module tb_c64_turbo_ordering;
         $fdisplay(trace_file,"ntsc,badline,index,sequence,native,accelerated");
         for(integer standard=0;standard<2;standard++)begin
             ntsc=standard;reset_n=0;pause=1;load_all();
-            for(integer bad=0;bad<2;bad++)for(integer index=0;index<16;index++)begin
+            for(integer bad=0;bad<2;bad++)for(integer index=0;index<17;index++)begin
                 integer timeout_ticks;
-                comparing=0;reset_n=0;pause=1;badline=bad;rate=index;
+                comparing=0;reset_n=0;pause=1;badline=bad;
+                boost=(index==16);rate=boost ? 4'd15 : index;
                 repeat(160)@(negedge clk);
                 trace_length[0]=0;trace_length[1]=0;trace_started=0;trace_finished=0;
                 comparing=1;reset_n=1;pause=0;timeout_ticks=0;
@@ -131,7 +137,7 @@ module tb_c64_turbo_ordering;
             end
         end
         $fclose(trace_file);
-        if(cases!=64||fio_entries_seen<60)$fatal(1,"accelerated ordering coverage");
+        if(cases!=68||fio_entries_seen<60)$fatal(1,"accelerated ordering coverage");
         $display("PASS: accelerated machine ordering cases=%0d cycles=%0d fio_writes=%0d",cases,total_cycles,fio_entries_seen);$finish;
     end
     initial begin #100000000;$fatal(1,"ordering global timeout");end

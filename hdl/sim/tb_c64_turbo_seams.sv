@@ -4,11 +4,12 @@
 // before a chosen exact transaction. Compare every accepted CPU bus cycle.
 module tb_c64_turbo_seams;
     reg clk=0,fastclk=0,ntsc=0,reset_n=0,pause=1;
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #(ntsc?7.638:7.9295);fastclk=1;clk=1;
-        #(ntsc?7.638:7.9295);fastclk=0;
-        #(ntsc?7.638:7.9295);fastclk=1;clk=0;
-        #(ntsc?7.638:7.9295);fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #(ntsc ? 3.8195 : 3.965); fastclk=1; clk=(phase<2);
+            #(ntsc ? 3.8195 : 3.965); fastclk=0;
+        end
     end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
@@ -130,7 +131,7 @@ module tb_c64_turbo_seams;
                     $fatal(1,"Seam coverage target=%0d cause=%0d lengths=%0d/%0d trip=%b release=%b exact=%b return=%b pending=%0d",target,cause,length,reference_length,tripped,released,saw_exact,saw_return,trip_pending);
                 if(target_retires!=1||target_native!=1||vic_writes!=3||sid_writes!=(target==2)||ack_writes!=(target==3)||collision_reads!=(target==4)||cia_reads!=(target==1))
                     $fatal(1,"Duplicate/missing seam side effect target=%0d cause=%0d retires=%0d native=%0d vic=%0d sid=%0d ack=%0d collision=%0d cia=%0d",target,cause,target_retires,target_native,vic_writes,sid_writes,ack_writes,collision_reads,cia_reads);
-                if(target==0&&lane[0].dut.accelerated.main_ram_i.main_low[16'h2200]!==8'h5a)$fatal(1,"Exact last RAM write lost");
+                if(target==0&&lane[0].dut.accelerated.main_ram_i.ram_lanes[0].bytes['h880]!==8'h5a)$fatal(1,"Exact last RAM write lost");
                 $fdisplay(rows,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",ntsc,target,cause,length,trip_pending,target_retires,target_native,vic_writes,sid_writes,ack_writes,collision_reads,cia_reads);
                 $display("SEAM_SUMMARY ntsc=%0d target=%0d cause=%0d cycles=%0d",ntsc,target,cause,length);cases++;
             end

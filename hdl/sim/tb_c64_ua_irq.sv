@@ -4,11 +4,12 @@
 // wiring. The real T65 handles them through the exact or accelerated proxy.
 module tb_c64_ua_irq;
     reg clk=0,fastclk=0,reset_n=0,pause=1,ntsc=0;
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #7.8125;fastclk=1;clk=1;
-        #7.8125;fastclk=0;
-        #7.8125;fastclk=1;clk=0;
-        #7.8125;fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #3.90625; fastclk=1; clk=(phase<2);
+            #3.90625; fastclk=0;
+        end
     end
     reg [1:0] bios=0;
     reg rom_we=0,loader_we=0;

@@ -37,6 +37,7 @@ def main():
     out.mkdir(parents=True);cp=ROOT/'hdl/core/c64';receipt={'schema':1,'status':'FAIL','source_sha256':{},'sources_unchanged':False}
     try:
         lane=ordering.make_lane(io2=True)
+        lane=lane.replace('ext_cpu_we || dma_we', 'ext_cpu_we || reu_dma_we')
         lane=lane.replace(".ff00_write(1'b0)",".ff00_write(ext_cpu_bus_valid && ext_cpu_we && ext_cpu_addr==16'hff00)",1)
         lane=lane.replace('wire test_iof;',"""wire test_iof;
     wire reu_dma_req,reu_dma_valid,reu_dma_idle,reu_dma_peek,reu_dma_last_write,reu_dma_we,reu_dma_ack;

@@ -4,11 +4,12 @@
 // accelerated instruction engine through native DMA and final release.
 module tb_c64_turbo_dma;
     reg clk=0,fastclk=0,ntsc=0,reset_n=0,pause=1;
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #(ntsc?7.638:7.9295);fastclk=1;clk=1;
-        #(ntsc?7.638:7.9295);fastclk=0;
-        #(ntsc?7.638:7.9295);fastclk=1;clk=0;
-        #(ntsc?7.638:7.9295);fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #(ntsc ? 3.8195 : 3.965); fastclk=1; clk=(phase<2);
+            #(ntsc ? 3.8195 : 3.965); fastclk=0;
+        end
     end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
@@ -28,6 +29,11 @@ module tb_c64_turbo_dma;
         .bios(bios),.rom_we(rom_we),.rom_addr(rom_addr),.rom_data(rom_data),.loader_we(loader_we),.loader_addr(loader_addr),.loader_data(loader_data),
         .dma_req(1'b0),.dma_we(1'b0),.dma_addr(16'd0),.dma_data(8'd0),.dbg_phase(phase),.dbg_native_ce(native_ce),.dbg_rdy(ba),.dbg_hold(hold_machine),
         .ram_addr(ram_addr),.ram_ce(ram_ce),.ram_we(ram_we));
+    end
+    wire [7:0] cpu_readback[64],dma_readback[64];
+    for (genvar b=0; b<64; b++) begin
+        assign cpu_readback[b]=lane[0].dut.accelerated.main_ram_i.ram_lanes[b%4].bytes[(16'h2200+b)/4];
+        assign dma_readback[b]=lane[0].dut.accelerated.main_ram_i.ram_lanes[b%4].bytes[(16'h3000+b)/4];
     end
     wire enabled=lane[0].dut.accelerated.cpu_island_i.cpu_enable;
     wire wr=lane[0].dut.accelerated.cpu_island_i.cpu_write;
@@ -123,12 +129,12 @@ module tb_c64_turbo_dma;
             if(dma_acks!=64||commands!=1||dma_edges!=1||ff00_native!=deferred||ff00_cpu!=deferred||completion_markers!=1||hold_clocks==0||wait_clocks==0||ba_low_clocks==0||native_ticks<64||!released)
                 $fatal(1,"Incomplete real DMA coverage ntsc=%0d mode=%0d fetch=%0d deferred=%0d acks=%0d commands=%0d edges=%0d ff00=%0d/%0d completion=%0d hold=%0d waits=%0d BA=%0d",ntsc,mode,fetch,deferred,dma_acks,commands,dma_edges,ff00_native,ff00_cpu,completion_markers,hold_clocks,wait_clocks,ba_low_clocks);
             for(integer a=0;a<64;a++)begin
-                if(lane[0].dut.accelerated.main_ram_i.main_low[16'h2200+a]!==((fetch?8'h80:8'h40)+a))$fatal(1,"CPU readback after DMA byte%0d",a);
+                if(cpu_readback[a]!==((fetch?8'h80:8'h40)+a))$fatal(1,"CPU readback after DMA byte%0d",a);
                 if(fetch)begin
-                    if(lane[0].dut.accelerated.main_ram_i.main_low[16'h3000+a]!==8'h80+a)$fatal(1,"Fetch final RAM byte%0d",a);
+                    if(dma_readback[a]!==8'h80+a)$fatal(1,"Fetch final RAM byte%0d",a);
                 end else if(lane[0].dut.reu_memory[256+a]!==8'h40+a)$fatal(1,"Stash final REU byte%0d",a);
             end
-            if(lane[0].dut.accelerated.main_ram_i.main_low[16'h2107][6]!==1'b1)$fatal(1,"Missing REU EOB status");
+            if(lane[0].dut.accelerated.main_ram_i.ram_lanes[3].bytes['h841][6]!==1'b1)$fatal(1,"Missing REU EOB status");
             if(lane[0].dut.write_bytes!==(fetch?0:64))$fatal(1,"Wrong REU backing-write count");
             if(exact_trigger_retires!=(mode==0))$fatal(1,"Exact accepted trigger completion count");
             $fdisplay(rows,"%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",ntsc,mode,fetch,deferred,dma_acks,commands,ff00_native,ff00_cpu,ff00_local_writes,ff00_native_writes,hold_clocks,wait_clocks,ba_low_clocks,native_ticks,post_dma_enables,exact_trigger_retires);

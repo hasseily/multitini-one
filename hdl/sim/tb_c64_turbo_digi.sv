@@ -4,12 +4,12 @@
 // VIC bus steals and landed fast SID writes. Index 15, D031=8F and 0F.
 module tb_c64_turbo_digi;
     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
-    // One generator, exact 2:1 clocks with coincident rising edges.
+    // Four CPU-island cycles per native fabric cycle, with aligned rising edges.
     initial forever begin
-        #(ntsc?7.638:7.9295);fastclk=1;clk=1;
-        #(ntsc?7.638:7.9295);fastclk=0;
-        #(ntsc?7.638:7.9295);fastclk=1;clk=0;
-        #(ntsc?7.638:7.9295);fastclk=0;
+        for (int phase=0; phase<4; phase++) begin
+            #(ntsc ? 3.8195 : 3.965); fastclk=1; clk=(phase<2);
+            #(ntsc ? 3.8195 : 3.965); fastclk=0;
+        end
     end
     reg [1:0]bios=0;
     reg rom_we=0,loader_we=0;
@@ -125,7 +125,7 @@ module tb_c64_turbo_digi;
             if(lane[1].dut.accelerated.cpu_island_i.active_badline!==badline ||
                lane[1].dut.island_active_index!==4'd15 ||
                lane[1].dut.turbo_regs_i.live_d031!==(badline?8'h0f:8'h8f))$fatal(1,"D031 index15 policy not adopted");
-            expected_period=(standard?128:123)*64;
+            expected_period=(standard?128:123)*128;
             expected_samples=(standard?2*65*263:2*63*312)/(standard?128:123);
             samples=0;last_sid=fast_ticks;min_interval=32'h7fffffff;max_interval=0;
             ba_low_ticks=0;io_low_acks=0;sid_low_writes=0;cpu_low_enables=0;measure_ticks=0;
@@ -140,10 +140,10 @@ module tb_c64_turbo_digi;
             if(samples<expected_samples-1||samples>expected_samples+1||
                cia_acks<samples-1||cia_acks>samples+1||timer_edges<samples-1||timer_edges>samples+1)
                 $fatal(1,"Digi lost/duplicated timer event or acknowledge");
-            if(!badline && (span_error>64||span_error< -64))$fatal(1,"Digi wrong sustained timer cadence");
-            if(!badline && (max_interval-min_interval>64 || io_low_acks==0 || sid_low_writes==0 || cpu_low_enables==0))
+            if(!badline && (span_error>128||span_error< -128))$fatal(1,"Digi wrong sustained timer cadence");
+            if(!badline && (max_interval-min_interval>128 || io_low_acks==0 || sid_low_writes==0 || cpu_low_enables==0))
                 $fatal(1,"Digi D031=8F bound or BA-low forward failed");
-            if(badline && max_interval-min_interval<=64)$fatal(1,"Digi D031=0F did not detect expected stalls");
+            if(badline && max_interval-min_interval<=128)$fatal(1,"Digi D031=0F did not detect expected stalls");
             cases++;
         end
         $fclose(rows_file);$fclose(summary_file);$display("TURBO_DIGI PASS cases=%0d",cases);$finish;
