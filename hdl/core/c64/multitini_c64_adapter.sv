@@ -566,8 +566,30 @@ module multitini_c64_adapter #(
             core_enable <= 1'b1;
     end
 
-    multitini_c64_island_memory main_ram_i (
+    // C903 only. Sample the existing diagnostic arm while the guest is held
+    // in reset. Changing the diagnostic register during a live transaction
+    // cannot switch the CPU's memory response or retirement schedule.
+    logic allow_high = 1'b0;
+    logic high_mode, mem_opportunity, mem_hit, mem_available;
+    logic raw_cpu_write, main_read_accepted;
+    always_ff @(posedge cpu_clk) if (ext_reset) allow_high <= cpu_config[19];
+
+    // systemWe can only select the external CPU write or the REU write.
+    // The native colour pulse is registered one native edge after that
+    // selection. Reserving both intervals keeps the PLA and cartridge
+    // decode on the native RAM port, away from fast CPU retirement.
+    wire native_bus_write = ext_cpu_we || reu_dma_write;
+    logic previous_native_bus_write = 1'b0;
+    always_ff @(posedge core_clk) previous_native_bus_write <= native_bus_write;
+    wire native_write_reservation = native_bus_write || previous_native_bus_write ||
+                                    prg_ram_wr || uci_ram_write;
+
+    multitini_c64_island_memory #(.USE_NATIVE_WRITE_RESERVATION(1'b1)) main_ram_i (
         .clk_cpu(cpu_clk), .clk_native(core_clk),
+        .native_write_reservation(native_write_reservation),
+        .high_mode(high_mode), .mem_opportunity(mem_opportunity),
+        .mem_hit(mem_hit), .mem_available(mem_available), .cache_reset(ext_reset),
+        .raw_cpu_write(raw_cpu_write), .main_read_accepted(main_read_accepted),
         .cpu_ce(cpu_mem_ce), .cpu_ram_we(cpu_mem_ram_we),
         .cpu_colour_we(cpu_mem_colour_we), .cpu_addr(cpu_mem_addr),
         .cpu_wdata(cpu_mem_wdata), .ram_low_q(ram_low_q), .ram_high_q(ram_high_q),
@@ -590,6 +612,9 @@ module multitini_c64_adapter #(
     assign island_fio_data = !fio_rd_sid && fast_rd_override ? fast_rd_data : fio_rd_data;
     multitini_c64_cpu_island #(.FIO_DEPTH(FIO_DEPTH)) cpu_island_i (
         .clk_cpu(cpu_clk), .c64_aresetn(!reset), .ext_reset(ext_reset),
+        .allow_high(allow_high), .high_mode(high_mode), .mem_opportunity(mem_opportunity),
+        .mem_hit(mem_hit), .mem_available(mem_available),
+        .raw_cpu_write(raw_cpu_write), .main_read_accepted(main_read_accepted),
         .ext_phase(ext_phase), .ext_frame_run(ext_frame_run),
         .ext_irq_n(ext_irq_n), .ext_nmi_n(ext_nmi_n), .ext_rdy(ext_rdy),
         .ext_dma_hold(ext_dma_hold), .pause_request(prg_install_pause || pause_request || extension_pause),

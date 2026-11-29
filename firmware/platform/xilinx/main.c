@@ -465,6 +465,25 @@ static bool shell_is_c64(void)
     return shell_read(MT_REG_CORE_ID) == MT_C64_CORE_ID;
 }
 
+/* Both routed C906 test images sample CPU_CONFIG[19] while the guest is
+ * in reset. Their highest normal speed index then runs at 128x. */
+static bool c64_has_128x_clock(void)
+{
+    return shell_read(MT_REG_SHELL_BUILD_ID) == UINT32_C(0x4D00C906);
+}
+
+static unsigned c64_test_top_mhz_tenths(void)
+{
+    if (!c64_has_128x_clock()) return 0U;
+    return shell_read(MT_REG_CORE_VARIANT_INDEX) == 1U ? 1309U : 1261U;
+}
+
+static void write_c64_cpu_config(uint32_t config)
+{
+    if (c64_has_128x_clock()) config |= MT_C64_CPU_CONFIG_DIAGNOSTICS;
+    Xil_Out32(MT_SHELL_BASE_ADDRESS + MT_REG_C64_CPU_CONFIG, config);
+}
+
 /* This must inspect the live image, including before content services are
  * initialized. A disabled REU can still have posted DDR writes to drain.
  * Older C64 images have no DDR drain contract at VIDEO_FRAME_STATUS. */
@@ -1113,6 +1132,8 @@ static bool stream_c64_rom_profile(const uint8_t *system_bundle,
 
     /* Decided here, beside the ROM streams, so the cable can never disagree
      * with the installed pair. Every caller holds the core in reset. */
+    if (c64_has_128x_clock())
+        write_c64_cpu_config(shell_read(MT_REG_C64_CPU_CONFIG));
     set_c64_drive_parallel_cable(fast && drive_available);
     Xil_Out32(MT_SHELL_BASE_ADDRESS + MT_REG_ERROR, MT_ERROR_CORE_LOAD);
     if (drive_available) {
@@ -3044,8 +3065,7 @@ static int apply_c64_title(void *context, const mt_c64_title_values_t *v, bool l
             const uint32_t previous = shell_read(MT_REG_C64_CPU_CONFIG);
             const uint32_t config =
                 mt_c64_turbo_config(v->detail, v->flags, v->turbo, &caps, previous, false);
-            Xil_Out32(MT_SHELL_BASE_ADDRESS + MT_REG_C64_CPU_CONFIG,
-                      mt_c64_debug_effective_overlay(&c64_debug, config, previous, event));
+            write_c64_cpu_config(mt_c64_debug_effective_overlay(&c64_debug, config, previous, event));
         }
         set_c64_cpu_turbo(c64_legacy_turbo_available && v->turbo);
         (void)usb_hid_service_set_joystick_port(v->joystick);
@@ -3145,7 +3165,7 @@ static void configure_c64_turbo(const mt_core_selection_t *selection,
             mt_c64_turbo_config(values.detail, values.flags, enabled, &caps, previous, false);
         const uint32_t config = mt_c64_debug_effective_overlay(&c64_debug,
             stored, previous, apply);
-        Xil_Out32(MT_SHELL_BASE_ADDRESS + MT_REG_C64_CPU_CONFIG, config);
+        write_c64_cpu_config(config);
     }
     set_c64_cpu_turbo(selection->package.abi_minor >= 8U && enabled);
 }
@@ -3367,6 +3387,7 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.c64_turbo_detail = persistent_settings.c64_turbo_detail;
         state.c64_turbo_flags = persistent_settings.c64_turbo_flags;
         if (features.turbo) {
+            state.c64_test_top_mhz_tenths = c64_test_top_mhz_tenths();
             state.c64_cpu_config = shell_read(MT_REG_C64_CPU_CONFIG);
             state.c64_cpu_status = shell_read(MT_REG_C64_CPU_STATUS);
         }
@@ -6059,12 +6080,16 @@ static void change_c64_turbo(size_t option)
         c64_debug.override_active = true;
     } else if (committed) {
         const uint32_t live = shell_read(MT_REG_C64_CPU_STATUS);
-        const unsigned requested = value.turbo
-            ? mt_c64_speed_mhz(mt_c64_clamp_speed(value.detail & 15U, (uint16_t)caps.cpu)) : 1U;
+        const unsigned top = c64_test_top_mhz_tenths();
+        char requested[16], effective[16];
+        mt_c64_speed_label(requested, value.turbo ?
+            mt_c64_clamp_speed(value.detail & 15U, (uint16_t)caps.cpu) : 0U,
+            (shell_read(MT_REG_C64_CPU_CONFIG) & MT_C64_CPU_CONFIG_C64U_TOP) ? 0U : top);
+        mt_c64_speed_label(effective, live & 15U, (live & MT_C64_CPU_STATUS_C64U_TOP) ? 0U : top);
         char text[128];
-        (void)snprintf(text, sizeof text, "%u MHz %s; now %u MHz (%s)", requested,
+        (void)snprintf(text, sizeof text, "%s %s; now %s (%s)", requested,
                        (c64_title_service_overlay()->owned & group) ? "for this title" : "saved",
-                       mt_c64_speed_mhz(live & 15U), mt_c64_turbo_reason(live));
+                       effective, mt_c64_turbo_reason(live));
         set_supervisor_status(text);
     }
 }

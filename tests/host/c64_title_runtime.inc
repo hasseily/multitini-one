@@ -43,6 +43,7 @@ static uint32_t peripheral_control;
 static bool attached, save_fail, map_save_fail, supervisor_menu_dirty, held, hold_fail;
 static bool legacy_enabled;
 static uint32_t expansion_caps, config, cpu_config, sid_status, ua_fault, index_register;
+static uint32_t shell_build_id, shell_variant;
 static uint32_t table_words[57];
 static unsigned writes, saves, map_saves, hold_count, table_writes, commits, commit_mode;
 static uint8_t joystick, c64_selected_sid;
@@ -51,6 +52,8 @@ static char message[160];
 static const char *cfg_text;
 static uint32_t shell_read(uint32_t reg)
 {
+    if (reg == MT_REG_SHELL_BUILD_ID) return shell_build_id;
+    if (reg == MT_REG_CORE_VARIANT_INDEX) return shell_variant;
     if (reg == MT_REG_ABI_VERSION) return supervisor.active.package.abi_minor;
     if (reg == MT_REG_C64_PERIPHERAL_CONTROL) return peripheral_control;
     if (reg == MT_REG_C64_EXPANSION_CONFIG)

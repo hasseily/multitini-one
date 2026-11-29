@@ -551,17 +551,17 @@ if {$machine eq "C64"} {
     set c64_clock_mhz [expr {$c64_ntsc_mode ? 32.727273 : 31.524725}]
 }
 set_property -dict [list \
-    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $c64_clock_mhz \
+    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ [expr {$machine eq "C64" ? 4*$c64_clock_mhz : $c64_clock_mhz}] \
     CONFIG.PRIM_IN_FREQ {150.000} \
     CONFIG.PRIM_SOURCE {No_buffer} \
     CONFIG.RESET_PORT {resetn} \
     CONFIG.RESET_TYPE {ACTIVE_LOW}] $c64_wiz
 if {$machine eq "C64"} {
     set_property -dict [list CONFIG.NUM_OUT_CLKS {2} CONFIG.CLKOUT2_USED {true} \
-        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ [expr {2*$c64_clock_mhz}] \
+        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ $c64_clock_mhz \
         CONFIG.CLKOUT2_REQUESTED_PHASE {0.000}] $c64_wiz
-    if {$c64_ntsc_mode} {set c64_mmcm_plan {5 24.0 22.0 11}} \
-    else {set c64_mmcm_plan {7 38.25 26.0 13}}
+    if {$c64_ntsc_mode} {set c64_mmcm_plan {5 24.0 5.5 22}} \
+    else {set c64_mmcm_plan {7 38.25 6.5 26}}
     lassign $c64_mmcm_plan c64_d c64_m c64_o0 c64_o1
     set_property -dict [list CONFIG.OVERRIDE_MMCM {true} \
         CONFIG.MMCM_DIVCLK_DIVIDE $c64_d CONFIG.MMCM_CLKFBOUT_MULT_F $c64_m \
@@ -625,11 +625,11 @@ connect_bd_net [get_bd_pins $ps/FCLK_CLK0] \
     [get_bd_pins $ps/M_AXI_GP0_ACLK] [get_bd_pins $ps/S_AXI_HP0_ACLK] \
     [get_bd_pins $ps/S_AXI_HP1_ACLK]
 if {$machine eq "C64"} {
-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] [get_bd_pins $ps/S_AXI_HP3_ACLK]
+    connect_bd_net [get_bd_pins $c64_wiz/clk_out2] [get_bd_pins $ps/S_AXI_HP3_ACLK]
 } else {
     connect_bd_net [get_bd_pins $ps/FCLK_CLK0] [get_bd_pins $ps/S_AXI_HP3_ACLK]
 }
-if {$machine eq "C64" || $amiga_ap68040} {
+if {$amiga_ap68040} {
     connect_bd_net [get_bd_pins $c64_wiz/clk_out2] $c64_cpu_clk
 } else {
     connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_cpu_clk
@@ -660,7 +660,8 @@ connect_bd_net [get_bd_pins $video_wiz/locked] \
     [get_bd_pins $video_reset/dcm_locked]
 connect_bd_net [get_bd_pins $video_reset/peripheral_aresetn] $video_aresetn
 
-connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_clk \
+set machine_native_output [expr {$machine eq "C64" ? "clk_out2" : "clk_out1"}]
+connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_clk \
     [get_bd_pins $c64_reset/slowest_sync_clk]
 # HP2's ACLK is FCLK0 for the Genesis, NES, Spectrum and Atari source rings, and in
 # every image without an HP2 client. C64 REU and IIgs CPU RAM clock HP2 from the
@@ -670,14 +671,14 @@ connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_clk \
 # only once PCAP starts. No PS7 setting changes, so ps7_init.c must stay
 # identical; packaging verifies its hash against the firmware's FSBL.
 if {$machine in {C64 APPLE_IIGS AMIGA}} {
-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] [get_bd_pins $ps/S_AXI_HP2_ACLK]
+    connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] [get_bd_pins $ps/S_AXI_HP2_ACLK]
 } else {
     connect_bd_net [get_bd_pins $ps/FCLK_CLK0] [get_bd_pins $ps/S_AXI_HP2_ACLK]
 }
 if {$machine eq "VECTREX"} {
     connect_bd_net [get_bd_pins $c64_wiz/clk_out2] $c64_capture_clk
 } else {
-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_capture_clk
+    connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_capture_clk
 }
 connect_bd_net [get_bd_pins $c64_wiz/locked] \
     [get_bd_pins $c64_reset/dcm_locked]

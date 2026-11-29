@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "multitini_c64_features.h"
 #include "multitini_c64_interface.h"
+#include <stdio.h>
 
 static const uint8_t speeds[16] = {1,2,3,4,6,8,10,12,14,16,20,24,32,40,48,64};
 
@@ -49,6 +50,13 @@ mt_c64_capabilities_t mt_c64_probe_capabilities(mt_core_link_t *link,
 }
 
 unsigned mt_c64_speed_mhz(unsigned index) { return speeds[index & 15U]; }
+void mt_c64_speed_label(char label[16], unsigned index, unsigned top_mhz_tenths)
+{
+    if (index == 15U && top_mhz_tenths != 0)
+        (void)snprintf(label, 16, "%u.%u MHz", top_mhz_tenths / 10U, top_mhz_tenths % 10U);
+    else
+        (void)snprintf(label, 16, "%u MHz", mt_c64_speed_mhz(index));
+}
 const char *mt_c64_turbo_reason(uint32_t status)
 {
     if (status & MT_C64_CPU_STATUS_CARTRIDGE) return "cartridge";
@@ -107,14 +115,18 @@ uint32_t mt_c64_turbo_config(uint8_t detail, uint8_t flags, bool enabled,
     config |= mode << 4;
     if (!(detail & 0x20U) || !(caps->cpu & MT_C64_CPU_CAPS_BADLINES))
         config |= MT_C64_CPU_CONFIG_BADLINES;
-    if (!(flags & 1U)) config |= MT_C64_CPU_CONFIG_DISK_AUTOSLOW;
+    if (!(flags & 1U)) {
+        config |= MT_C64_CPU_CONFIG_DISK_AUTOSLOW;
+        if (caps->cpu2 & MT_C64_CPU_CAPS2_STATIC_RELEASE)
+            config |= MT_C64_CPU_CONFIG_STATIC_RELEASE;
+    }
     if ((flags & 2U) && (caps->cpu & MT_C64_CPU_CAPS_CARTRIDGE_TURBO))
         config |= MT_C64_CPU_CONFIG_CARTRIDGE_NATIVE;
     if ((detail & 0x10U) && (caps->cpu2 & MT_C64_CPU_CAPS2_FOLLOW_CPU))
         config |= MT_C64_CPU_CONFIG_FOLLOW_CPU;
     if (enabled && (flags & 8U) && (caps->cpu2 & MT_C64_CPU_CAPS2_SCPU_DETECT))
         config |= MT_C64_CPU_CONFIG_SCPU_DETECT;
-    config |= previous & MT_C64_CPU_CONFIG_DEBUG_MASK;
+    config |= previous & MT_C64_CPU_CONFIG_DEBUG_ONLY_MASK;
     unsigned counter = (previous >> 12) & 15U;
     if (apply_change && ((config ^ previous) & 0x7FU)) counter = (counter + 1U) & 15U;
     return config | (counter << 12);

@@ -5,6 +5,11 @@
 #include "multitini_core_link.h"
 #include <stdbool.h>
 
+/* Static IEC release is a regular auto-slow policy on capable images.
+ * The other bits in the original register mask belong to the debugger. */
+#define MT_C64_CPU_CONFIG_DEBUG_ONLY_MASK \
+    (MT_C64_CPU_CONFIG_DEBUG_MASK & ~MT_C64_CPU_CONFIG_STATIC_RELEASE)
+
 typedef struct {
     uint32_t expansion, cpu, cpu2;
     bool turbo, ultimate_audio, reu_host, ram_peek, audio_capture;
@@ -14,6 +19,7 @@ typedef struct {
 mt_c64_capabilities_t mt_c64_probe_capabilities(mt_core_link_t *link,
     uint32_t core_id, uint16_t package_major, uint16_t package_minor);
 unsigned mt_c64_speed_mhz(unsigned index);
+void mt_c64_speed_label(char label[16], unsigned index, unsigned top_mhz_tenths);
 const char *mt_c64_turbo_reason(uint32_t status);
 unsigned mt_c64_clamp_speed(unsigned index, uint16_t mask);
 unsigned mt_c64_next_speed(unsigned index, uint16_t mask);

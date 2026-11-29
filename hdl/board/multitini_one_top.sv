@@ -1377,7 +1377,11 @@ module multitini_one_top #(
                 .dst_clk(c64_clk), .dst_resetn(c64_aresetn),
                 .destination_running(c64_running_host),
                 .snapshot({cart_erase_request,peripheral_control,uci_ram_request,uci_control,iec9_control_snapshot,cpu_config,expansion_config,debug_enable,peek_request,reu_host_request}));
-            multitini_word_mailbox #(.WIDTH(356)) status_i (
+            // The low six cpu_status bits come from the fast island. Stage only
+            // their change detection; each submitted payload still comes from
+            // one native edge, including IDs, pause acknowledgement and speed.
+            multitini_word_mailbox #(.WIDTH(356),
+                .SAMPLE_FOR_CHANGE({190'b0, 6'h3f, 160'b0})) status_i (
                 .src_clk(c64_clk), .src_resetn(c64_aresetn),
                 .value({drive_status,cart_erase_status,uci_status,uci_status2,iec9_status_value,cpu_status,ua_status,ua_fetches,reu_misses,peek_status,reu_host_status}),
                 .dst_clk(control_clk), .dst_resetn(control_aresetn),

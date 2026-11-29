@@ -36,12 +36,13 @@ proc get_timing_paths {args} {
 }
 proc get_property {key object} {
     switch -- $key {
-        PERIOD {if {$object eq "fast"} {return 10.0}; return 20.0}
+        PERIOD {if {$object eq "fast"} {return 10.0}; return 40.0}
         MASTER_CLOCK {return parent}
-        IS_CLKARDCLK_INVERTED {return 1}
+        IS_CLKARDCLK_INVERTED {return 0}
         IS_CLKBWRCLK_INVERTED {return 0}
         SLACK {return $::slack}
-        REQUIREMENT {if {$object eq "half"} {return 5.0}; return 10.0}
+        REQUIREMENT {return 10.0}
+        EXCEPTION {return {}}
         UNCERTAINTY {return 0.4}
         USER_UNCERTAINTY {return $::duty}
     }
@@ -63,6 +64,9 @@ class C64TimingPolicyTests(unittest.TestCase):
         cases = [('default', '4D00C708', 'C64', 0.100, True),
                  ('default', '4D00C708', 'C64', 0.099, False),
                  ('default', '4D00C709', 'C64', 0.100, True),
+                 ('c64-4x-0.050', '4D00C906', 'C64', 0.050, True),
+                 ('c64-4x-0.050', '4D00C906', 'C64', 0.049, False),
+                 ('c64-4x-0.050', '4D00C905', 'C64', 0.100, False),
                  ('default', '4D00C713', 'C64', 0.099, False),
                  ('default', '4D00C713', 'C64', 0.100, True),
                  ('dev8-over-0.050', '4D00C708', 'C64', 0.051, True),
@@ -159,7 +163,7 @@ c64_write_timing_policy {{{path}}} $policy $paths
         capture = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(capture)
         with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='timing-policy-capture-') as folder:
-            for policy in ('dev8-over-0.050', 'dev3-over-0.010'):
+            for policy in ('dev8-over-0.050', 'dev3-over-0.010', 'c64-4x-0.050'):
                 for standard in ('PAL', 'NTSC'):
                     output = Path(folder) / (policy + '-' + standard + '.json')
                     args = ['capture', '--machine', 'C64', '--c64-video-standard', standard,
@@ -176,15 +180,14 @@ c64_write_timing_policy {{{path}}} $policy $paths
 
     def test_placement_margin_applies_and_restores_exact_values(self):
         stub = r'''
-set u [dict create fabric 0.200 pixel {} rf 0.200 fr 0.200]
+set u [dict create fabric 0.200 pixel {} rr 0.200]
 proc get_clocks {args} {
     if {[lsearch -exact $args -filter]>=0} {return pixel}
-    switch -- [lindex $args end] {clk_fpga_0 {return fabric} clk_out2_zynq_ps_bd_clk_wiz_c64_0 {return fast}}
+    switch -- [lindex $args end] {clk_fpga_0 {return fabric} clk_out1_zynq_ps_bd_clk_wiz_c64_0 {return fast}}
     error "Unexpected clock query: $args"
 }
 proc get_timing_paths {args} {
-    if {[lsearch -exact $args -rise_from]>=0 && [lsearch -exact $args -fall_to]>=0} {return rf}
-    if {[lsearch -exact $args -fall_from]>=0 && [lsearch -exact $args -rise_to]>=0} {return fr}
+    if {[lsearch -exact $args -rise_from]>=0 && [lsearch -exact $args -rise_to]>=0} {return rr}
     set src [lindex $args [expr {[lsearch -exact $args -from]+1}]]
     if {$src ne [lindex $args [expr {[lsearch -exact $args -to]+1}]]} {error "Unexpected path query: $args"}
     return $src
@@ -197,19 +200,18 @@ proc set_clock_uncertainty {args} {
     if {[lindex $args 0] ne "-setup"} {error "Unexpected clock constraint mutation"}
     set value [lindex $args 1]
     if {[llength $args]==3 && [lindex $args 2] eq "pixel"} {dict set ::u pixel $value; return}
-    if {[lrange $args 2 end] eq {-rise_from fast -fall_to fast}} {dict set ::u rf $value; return}
-    if {[lrange $args 2 end] eq {-fall_from fast -rise_to fast}} {dict set ::u fr $value; return}
+    if {[lrange $args 2 end] eq {-rise_from fast -rise_to fast}} {dict set ::u rr $value; return}
     error "Unexpected setup relation: $args"
 }
-proc show {} {return "fabric=[dict get $::u fabric] pixel=[dict get $::u pixel] rf=[dict get $::u rf] fr=[dict get $::u fr]"}
+proc show {} {return "fabric=[dict get $::u fabric] pixel=[dict get $::u pixel] rr=[dict get $::u rr]"}
 '''
         apply = (ROOT / 'scripts/apply_c64_placement_margin.tcl').as_posix()
         cases = {
             'pass': ('', f'source {{{apply}}}\nputs "APPLIED [show]"\nc64_placement_margin::restore\n',
-                     'fabric=0.200 pixel=0.000 rf=0.200 fr=0.200'),
+                     'fabric=0.200 pixel=0.000 rr=0.200'),
             'pixel-already-set': ('dict set u pixel 0.200\n', f'source {{{apply}}}\n', None),
             'fabric-missing': ('dict set u fabric 0.000\n', f'source {{{apply}}}\n', None),
-            'cpu-not-nominal': ('dict set u fr 0.300\n', f'source {{{apply}}}\n', None),
+            'cpu-not-nominal': ('dict set u rr 0.300\n', f'source {{{apply}}}\n', None),
             'double-apply': ('', f'source {{{apply}}}\nsource {{{apply}}}\n', None),
             'restore-without-apply': ('', f'source {{{(ROOT / "scripts/c64_placement_margin.tcl").as_posix()}}}\n'
                                           'c64_placement_margin::restore\n', None),
@@ -221,7 +223,7 @@ proc show {} {return "fabric=[dict get $::u fabric] pixel=[dict get $::u pixel] 
                 result = subprocess.run([TCL], input=script, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 if final:
-                    self.assertIn('APPLIED fabric=0.200 pixel=0.300 rf=0.300 fr=0.300', result.stdout)
+                    self.assertIn('APPLIED fabric=0.200 pixel=0.300 rr=0.300', result.stdout)
                     self.assertIn('C64_PLACEMENT_MARGIN_RESTORED', result.stdout)
                     self.assertIn('FAILED=0 FINAL ' + final, result.stdout)
                 else:
@@ -239,7 +241,7 @@ proc show {} {return "fabric=[dict get $::u fabric] pixel=[dict get $::u pixel] 
 
     def test_cpu_pressure_restores_exact_constraints_even_on_error(self):
         stub = r'''
-set rf 0.200; set fr 0.200; set other 0.0; set changed_clock 0; set calls 0
+set rr 0.200; set other 0.0; set changed_clock 0; set calls 0
 proc get_clocks {args} {
     if {![llength $args]} {return {clk_out2_zynq_ps_bd_clk_wiz_c64_0 clk_out1_zynq_ps_bd_clk_wiz_c64_0 clk_fpga_0 clk_out1_zynq_ps_bd_clk_wiz_video_0}}
     return [lindex $args end]
@@ -256,8 +258,7 @@ proc get_timing_paths {args} {
 }
 proc get_property {key object} {
     if {$key eq "USER_UNCERTAINTY"} {
-        if {$object eq "max/rise/fall"} {return $::rf}
-        if {$object eq "max/fall/rise"} {return $::fr}
+        if {$object eq "max/rise/rise"} {return $::rr}
         return $::other
     }
     if {$key eq "SLACK"} {return 0.060}
@@ -267,12 +268,11 @@ proc set_clock_uncertainty {args} {
     if {[lindex $args 0] ne "-setup" || [llength $args]!=6} {error "Unexpected clock constraint mutation"}
     set value [lindex $args 1]
     if {$value ni {0.200 0.300}} {error "Unexpected setup pressure"}
-    if {[lindex $args 2] eq "-rise_from" && [lindex $args 4] eq "-fall_to"} {set ::rf $value
-    } elseif {[lindex $args 2] eq "-fall_from" && [lindex $args 4] eq "-rise_to"} {set ::fr $value
+    if {[lindex $args 2] eq "-rise_from" && [lindex $args 4] eq "-rise_to"} {set ::rr $value
     } else {error "Unexpected setup edge pair"}
 }
 proc phys_opt_design {args} {
-    if {$args ne "-directive AggressiveExplore" || $::rf!=0.300 || $::fr!=0.300} {error "Wrong physical optimization target"}
+    if {$args ne "-directive AggressiveExplore" || $::rr!=0.300} {error "Wrong physical optimization target"}
     incr ::calls
     switch -- $::scenario {
         optimizer-error {error "synthetic optimizer failure"}
@@ -287,7 +287,7 @@ proc phys_opt_design {args} {
                           'set failed [catch {source {' +
                           (ROOT / 'scripts/optimize_c64_cpu_margin.tcl').as_posix() +
                           '}} message]\n' + '''
-if {$rf!=0.200 || $fr!=0.200 || $calls!=1} {puts stderr "Restoration or bounded-pass count failed"; exit 1}
+if {$rr!=0.200 || $calls!=1} {puts stderr "Restoration or bounded-pass count failed"; exit 1}
 if {$failed!=[expr {$scenario ne "pass"}]} {puts stderr "Wrong failure result: $message"; exit 2}
 puts "PASS restored constraints and correct failure status"
 ''')

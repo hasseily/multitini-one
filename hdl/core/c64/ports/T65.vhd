@@ -204,8 +204,11 @@ architecture rtl of T65 is
   signal ALU_Op_r           : T_ALU_Op;
   signal Write_Data_r       : T_Write_Data;
   signal Set_Addr_To_r      : T_Set_Addr_To;
-  signal PCAdder            : unsigned(8 downto 0);
-  signal branch_dummy_addr  : unsigned(15 downto 0);
+  signal branch_sum         : unsigned(8 downto 0);
+  attribute keep : string;
+  attribute keep of branch_sum : signal is "true";
+  signal branch_origin_page : unsigned(7 downto 0);
+  signal branch_was_added   : std_logic;
   signal pc_bus_addr        : unsigned(15 downto 0);
 
   signal RstCycle           : std_logic;
@@ -379,7 +382,8 @@ begin
   begin
     if Res_n_i = '0' then
       PC <= (others => '0');  -- Program Counter
-      branch_dummy_addr <= (others => '0');
+      branch_origin_page <= (others => '0');
+      branch_was_added <= '0';
       instruction_reg <= "00000000";
       S <= (others => '0');       -- Dummy
       PBR <= (others => '0');
@@ -465,23 +469,22 @@ begin
           --
           -- jump control logic
           --
-          if PCAdd = '1' then
-            branch_dummy_addr <= PC(15 downto 8) & PCAdder(7 downto 0);
-          end if;
+          branch_origin_page <= PC(15 downto 8);
+          branch_was_added <= PCAdd;
           case Jump is
             when "01" =>
               PC <= PC + 1;
             when "10" =>
               PC <= unsigned(DI & DL);
             when "11" =>
-              if PCAdder(8) = '1' then
+              if branch_sum(8) = '1' then
                 if DL(7) = '0' then
                   PC(15 downto 8) <= PC(15 downto 8) + 1;
                 else
                   PC(15 downto 8) <= PC(15 downto 8) - 1;
                 end if;
               end if;
-              PC(7 downto 0) <= PCAdder(7 downto 0);
+              PC(7 downto 0) <= branch_sum(7 downto 0);
             when others => null;
           end case;
         end if;
@@ -489,8 +492,9 @@ begin
     end if;
   end process;
 
-  PCAdder <= resize(PC(7 downto 0),9) + resize(unsigned(DL(7) & DL),9) when PCAdd = '1'
-         else "0" & PC(7 downto 0);
+  -- Relative-jump microcode selects this sum only while PCAdd is high.
+  -- Build it independently so opcode decoding runs in parallel with the carry chain.
+  branch_sum <= resize(PC(7 downto 0),9) + resize(unsigned(DL(7) & DL),9);
 
   process (Res_n_i, Clk)
     variable tmpP:std_logic_vector(7 downto 0);--Lets try to handle loading P at mcycle=0 and set/clk flags at same cycle
@@ -673,7 +677,7 @@ begin
     end if;
   end process;
 
-  Break <= (BreakAtNA and not BAL(8)) or (PCAdd and not PCAdder(8));
+  Break <= (BreakAtNA and not BAL(8)) or (PCAdd and not branch_sum(8));
 
   BAIndex <= Y(7 downto 0) when Set_BusA_To = Set_BusA_To_Y else X(7 downto 0);
 
@@ -691,13 +695,13 @@ begin
       ABC(7 downto 0) and X(7 downto 0)     when Set_BusA_To_AAX,--SAX, SHA
       (others => '-')                       when Set_BusA_To_DONTCARE;--Can probably remove this
 
-  -- The branch adder is available before the architectural PC changes, but
-  -- that value must not leak onto the first dummy read. For a page crossing
-  -- the following dummy read still uses the old high byte. A stalled cycle
-  -- holds these addresses because the saved value changes only on Enable.
-  pc_bus_addr <= PC when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "010"
-    else branch_dummy_addr when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "011"
-    else PC(15 downto 8) & PCAdder(7 downto 0);
+  -- A relative branch already installs the target low byte in PC on T2.
+  -- A crossing T3 still drives the origin page. A non-crossing branch
+  -- has the same origin and target page, including its next opcode fetch.
+  pc_bus_addr(15 downto 8) <= branch_origin_page when Mode = "00" and branch_was_added = '1'
+    else PC(15 downto 8);
+  pc_bus_addr(7 downto 0) <= branch_sum(7 downto 0) when Mode /= "00" and PCAdd = '1'
+    else PC(7 downto 0);
 
   with Set_Addr_To_r select
     A <=

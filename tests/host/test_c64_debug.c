@@ -41,7 +41,8 @@ static void apply_turbo(void *context,bool apply)
 {
     mock_t *m=context;++m->applies;
     const uint32_t previous=m->regs[MT_REG_C64_CPU_CONFIG/4];
-    m->regs[MT_REG_C64_CPU_CONFIG/4]=mt_c64_debug_effective_overlay(&m->service,MT_C64_CPU_CONFIG_DEFAULT,previous,apply);
+    const uint32_t stored=mt_c64_turbo_config(0x41,0,true,&m->service.caps,previous,false);
+    m->regs[MT_REG_C64_CPU_CONFIG/4]=mt_c64_debug_effective_overlay(&m->service,stored,previous,apply);
 }
 static bool cartridge(void *c){return ((mock_t *)c)->cartridge;}
 static bool content_busy(void *c){return ((mock_t *)c)->busy;}
@@ -74,6 +75,9 @@ static void setup(mock_t *m)
 int main(void)
 {
     mock_t m;setup(&m);
+    uint32_t *cpu_config=&m.regs[MT_REG_C64_CPU_CONFIG/4];
+    const uint32_t guard=MT_C64_CPU_CONFIG_DISK_AUTOSLOW|MT_C64_CPU_CONFIG_STATIC_RELEASE;
+    assert((*cpu_config & guard)==guard);
     const char *debug_commands[]={":c64diag on",":uastat",":turbostat",":speed 15",":turbo c64u on",":iec holdoff 20",":iec release on",":peek 1000 256",":ramdump 0000 65536",":reudump 0000 64",":audiocap 1 tone 1953 1967"};
     unsigned reads=m.reads,writes=m.writes,pauses=m.pauses,opens=m.opens;
     for(unsigned i=0;i<sizeof debug_commands/sizeof debug_commands[0];++i)command(&m,debug_commands[i]);
@@ -92,11 +96,13 @@ int main(void)
     assert(mt_c64_debug_effective_overlay(&m.service, turbo_on, 0, true) &
            MT_C64_CPU_CONFIG_SCPU_DETECT);
     const uint32_t applied=m.regs[MT_REG_C64_CPU_CONFIG/4];command(&m,":speed 15");assert(m.regs[MT_REG_C64_CPU_CONFIG/4]==applied);
-    command(&m,":turbo c64u on");command(&m,":iec holdoff 20");command(&m,":iec release on");
+    command(&m,":turbo c64u on");command(&m,":iec holdoff 20");command(&m,":iec release off");
+    assert((*cpu_config & guard)==MT_C64_CPU_CONFIG_DISK_AUTOSLOW);
+    command(&m,":iec release on");assert((*cpu_config & guard)==guard);
     command(&m,":uastat");command(&m,":turbostat");
     const unsigned host_reads=m.host_reads;m.service.caps.reu_host=false;
     command(&m,":uastat");assert(m.host_reads==host_reads);m.service.caps.reu_host=true;
-    assert(m.service.trace && (m.service.debug_bits&MT_C64_CPU_CONFIG_STATIC_RELEASE));
+    assert(m.service.trace);
     command(&m,":peek 1234 3");assert(!m.paused && strstr(m.output,"001234: 61 60 63"));
     reads=m.reads;writes=m.writes;pauses=m.pauses;
     command(&m,":peek ffff 2");command(&m,":peek 0000 257");command(&m,":ramdump 0 65537");
@@ -110,9 +116,11 @@ int main(void)
     assert(m.wav_header[22]==2 && m.wav_header[34]==16 && strstr(m.output,"frames=48000 overflow=0 peak=32768"));
     command(&m,":audiocap 1");m.overflow=true;while(m.service.capture)mt_c64_debug_tick(&m.service);
     assert(strstr(m.output,"Audio capture INVALID"));m.overflow=false;
-    command(&m,":audiocap 10 cancelled");assert(m.service.capture);command(&m,":debug off");
+    command(&m,":audiocap 10 cancelled");assert(m.service.capture);
+    command(&m,":iec release off");command(&m,":debug off");
     assert(!m.service.capture && !m.service.session && !m.service.armed && !m.service.override_active && !m.service.trace && m.service.debug_bits==0);
-    assert(m.regs[MT_REG_DEBUG_CONTROL/4]==0 && (m.regs[MT_REG_C64_CPU_CONFIG/4]&MT_C64_CPU_CONFIG_DEBUG_MASK)==0);
+    assert(m.regs[MT_REG_DEBUG_CONTROL/4]==0 && (*cpu_config & MT_C64_CPU_CONFIG_DEBUG_ONLY_MASK)==0);
+    assert((*cpu_config & guard)==guard);
     assert(m.releases==3);
     /* Public preload works with debug off, retains neighbouring bytes and
      * reports disabled RAM expansion without changing its configuration. */

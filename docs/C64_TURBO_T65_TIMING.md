@@ -1,5 +1,19 @@
 # C64 turbo evidence: T65 against block RAM, out-of-context timing
 
+## Rebuilding the accepted C64
+
+The FPGA build ID for both standards is `4D00C906`. ARM firmware
+`M0.8.3-devC907` selects the 128× top setting for that ID and enables
+idle release when disk auto-slow is on. The normal Vivado project reads
+the four-clock implementation directly from the production HDL.
+
+To build both standards with their +0.050 ns CPU setup floor, run this
+from the repository root in the Vivado 2025.2 environment.
+
+```powershell
+python scripts/build_core_gs.py --image c64-pal --image c64-ntsc --build-id 4D00C906 --output build/c906
+```
+
 ## November 28 follow-up
 
 At the existing PAL clock, three matched out-of-context routes included
@@ -203,6 +217,14 @@ During the second direct PRG load, UART status returned to index 0 and
 reported IEC held. After the load it returned to index 15 automatically.
 The counts came from the benchmark's guest RAM and cover 128 PAL frames.
 This board test used the installed C906 firmware's diagnostic control.
+
+The operator also ran Robert Olessak's MemTest64 v1.11 on the Appletini
+ONE with the 16 MiB REU enabled. All displayed tests passed. MemTest
+reported `normal 282` and `reu 1502` in PAL CIA timer ticks per KiB.
+Those values correspond to 3.58 MB/s for the CPU copy and 0.67 MB/s for
+REU DMA. Native REU transfers share C64 bus cycles with the VIC-II.
+The operator did not report an elapsed test time or an ARM build ID for
+this run. [MemTest64 manual](https://istennyila.hu/dox/memtest.pdf)
 
 The original guard restarted its 500 ms timer on every native clock while
 any monitored line was low. The stock KERNAL can park IEC CLK low at BASIC.

@@ -11,6 +11,7 @@ static void reset_scenario(void) {
     held=hold_fail=attached=save_fail=map_save_fail=c64_sid_commit_fault=false;
     writes=saves=map_saves=cpu_writes=legacy_calls=new_reads=hold_count=table_writes=commits=commit_mode=0;
     cpu_config=sid_status=ua_fault=status_report=0;ticks=0;cpu_caps=MT_C64_CPU_CAPS_RELEASE;
+    shell_build_id=shell_variant=0;
     initialize();supervisor.active.package.abi_minor=24;
     assert(ensure_active_settings_profile());persistent_settings.profiles[0].c64_cpu_turbo=false;
     persistent_settings.c64_turbo_detail=0x41;refresh_c64_title(&supervisor.active);
@@ -32,6 +33,18 @@ int main(void) {
     assert((cpu_config&15)==15&&persistent_settings.profiles[0].c64_cpu_turbo);
     uint32_t counter=cpu_config&MT_C64_CPU_CONFIG_APPLY_MASK;change_c64_turbo(12);
     assert((cpu_config&MT_C64_CPU_CONFIG_APPLY_MASK)==counter);
+    assert(!(cpu_config&MT_C64_CPU_CONFIG_DIAGNOSTICS)&&strstr(message,"64 MHz saved"));
+    shell_build_id=UINT32_C(0x4D00C906);
+    status_report=MT_C64_CPU_STATUS_FAST|15;
+    change_c64_turbo(12);
+    assert((cpu_config&MT_C64_CPU_CONFIG_DIAGNOSTICS)&&strstr(message,"126.1 MHz saved; now 126.1 MHz"));
+    const uint32_t guard=MT_C64_CPU_CONFIG_DISK_AUTOSLOW|MT_C64_CPU_CONFIG_STATIC_RELEASE;
+    assert((cpu_config&guard)==guard);
+    change_c64_turbo(6);assert(!(cpu_config&guard));
+    change_c64_turbo(6);assert((cpu_config&guard)==guard);
+    shell_variant=1;
+    change_c64_turbo(12);
+    assert(strstr(message,"130.9 MHz saved; now 130.9 MHz"));
     change_c64_turbo(13);assert((cpu_config&15)==14);change_c64_turbo(9);
     assert((cpu_config&MT_C64_CPU_CONFIG_MODE_MASK)==0);
     unsigned count=saves;change_c64_turbo(13);assert(saves==count&&!strcmp(message,"Turbo is off"));
@@ -65,6 +78,9 @@ class TurboRuntime(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='c64-turbo-runtime-',dir=ROOT/'build') as directory:
             directory=Path(directory)
             source=(ROOT/'firmware/platform/xilinx/main.c').read_text()
+            stream=production_function(source,'static bool stream_c64_rom_profile(')
+            self.assertLess(stream.index('write_c64_cpu_config(shell_read(MT_REG_C64_CPU_CONFIG))'),
+                            stream.index('mt_c64_load_system_roms('))
             fixture=(ROOT/'tests/host/c64_title_runtime.inc').read_text()
             for signature in ('void mt_c64_debug_clear_override(', 'uint32_t mt_c64_debug_effective_overlay('):
                 fixture=fixture.replace(production_function(fixture,signature),'')
@@ -75,7 +91,8 @@ class TurboRuntime(unittest.TestCase):
             fixture=fixture.replace('return MT_C64_CPU_CAPS_RELEASE;', 'return (++new_reads,cpu_caps);')
             fixture=fixture.replace('cpu_config = value;', '{cpu_config = value;++cpu_writes;}')
             fixture=fixture.replace('legacy_enabled = enabled;', 'legacy_enabled = enabled;++legacy_calls;')
-            signatures=('static bool ensure_active_settings_profile(void)',
+            signatures=('static bool c64_has_128x_clock(', 'static unsigned c64_test_top_mhz_tenths(',
+                'static void write_c64_cpu_config(', 'static bool ensure_active_settings_profile(void)',
                 'static mt_c64_capabilities_t selection_c64_features(', 'static mt_c64_title_values_t c64_stored_values(',
                 'static void refresh_c64_title(', 'static mt_c64_title_values_t c64_requested_values(',
                 'static int apply_c64_title(', 'static int uci_apply_config(', 'static void configure_c64_turbo(', 'static void configure_c64_expansion(',

@@ -40,6 +40,7 @@ typedef struct {
     bool c64_reu_host_available;
     uint8_t c64_turbo_detail, c64_turbo_flags;
     uint32_t c64_cpu_caps, c64_cpu_caps2, c64_cpu_config, c64_cpu_status;
+    unsigned c64_test_top_mhz_tenths;
     bool c64_uci_enabled,c64_title_automatic,c64_title_session,c64_sid_setup;
     bool c64_directory_drive_available, c64_directory_drive_enabled;
     uint32_t c64_title_owned;

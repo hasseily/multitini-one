@@ -282,8 +282,10 @@ if {$atari_320xe} {
 
 if {$image_kind eq "C64"} {
     require_c64_local_ram implementation
-    set native_clock [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_c64*}]
-    set cpu_clock [get_clocks -quiet -filter {NAME =~ *clk_out2*zynq_ps_bd_clk_wiz_c64*}]
+    set native_clock [get_clocks -quiet -filter {NAME =~ *clk_out2*zynq_ps_bd_clk_wiz_c64*}]
+    set cpu_clock [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_c64*}]
+    source [file join $script_dir report_c903.tcl]
+    report_c903 $report_dir $cpu_clock $native_clock
     set c64_setup_paths [check_c64_turbo_timing implementation $cpu_clock $native_clock \
         [dict get $c64_timing_policy minimum_setup_ns] 1 0.200 \
         [dict get $c64_timing_policy minimum_exclusive]]
@@ -292,9 +294,9 @@ if {$image_kind eq "C64"} {
         {REF_NAME == MMCME2_ADV && NAME =~ *clk_wiz_c64*}]
     require_one_object "C64 related clock MMCM" $c64_mmcm
     if {[string match {*C64_NTSC_MODE=1'b1*} $build_generics]} {
-        set c64_clock_plan {CLKFBOUT_MULT_F 24 DIVCLK_DIVIDE 5 CLKOUT0_DIVIDE_F 22 CLKOUT1_DIVIDE 11}
+        set c64_clock_plan {CLKFBOUT_MULT_F 24 DIVCLK_DIVIDE 5 CLKOUT0_DIVIDE_F 5.5 CLKOUT1_DIVIDE 22}
     } else {
-        set c64_clock_plan {CLKFBOUT_MULT_F 38.25 DIVCLK_DIVIDE 7 CLKOUT0_DIVIDE_F 26 CLKOUT1_DIVIDE 13}
+        set c64_clock_plan {CLKFBOUT_MULT_F 38.25 DIVCLK_DIVIDE 7 CLKOUT0_DIVIDE_F 6.5 CLKOUT1_DIVIDE 26}
     }
     foreach {property expected} [concat $c64_clock_plan {CLKOUT0_PHASE 0 CLKOUT1_PHASE 0 CLKOUT0_DUTY_CYCLE 0.5 CLKOUT1_DUTY_CYCLE 0.5}] {
         if {abs([get_property $property $c64_mmcm] - $expected) > 0.000001} {

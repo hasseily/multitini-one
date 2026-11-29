@@ -44,6 +44,9 @@ class C64ExpansionRuntimeTests(unittest.TestCase):
         folder = Path(cls.temporary.name)
         source = (ROOT / "firmware/platform/xilinx/main.c").read_text()
         signatures = (
+            "static bool c64_has_128x_clock(",
+            "static unsigned c64_test_top_mhz_tenths(",
+            "static void write_c64_cpu_config(",
             "static bool ensure_active_settings_profile(void)",
             "static mt_c64_capabilities_t selection_c64_features(",
             "static mt_c64_title_values_t c64_stored_values(",

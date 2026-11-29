@@ -31,13 +31,22 @@ module multitini_c64_sid_array #(
     wire [2:0] latch_owner=owners[fio_addr[9:5]*3+:3];
     wire [2:0] paddle_owner=owners[2:0];
     wire [319:0] candidates;
-    wire [39:0] selected=candidates[fast_owner*40+:40];
-    reg [7:0] mapped_read;
-    always @* case(fast_rd_addr[4:0])
-        5'h19:mapped_read=selected[39:32]; 5'h1a:mapped_read=selected[31:24];
-        5'h1b:mapped_read=selected[23:16]; 5'h1c:mapped_read=selected[15:8];
-        default:mapped_read=selected[7:0];
-    endcase
+    // Select each chip's live register in parallel with the slot owner.
+    // The final 8:1 mux receives a byte from each chip.
+    wire [63:0] chip_read_data;
+    for (genvar chip=0; chip<8; chip=chip+1) begin : fast_chip_read
+        wire [39:0] values = candidates[chip*40+:40];
+        reg [7:0] value;
+        always @* case (fast_rd_addr[4:0])
+            5'h19: value=values[39:32];
+            5'h1a: value=values[31:24];
+            5'h1b: value=values[23:16];
+            5'h1c: value=values[15:8];
+            default: value=values[7:0];
+        endcase
+        assign chip_read_data[chip*8+:8]=value;
+    end
+    wire [7:0] mapped_read=chip_read_data[fast_owner*8+:8];
     wire [31:0] pair_read,pair_fast;
     reg [7:0] mapped_native;
     integer k;

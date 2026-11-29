@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_ID = "50484F31"
 DEFAULT_OUTPUT = ROOT / "build/phos1/hardware"
 MATRIX = {"supervisor": ("SUPERVISOR", False, False),
-          "c64-pal": ("C64", False, False), "gbc": ("GBC", True, False),
+          "c64-pal": ("C64", False, False), "c64-ntsc": ("C64", False, False),
+          "gbc": ("GBC", True, False),
           "vectrex": ("VECTREX", False, False),
           "genesis-ntsc": ("GENESIS", False, False),
           "genesis-pal": ("GENESIS", False, True)}
@@ -31,6 +32,8 @@ def selection_plan(images, reuse, build_id, output, reuse_from=None):
         entry = {"machine": machine, "action": "build"}
         candidate = reuse.get(name, reuse_from / name if reuse_from else None)
         variant = {"amiga_aga_pal": True} if name in {"amiga-aga", "amiga-aga-040"} else {}
+        if name == "c64-ntsc":
+            variant["ntsc"] = True
         if name == "amiga-aga-040":
             variant["amiga_ap68040"] = True
         if name in {"atari-320xe", "atari-320xe-compat"}:
@@ -89,7 +92,7 @@ def main(argv=None, *, default_images=None):
     output = args.output.resolve()
     if not output.is_relative_to(ROOT / "build") or output == ROOT / "build":
         parser.error("Output must be a fresh child of the checkout build directory")
-    images = args.image or default_images or list(MATRIX)
+    images = args.image or default_images or [image for image in MATRIX if image != "c64-ntsc"]
     if len(images) != len(set(images)):
         parser.error("Duplicate image")
     try:
@@ -142,7 +145,16 @@ def main(argv=None, *, default_images=None):
                     "TEMP": environment["TEMP"], "TMP": environment["TMP"]}
         if "MULTITINI_VIVADO_JOBS" in environment:
             settings["MULTITINI_VIVADO_JOBS"] = environment["MULTITINI_VIVADO_JOBS"]
-        if machine == "C64": settings["MULTITINI_C64_VIDEO_STANDARD"] = "PAL"
+        if machine == "C64":
+            standard = "NTSC" if name == "c64-ntsc" else "PAL"
+            policy = environment.get("MULTITINI_C64_TIMING_POLICY", "default")
+            if args.build_id.upper() == "4D00C906":
+                policy = "c64-4x-0.050"
+                settings.setdefault("MULTITINI_VIVADO_JOBS", "2")
+            settings["MULTITINI_C64_VIDEO_STANDARD"] = standard
+            settings["MULTITINI_C64_TIMING_POLICY"] = policy
+        else:
+            environment.pop("MULTITINI_C64_TIMING_POLICY", None)
         if machine == "GBC": settings["MULTITINI_ENABLE_GBC_PSRAM"] = str(int(psram))
         if machine == "GENESIS": settings["MULTITINI_GENESIS_PAL"] = str(int(pal))
         if amiga_aga_pal: settings["MULTITINI_AMIGA_AGA_PAL"] = "1"
@@ -155,6 +167,8 @@ def main(argv=None, *, default_images=None):
                 f"source {{{(ROOT / 'scripts' / (script + '.tcl')).as_posix()}}}\n", encoding="utf-8")
         capture = [sys.executable, ROOT / "scripts/capture_vectrex_build_inputs.py",
                    "--machine", machine, "--output", folder / "source-inputs.json"]
+        if machine == "C64":
+            capture.extend(["--c64-video-standard", standard, "--c64-timing-policy", policy])
         if psram: capture.append("--gbc-psram")
         if pal: capture.append("--genesis-pal")
         if amiga_aga_pal: capture.append("--amiga-aga-pal")
@@ -179,7 +193,8 @@ def main(argv=None, *, default_images=None):
                 subprocess.run(command, cwd=folder, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
         subprocess.run([sys.executable, str(ROOT / "scripts/capture_vectrex_build_inputs.py"),
                         "--output", str(folder / "source-inputs.json"), "--verify"], cwd=ROOT, check=True)
-        artifact = core_artifacts.inspect_artifact(folder, machine, gbc_psram=psram, genesis_pal=pal,
+        artifact = core_artifacts.inspect_artifact(folder, machine, ntsc=name == "c64-ntsc",
+                                                  gbc_psram=psram, genesis_pal=pal,
                                                   amiga_aga_pal=amiga_aga_pal,
                                                   amiga_ap68040=amiga_ap68040, atari_320xe=atari_320xe,
                                                   atari_vcount_compat=atari_vcount_compat)

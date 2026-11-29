@@ -61,7 +61,8 @@ uint32_t mt_c64_debug_effective_overlay(const mt_c64_debug_t *s, uint32_t config
     uint32_t previous, bool apply_change)
 {
     if(!s)return config;
-    config=(config & ~MT_C64_CPU_CONFIG_DEBUG_MASK) | s->debug_bits;
+    config=(config & ~MT_C64_CPU_CONFIG_DEBUG_ONLY_MASK) | s->debug_bits;
+    if(s->session && s->inhibit_static_release)config&=~MT_C64_CPU_CONFIG_STATIC_RELEASE;
     if(s->armed && s->session)config|=MT_C64_CPU_CONFIG_DIAGNOSTICS;
     if(s->override_active && s->session)
         config=(config & ~(MT_C64_CPU_CONFIG_SPEED_MASK|MT_C64_CPU_CONFIG_MODE_MASK)) |
@@ -353,6 +354,7 @@ bool mt_c64_debug_command(mt_c64_debug_t *s,const char *input)
         s->session=value;
         if(!value) {
             abort_capture(s,true);s->armed=false;s->override_active=false;s->trace=false;
+            s->inhibit_static_release=false;
             s->debug_bits=s->c64u_default?MT_C64_CPU_CONFIG_C64U_TOP:0;
             apply(s,true);
         }
@@ -385,8 +387,8 @@ bool mt_c64_debug_command(mt_c64_debug_t *s,const char *input)
     } else if(!strcmp(command,"iec")) {
         if(argc!=3)say(s,"Usage: :iec holdoff 500|100|50|20 or :iec release on|off");
         else if(!strcmp(args[1],"release") && onoff(args[2],&value)) {
-            if(!(s->caps.cpu2&MT_C64_CPU_CAPS2_STATIC_RELEASE))say(s,"IEC release experiment unavailable");
-            else {s->debug_bits=(s->debug_bits&~MT_C64_CPU_CONFIG_STATIC_RELEASE)|(value?MT_C64_CPU_CONFIG_STATIC_RELEASE:0);apply(s,false);}
+            if(!(s->caps.cpu2&MT_C64_CPU_CAPS2_STATIC_RELEASE))say(s,"IEC static release unavailable");
+            else {s->inhibit_static_release=!value;apply(s,false);}
         } else if(!strcmp(args[1],"holdoff") && number(args[2],10,500,&number_value) &&
                    (number_value==500 || number_value==100 || number_value==50 || number_value==20)) {
             if(!(s->caps.cpu2&MT_C64_CPU_CAPS2_IEC_HOLDOFF))say(s,"IEC holdoff experiment unavailable");

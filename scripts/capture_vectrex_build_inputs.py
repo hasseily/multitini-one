@@ -65,6 +65,7 @@ def inputs(machine: str, *, amiga_ap68040: bool = False) -> list[Path]:
         paths.update((ROOT / "scripts").glob("test_c64_*.py"))
         paths.update((ROOT / "scripts").glob("check_c64_*.tcl"))
         paths.add(ROOT / "scripts/ua_model.py")
+        paths.add(ROOT / "scripts/report_c903.tcl")
         # The real-KERNAL IEC test loads private ROMs at runtime; capture only
         # its simulator, portable DOS engine and host scaffolding dependencies.
         paths.update((ROOT / "scripts/c64sim").glob("*.py"))
@@ -261,7 +262,7 @@ def main() -> int:
     parser.add_argument("--machine", choices=("C64", "GBC", "VECTREX", "GENESIS", "APPLE_IIGS", "NES", "AMIGA",
                                                "ZX_SPECTRUM", "ATARI_XT", "SUPERVISOR"))
     parser.add_argument("--c64-video-standard", choices=("PAL", "NTSC"), default="PAL")
-    parser.add_argument("--c64-timing-policy", choices=("default", "dev8-over-0.050", "dev3-over-0.010"), default="default")
+    parser.add_argument("--c64-timing-policy", choices=("default", "dev8-over-0.050", "dev3-over-0.010", "c64-4x-0.050"), default="default")
     parser.add_argument("--gbc-psram", action="store_true")
     parser.add_argument("--genesis-pal", action="store_true")
     parser.add_argument("--amiga-aga-pal", action="store_true")

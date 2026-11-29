@@ -105,7 +105,10 @@ module multitini_video_frame_reader #(
     wire [5:0] control_slot_shift=HAS_WIDE && active_profile==2 ? WIDE_SLOT_SHIFT:SLOT_SHIFT;
     // Power-of-two banks keep the pixel-rate select as wiring. The1280wide
     // profile needs320words/line, so each of its three cache banks has512words.
-    localparam integer CACHE_WORDS=HAS_WIDE ? (MAX_WIDTH>1024 ? 512:MAX_WIDTH>512 ? 256:(MAX_WIDTH+3)/4):
+    // The two C64 profiles fit three 128-word banks in one 512x72 RAM.
+    // Keeping the bank and word bits separate removes address carry logic.
+    localparam bit C64_PADDED_BANKS=MAX_WIDTH==382 || MAX_WIDTH==404;
+    localparam integer CACHE_WORDS=C64_PADDED_BANKS ? 128:HAS_WIDE ? (MAX_WIDTH>1024 ? 512:MAX_WIDTH>512 ? 256:(MAX_WIDTH+3)/4):
         MAX_WIDTH==724 ? 256:(MAX_WIDTH+3)/4;
     localparam integer CACHE_BANK_BITS=$clog2(CACHE_WORDS);
     localparam bit CACHE_POW2=(CACHE_WORDS&(CACHE_WORDS-1))==0;
@@ -296,7 +299,8 @@ module multitini_video_frame_reader #(
     // at the next 16-word boundary, so later full bursts cannot cross 4 KB.
     wire [4:0] first_burst_limit=5'd16-{1'b0,request_control[79:76]};
     wire [8:0] fill_cache_word=fill_word+beat_index;
-    wire [31:0] fill_cache_address=CACHE_POW2 ? ((32'(fill_bank)<<CACHE_BANK_BITS)|32'(fill_cache_word)) :
+    wire [31:0] fill_cache_address=C64_PADDED_BANKS ? {23'd0,fill_bank,fill_cache_word[6:0]} :
+        CACHE_POW2 ? ((32'(fill_bank)<<CACHE_BANK_BITS)|32'(fill_cache_word)) :
         fill_bank*CACHE_WORDS+fill_word+beat_index;
     always @(posedge clk) begin
         if (take_read && beat_index < burst_words &&
@@ -489,7 +493,8 @@ module multitini_video_frame_reader #(
     wire [31:0] read_cache_word=preload_left ? first_fill_word : preload ? first_word :
         start_line ? (first_word+1 < pixel_words ? first_word+1 : first_word) :
         (source_x[10:2]+1 < pixel_words ? source_x[10:2]+1 : source_x[10:2]);
-    wire [31:0] read_cache_address=CACHE_POW2 ? ((32'(read_bank)<<CACHE_BANK_BITS)|read_cache_word) :
+    wire [31:0] read_cache_address=C64_PADDED_BANKS ? {23'd0,read_bank,read_cache_word[6:0]} :
+        CACHE_POW2 ? ((32'(read_bank)<<CACHE_BANK_BITS)|read_cache_word) :
         read_bank*CACHE_WORDS+read_cache_word;
     always @(posedge pixel_clk) begin
         if (preload_left || preload || start_line || (prefetch && source_x < pixel_width))

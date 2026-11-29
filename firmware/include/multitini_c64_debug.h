@@ -38,6 +38,7 @@ typedef struct {
     mt_c64_capabilities_t caps;
     mt_c64_reu_host_t reu_host;
     bool active, session, armed, override_active, c64u_default, trace;
+    bool inhibit_static_release;
     uint8_t override_index, variant;
     uint32_t debug_bits, last_config, last_status;
     uint64_t trace_time;

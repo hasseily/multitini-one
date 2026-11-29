@@ -1,5 +1,23 @@
 # C64 6510 CPU and RAM timing study
 
+The `0.9.0` branch includes the C906 four-clock design in the production
+HDL. The [board benchmark](board/README.md) runs directly from this
+revision. The experiments below start from the earlier two-clock design.
+Their complete source, fixtures and reconstruction scripts are pinned at
+`42a16dc422e7739348d11583e79bc165db504cc8`.
+
+To reproduce those experiments, export the study to a fresh directory.
+Run the remaining commands in this document from that directory. The Git
+ceiling lets `git apply` work on the exported files independently of the
+outer checkout.
+
+```powershell
+git archive --format=zip -o build/c64-study.zip 42a16dc422e7739348d11583e79bc165db504cc8
+python -m zipfile -e build/c64-study.zip build/c64-study
+Set-Location build/c64-study
+$env:GIT_CEILING_DIRECTORIES = (Get-Item ..).FullName
+```
+
 Both designs connect the production 6510 core to 64 KiB of private RAM. The
 `word` design predicts the next aligned 32-bit word on a sequential read.
 The `cache` design adds a 256-byte direct-mapped write-through cache. Each

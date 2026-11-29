@@ -32,6 +32,7 @@ use ieee.numeric_std.ALL;
 entity cpu_6510 is
 	generic (
 		SEPARATE_BUS_START : boolean := false;
+        SEPARATE_PORT_ENABLE : boolean := false;
 		PULLUP        : unsigned(7 downto 0) := x"17";
 		FLOATING      : unsigned(7 downto 0) := x"C8";
 		FALLOFF_MASK  : unsigned(7 downto 0) := x"C0";
@@ -39,6 +40,7 @@ entity cpu_6510 is
 	);
 	port (
         store_port : out std_logic;
+        port_enable : in std_logic := '0';
 		clk     : in  std_logic;
 		enable  : in  std_logic;
 		bus_start : in std_logic := '0';
@@ -70,6 +72,7 @@ architecture rtl of cpu_6510 is
 	signal portRead : unsigned(7 downto 0);
 
 	signal accessIO : std_logic;
+    signal store_port_q, port_ce : std_logic;
 begin
 
 	cpu: entity work.T65
@@ -89,7 +92,7 @@ begin
 		A       => localA,
 		DI      => localDi,
 		DO      => localDo,
-        Store_Port => store_port,
+        Store_Port => store_port_q,
 		NMI_ack => nmi_ack
 	);
 
@@ -97,14 +100,16 @@ begin
 	localDi <= localDo when localWe = '0' else std_logic_vector(di)
 		when accessIO = '0' else std_logic_vector(portRead);
 
-	io_port: entity work.multitini_c64_6510_port
+	store_port <= store_port_q;
+    port_ce <= port_enable when SEPARATE_PORT_ENABLE else enable;
+    io_port: entity work.multitini_c64_6510_port
 	generic map (
 		PULLUP => PULLUP, FLOATING => FLOATING,
 		FALLOFF_MASK => FALLOFF_MASK, FALLOFF_TICKS => FALLOFF_TICKS
 	)
 	port map (
 		clk => clk, reset => reset,
-		write_enable => accessIO and not localWe and enable,
+		write_enable => store_port_q and not localWe and port_ce,
 		register_select => localA(0), write_data => unsigned(localDo),
 		external_input => diIO, decay_tick => port_tick,
 		read_data => portRead, output_pins => doIO

@@ -8,8 +8,8 @@ namespace eval c64_cpu_margin {
         if {![string is double -strict $value]} {error "Nonnumeric clock uncertainty"}
         return $value
     }
-    proc require_halves {fast expected} {
-        foreach edges {{rise fall} {fall rise}} {
+    proc require_cpu {fast expected} {
+        foreach edges {{rise rise}} {
             lassign $edges launch capture
             set path [get_timing_paths -quiet -${launch}_from $fast -${capture}_to $fast -delay_type max -max_paths 1]
             if {[llength $path]!=1 || abs([uncertainty $path]-$expected)>0.00001} {
@@ -35,9 +35,9 @@ namespace eval c64_cpu_margin {
     proc other_uncertainties {fast native} {
         set result {}
         foreach type {max min} {
-            foreach edges {{rise rise} {rise fall} {fall rise}} {
+            foreach edges {{rise rise}} {
                 lassign $edges launch capture
-                if {$type eq "max" && $launch ne $capture} {continue}
+                if {$type eq "max"} {continue}
                 set path [get_timing_paths -quiet -${launch}_from $fast -${capture}_to $fast -delay_type $type -max_paths 1]
                 if {[llength $path]!=1} {error "Missing unchanged CPU $edges $type relation"}
                 dict set result "cpu-$launch-$capture-$type" [uncertainty $path]
@@ -56,25 +56,23 @@ namespace eval c64_cpu_margin {
         }
         return $result
     }
-    set fast [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
-    set native [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
+    set fast [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
+    set native [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
     if {[llength $fast]!=1 || [llength $native]!=1} {error "Missing exact C64 related clock pair"}
-    require_halves $fast 0.200
+    require_cpu $fast 0.200
     set original_identity [clock_identity]
     set original_other [other_uncertainties $fast $native]
     set failed [catch {
-        set_clock_uncertainty -setup 0.300 -rise_from $fast -fall_to $fast
-        set_clock_uncertainty -setup 0.300 -fall_from $fast -rise_to $fast
-        require_halves $fast 0.300
+        set_clock_uncertainty -setup 0.300 -rise_from $fast -rise_to $fast
+        require_cpu $fast 0.300
         if {[clock_identity] ne $original_identity || [other_uncertainties $fast $native] ne $original_other} {
             error "C64 margin changed a non-target clock relation"
         }
         phys_opt_design -directive AggressiveExplore
     } failure options]
     # Restore even if an optimizer or validation error is raised.
-    set_clock_uncertainty -setup 0.200 -rise_from $fast -fall_to $fast
-    set_clock_uncertainty -setup 0.200 -fall_from $fast -rise_to $fast
-    require_halves $fast 0.200
+    set_clock_uncertainty -setup 0.200 -rise_from $fast -rise_to $fast
+    require_cpu $fast 0.200
     if {[clock_identity] ne $original_identity || [other_uncertainties $fast $native] ne $original_other} {
         error "C64 clock or non-target uncertainty changed during physical optimization"
     }

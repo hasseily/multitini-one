@@ -5,7 +5,8 @@
 // until acknowledged. A destination reset causes a fresh snapshot to be sent.
 module multitini_word_mailbox #(
     parameter integer WIDTH = 32,
-    parameter logic [WIDTH-1:0] RESET_VALUE = '0
+    parameter logic [WIDTH-1:0] RESET_VALUE = '0,
+    parameter logic [WIDTH-1:0] SAMPLE_FOR_CHANGE = '0
 ) (
     input logic src_clk, src_resetn,
     input logic [WIDTH-1:0] value,
@@ -15,7 +16,17 @@ module multitini_word_mailbox #(
 );
     logic [WIDTH-1:0] sent, destination;
     logic ready, valid, force_send;
-    wire changed = (force_send || value != sent) && destination_running;
+    wire [WIDTH-1:0] comparison;
+    for (genvar bit_index=0; bit_index<WIDTH; bit_index++) begin : g_compare
+        if (SAMPLE_FOR_CHANGE[bit_index]) begin : g_sample
+            logic sampled = RESET_VALUE[bit_index];
+            always_ff @(posedge src_clk) sampled <= value[bit_index];
+            assign comparison[bit_index] = sampled;
+        end else begin : g_live
+            assign comparison[bit_index] = value[bit_index];
+        end
+    end
+    wire changed = (force_send || comparison != sent) && destination_running;
     cdc_bit_sync destination_reset_sync (
         .clk(src_clk), .resetn(src_resetn), .din(dst_resetn),
         .dout(destination_running)

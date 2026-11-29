@@ -3,7 +3,7 @@
 // stable before that cycle's falling-edge BRAM access. Credits consume only
 // grant_q, never an earlier/later lookup of the same grant.
 module multitini_c64_island_governor (
-    input wire clk, reset, turbo, policy_changed,
+    input wire clk, advance, reset, turbo, policy_changed,
     input wire [3:0] rate_index,
     input wire c64u_top,
     input wire [5:0] slot_next,
@@ -55,7 +55,7 @@ module multitini_c64_island_governor (
             default:table_row=c64u_top?grant_row(63):grant_row(64);
         endcase
     end
-    always @(posedge clk) begin
+    always @(posedge clk) if(advance) begin
         if(reset || !turbo || policy_changed) begin
             grant_q<=0; credit_q<=0;
         end else begin

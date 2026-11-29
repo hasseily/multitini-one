@@ -10,7 +10,7 @@ namespace eval c64_placement_margin {
     proc clocks {} {
         set fabric [get_clocks -quiet clk_fpga_0]
         set pixel [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_video*}]
-        set fast [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
+        set fast [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
         if {[llength $fabric] != 1 || [llength $pixel] != 1 || [llength $fast] != 1} {
             error "Expected exactly one fabric, pixel and C64 CPU clock."
         }
@@ -33,7 +33,7 @@ namespace eval c64_placement_margin {
                 error "$clock setup uncertainty must be $expected ns, got $actual ns."
             }
         }
-        foreach edges {{rise fall} {fall rise}} {
+        foreach edges {{rise rise}} {
             lassign $edges launch capture
             set actual [uncertainty -${launch}_from $fast -${capture}_to $fast]
             if {abs($actual - $cpu_expected) > 0.0005} {
@@ -44,8 +44,7 @@ namespace eval c64_placement_margin {
     proc set_values {pixel_value cpu_value} {
         lassign [clocks] fabric pixel fast
         set_clock_uncertainty -setup $pixel_value $pixel
-        set_clock_uncertainty -setup $cpu_value -rise_from $fast -fall_to $fast
-        set_clock_uncertainty -setup $cpu_value -fall_from $fast -rise_to $fast
+        set_clock_uncertainty -setup $cpu_value -rise_from $fast -rise_to $fast
     }
     proc apply {} {
         require 0.200 0.000 0.200

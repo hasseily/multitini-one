@@ -255,13 +255,16 @@ static void build_c64(mt_core_frontend_t *frontend,
             static const char *const modes[] = {"Off", "Manual", "U64 registers", "TurboEnable bit"};
             const uint8_t detail = mt_c64_turbo_detail(state->c64_turbo_detail);
             const unsigned index = mt_c64_clamp_speed(detail & 15U, (uint16_t)state->c64_cpu_caps);
-            const unsigned requested = mt_c64_speed_mhz(index);
-            const unsigned effective = mt_c64_speed_mhz(state->c64_cpu_status & 15U);
+            char requested[16], effective[16];
+            mt_c64_speed_label(requested, index,
+                (state->c64_cpu_config & MT_C64_CPU_CONFIG_C64U_TOP) ? 0U : state->c64_test_top_mhz_tenths);
+            mt_c64_speed_label(effective, state->c64_cpu_status & 15U,
+                (state->c64_cpu_status & MT_C64_CPU_STATUS_C64U_TOP) ? 0U : state->c64_test_top_mhz_tenths);
             const unsigned mode = state->cpu_turbo_enabled ? detail >> 6 : 0U;
             const uint32_t status = state->c64_cpu_status;
             const char *reason = mt_c64_turbo_reason(status);
             (void)snprintf(frontend->c64_turbo_text, sizeof(frontend->c64_turbo_text),
-                "%s: %u MHz, live $%02X, now %u MHz (%s)", modes[mode], requested,
+                "%s: %s, live $%02X, now %s (%s)", modes[mode], requested,
                 (unsigned)((status >> 8) & 255U), effective, reason);
             const char *hint = (status & MT_C64_CPU_STATUS_REGISTER_REQUEST) ?
                 "Software tried to set the CPU speed; select U64 registers" :
@@ -276,9 +279,11 @@ static void build_c64(mt_core_frontend_t *frontend,
             if (index == 0 && (detail & 0x20U))
                 (void)snprintf(frontend->c64_speed_text, sizeof(frontend->c64_speed_text),
                     "1 MHz, badlines off (not cycle-exact)");
-            else (void)snprintf(frontend->c64_speed_text, sizeof(frontend->c64_speed_text), "%u MHz%s",
+            else (void)snprintf(frontend->c64_speed_text, sizeof(frontend->c64_speed_text), "%s%s",
                     requested, index != (detail & 15U) ? " (image limit)" : "");
             frontend->core_options[view->core_option_count++] = item("CPU speed", frontend->c64_speed_text,
+                state->c64_test_top_mhz_tenths ?
+                "The highest speed selects the 128x CPU clock. Memory and I/O waits affect throughput." :
                 "Speed in multiples of the C64 clock; 48 and 64 MHz give 48x and 64x.",
                 MT_MENU_ACTION_TOGGLE_CORE_OPTION, 4U, true, MT_UI_COLOR_BLUE);
             frontend->core_options[view->core_option_count++] = item("Badline timing",

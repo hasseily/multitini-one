@@ -178,6 +178,24 @@ static void test_c64_capabilities(void)
     state.c64_cpu_status = 0x10000;
     mt_core_frontend_apply(&frontend, &state, &view);
     const unsigned expected_arguments[] = {0,1,4,5,6,2,3,8};
+    check(strcmp(view.core_options[2].value, "64 MHz") == 0, "normal C64 top speed");
+    state.c64_test_top_mhz_tenths = 1261;
+    mt_core_frontend_apply(&frontend, &state, &view);
+    check(strcmp(view.core_options[2].value, "126.1 MHz") == 0 &&
+          strstr(view.core_options[1].value, "now 1 MHz") != NULL, "PAL test top speed and slowed live speed");
+    state.c64_test_top_mhz_tenths = 1309;
+    state.c64_cpu_status = MT_C64_CPU_STATUS_FAST | 15U;
+    mt_core_frontend_apply(&frontend, &state, &view);
+    check(strstr(view.core_options[1].value, "now 130.9 MHz") != NULL, "NTSC test top speed");
+    state.c64_cpu_status |= MT_C64_CPU_STATUS_C64U_TOP;
+    state.c64_cpu_config |= MT_C64_CPU_CONFIG_C64U_TOP;
+    mt_core_frontend_apply(&frontend, &state, &view);
+    check(strcmp(view.core_options[2].value, "64 MHz") == 0 &&
+          strstr(view.core_options[1].value, "now 64 MHz") != NULL, "compatibility cadence on the test core");
+    state.c64_test_top_mhz_tenths = 0;
+    state.c64_cpu_config = 0x55f;
+    state.c64_cpu_status = 0x10000;
+    mt_core_frontend_apply(&frontend, &state, &view);
     check(view.core_option_count == 11, "release has eight hardware rows and three title actions");
     for (size_t i=0; i<8; ++i)
         check(view.core_options[i].argument == expected_arguments[i], "turbo option semantic order");
