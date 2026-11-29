@@ -41,7 +41,7 @@ def main():
                   ROOT/'hdl/sim/xilinx_primitives.sv',ROOT/'hdl/generated/multitini_regs_pkg.sv']
     hashes=lambda:{p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files}
     before=hashes();source=TOP.read_text(encoding='utf-8');production=extract(source)
-    require('.IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32\'h8000037f : 32\'d0)' in source,
+    require('.IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32\'h800007ff : 32\'d0)' in source,
             'IIgs target-drain bridge capability is not advertised exclusively by the IIgs image')
     (build/INCLUDE).write_text(production,encoding='utf-8',newline='\n')
     guard=[sys.executable,str(ROOT/'scripts/run_native_tool.py'),'--']

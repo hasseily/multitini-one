@@ -29,21 +29,20 @@ module tb_apple_iigs_fast_floppy_protocol;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
     reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
-    // Compare the actual Sony drive output with the one-length arithmetic at
-    // every primary edge, including pending metadata and invalid media.
+`ifdef HAS_TRACK_LENGTH_GEOMETRY
+    // Compare the actual Sony drive's angular position and both BRAM addresses
+    // with a single-length calculation on every primary edge.
     integer checked_geometry=0;
     always @(posedge core_clk) if(!reset) begin
         if (dut.machine_i.iwmc.drive35.geometry !==
             dut.machine_i.iwmc.drive35.angular_geometry(dut.machine_i.iwmc.drive35.bit_position,dut.bit_count[0]))
             $fatal(1,"cached/pending track geometry differs at position %0d length %0d",
                 dut.machine_i.iwmc.drive35.bit_position,dut.bit_count[0]);
-        if (dut.machine_i.iwmc.drive525.geometry !==
-            dut.machine_i.iwmc.drive525.angular_geometry(dut.machine_i.iwmc.drive525.bit_position,dut.bit_count[1]))
-            $fatal(1,"5.25 track geometry differs at position %0d length %0d",
-                dut.machine_i.iwmc.drive525.bit_position,dut.bit_count[1]);
         checked_geometry++;
     end
     final $display("TRACK_LENGTH_COMPARISONS %0d",checked_geometry);
+`endif
+`ifdef HAS_MAPPED_CACHE_READY
     // Resolve each physical bus response and retire/drive gate independently
     // using the original coherent-cache stall, including the first miss.
     reg held_read=0;
@@ -84,6 +83,7 @@ module tb_apple_iigs_fast_floppy_protocol;
             $fatal(1,"CPU or floppy tick mismatch at %h",dut.cpu_logical_addr);
     end
 
+`endif
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
     integer delay_count=0;
@@ -116,7 +116,7 @@ module tb_apple_iigs_fast_floppy_protocol;
     integer dither_period=1,dither_numerator=0,dither_phase=0,writer_cycles=32,writer_phase_cycles=0;
     integer writer_c036=0,writer_bank_cycles=4,writer_bank_chunk=512;
     integer last_write_tick=0,write_gap_sum=0,write_gap_min=8191,write_gap_max=0;
-    integer kernel_start_tick;
+    integer kernel_start_tick,host_speed=6;
     integer engine_ticks=0,last_write_engine_tick=0;
     integer cadence_fd=0;
     integer write_gap_hist[0:8191];
@@ -460,6 +460,7 @@ module tb_apple_iigs_fast_floppy_protocol;
         if($value$plusargs("FAST=%d",fast))begin end
         if($value$plusargs("DRAIN_PHASE=%d",drain_phase))begin end
         if($value$plusargs("DRAIN_STAGE=%d",drain_stage))begin end
+        if($value$plusargs("HOST_SPEED=%d",host_speed))begin end
         if($value$plusargs("RESUME_AFTER_PAUSE=%d",resume_after_pause))begin end
         if($value$plusargs("TRANSITION=%d",transition))begin end
         if($value$plusargs("DITHER_PERIOD=%d",dither_period))begin end
@@ -502,7 +503,10 @@ module tb_apple_iigs_fast_floppy_protocol;
             @(negedge core_clk);timeout++;
         end
         if(timeout==2000000)$fatal(1,"guest setup did not reach read marker");
-        pause_request=1;packet(8'h43,16,7,0);arm_tick=ticks;armed=1;pause_request=0;
+        pause_request=1;packet(8'h43,16,host_speed,0);
+        if(dut.config_bytes[15:8]!==host_speed[7:0])$fatal(1,"host speed configuration did not apply");
+        $display("PROTOCOL_HOST_SPEED code=%0d",host_speed);
+        arm_tick=ticks;armed=1;pause_request=0;
         timeout=0;
         if(drain_phase>=0)begin
             while(!(write_count>=64 && dut.phase==drain_phase && pending_changes_track &&

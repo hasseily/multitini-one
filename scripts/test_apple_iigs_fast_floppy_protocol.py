@@ -66,13 +66,13 @@ def main():
     parser.add_argument("--family", choices=["35", "525"], action="append")
     parser.add_argument("--mode", choices=["normal", "fast"], action="append")
     parser.add_argument("--drain-controls", action="store_true",
-                        help="also pause/eject at input strobe and both RMW stages in all four primary phases")
+                        help="also pause/eject at the input strobe and both RMW stages in every reachable primary phase")
     parser.add_argument("--drain-only", action="store_true")
     parser.add_argument("--resume-controls", action="store_true",
                         help="also resume a paused incoming bit and finish a checksum-valid full track")
     parser.add_argument("--transition-controls", action="store_true",
                         help="also isolate speed, speaker/paddle, IRQ and SmartPort eligibility gates")
-    parser.add_argument("--pause-phase", type=int, choices=range(4), action="append")
+    parser.add_argument("--pause-phase", type=int, choices=range(7), action="append")
     parser.add_argument("--pause-stage", type=int, choices=range(3), action="append")
     parser.add_argument("--normal-525-pacing", type=pacing,
                         help="explicit original guest writer: c036,CPUcycles,ditherNumerator,ditherDenominator,ditherPhase,initialCycles")
@@ -215,10 +215,24 @@ def main():
         obj = build / "obj"
         exe = obj / ("V" + top + ".exe")
         inc = runtime.parent / "share/verilator/include"
+        flux_path = next(q for q in sources if q.name == "flux_drive.sv")
+        flux_rtl = (snapshot / flux_path.relative_to(ROOT)).read_text(encoding="utf-8")
+        adapter_path = next(q for q in sources if q.name == "multitini_apple_iigs_adapter.sv")
+        adapter_rtl = (snapshot / adapter_path.relative_to(ROOT)).read_text(encoding="utf-8")
+        installed_speed = re.search(r"parameter integer MAX_ACCEL_SPEED=(\d+)", adapter_rtl)
+        host_speed = int(installed_speed[1]) if installed_speed else 6
+        divider = re.search(r"phase<=phase==(\d+) \? 0 :", adapter_rtl)
+        phase_count = int(divider[1]) + 1 if divider else 4
+        if any(phase >= phase_count for phase in args.pause_phase or []):
+            raise ValueError(f"Pause phases must be below the captured divider {phase_count}")
+        record["host_speed_code"] = host_speed
+        has_track_length_geometry = "function automatic [49:0] angular_geometry" in flux_rtl
         run([runtime / "verilator_bin.exe", "--cc", "--exe", "--main", "--timing", "-Wno-fatal",
              "--top-module", top, "-I" + str(snapshot / "third_party/apple-iigs/upstream/rtl"), "--Mdir", obj,
              *(["-DBASELINE606"] if args.baseline606 else []),
-             *(["-DHAS_DRAIN_HELPERS"] if "accepted_write_strobe" in next(q for q in sources if q.name == "flux_drive.sv").read_text() else []),
+             *(["-DHAS_DRAIN_HELPERS"] if "accepted_write_strobe" in flux_rtl else []),
+             *(["-DHAS_MAPPED_CACHE_READY"] if "wire fast_l1_hit=" in adapter_rtl else []),
+             *(["-DHAS_TRACK_LENGTH_GEOMETRY"] if has_track_length_geometry else []),
              *(snapshot / q.relative_to(ROOT) for q in sources)], "generate")
         run([runtime / "g++.exe", "-std=c++20", "-O2", "-pthread", "-DVL_TIME_CONTEXT",
              "-I" + str(inc), "-I" + str(inc / "vltstd"), "-I" + str(obj), *sorted(obj.glob("*.cpp")),
@@ -229,8 +243,15 @@ def main():
             if args.drain_controls or args.drain_only:
                 if args.baseline606:
                     raise ValueError("Drain controls qualify the new primary-clock island")
-                cases += [("fast", phase, stage, False, -1) for phase in args.pause_phase or range(4)
-                          for stage in args.pause_stage or range(3)]
+                # The strobe becomes visible on the edge after engine service.
+                # The delayed BRAM read and write follow one edge each.
+                service_phases = {4: range(4), 5: (0, 1, 2, 4), 7: (0, 2, 4, 6)}[phase_count]
+                drain_cases = [("fast", phase, stage, False, -1) for phase in args.pause_phase or range(phase_count)
+                               for stage in args.pause_stage or range(3)
+                               if (phase - (2, 3, 1)[stage]) % phase_count in service_phases]
+                if not drain_cases:
+                    raise ValueError("The selected write stage is never pending at the requested phase")
+                cases.extend(drain_cases)
             if args.resume_controls:
                 cases += [("fast", 0, 2, True, -1)]
             if args.transition_controls:
@@ -250,7 +271,7 @@ def main():
                 text = run([exe, "+HDD_ROM=" + (build / "hdd.hex").as_posix(),
                     "+DISK=" + (build / (fixture["name"] + ".bin")).as_posix(),
                     "+STREAM=" + (build / (fixture["name"] + "-stream.hex")).as_posix(),
-                    "+STREAM_BYTES=" + str(len(fixture["stream"])), "+FAMILY35=" + str(int(family == "35")),
+                    "+HOST_SPEED=" + str(host_speed), "+STREAM_BYTES=" + str(len(fixture["stream"])), "+FAMILY35=" + str(int(family == "35")),
                     "+FAST=" + str(int(mode == "fast")), "+TRACK_BITS=" + str(fixture["track"].bits),
                     "+TRACK_BLOCKS=" + str(fixture["track"].blocks), "+OUTPUT=" + prefix,
                     "+DRAIN_PHASE=" + str(phase), "+DRAIN_STAGE=" + str(stage),

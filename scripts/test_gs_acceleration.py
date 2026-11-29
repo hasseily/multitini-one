@@ -20,12 +20,42 @@ PRIMARY_HZ=100227273
 # 0.5% also bounds finite-window phase rounding, without masking cache stalls.
 RATE_TOLERANCE=0.005
 
+# Accepted CPU bus traces from before the GS919 address-carry timing change.
+BUS_TRACES = {
+    "host": (2685, 1980, 104, "f97d6c00682c02331d947c8806a46a20f68ff59e322f4ba526aad49dbd3190d2"),
+    "irq": (2715, 1996, 112, "667691c05871314d0530d39cadcc149d0f5d277f90911d71e5723b3a4f8e4774"),
+}
+
+
+def check_bus_trace(path: Path, expected: tuple[int, int, int, str]) -> dict:
+    # Hash canonical LF-terminated ASCII rows on Windows and POSIX alike.
+    raw = path.read_bytes().replace(b"\r\n", b"\n")
+    rows = raw.splitlines()
+    flags = []
+    for row in rows:
+        match = re.fullmatch(rb"BUS [0-9a-f]{6} ([01]{5}) [0-9a-f]{2}", row)
+        if not match:
+            raise ValueError(f"Malformed {path.name} row {row!r}")
+        flags.append(match[1])
+    reads = sum(bits[:2] != b"00" and bits[-1:] == b"0" for bits in flags)
+    writes = sum(bits[-1:] == b"1" for bits in flags)
+    digest = hashlib.sha256(raw).hexdigest()
+    observed = (len(rows), reads, writes, digest)
+    if observed != expected:
+        raise ValueError(f"{path.name}: observed {observed}, expected {expected}")
+    return dict(cycles=len(rows), valid_reads=reads, writes=writes, sha256=digest)
+
 def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-dir",type=Path,default=ROOT/"build/core-gs/acceleration-tests")
+    parser.add_argument("--build-dir",type=Path)
     parser.add_argument("--hdd-rom",type=Path,default=ROOT/"build/apple-iigs-assets/hdd.rom")
-    parser.add_argument("--bypass-only",action="store_true",help="run only the software cache-disable exact-read test")
-    args=parser.parse_args();build=args.build_dir.resolve();build.mkdir(parents=True,exist_ok=True)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--bypass-only",action="store_true",help="run only the software cache-disable exact-read test")
+    mode.add_argument("--mixed-bus-trace",action="store_true",
+        help="check every accepted guest bus cycle at maximum speed, with and without IRQ/NMI")
+    args=parser.parse_args()
+    default_build=ROOT/"build/core-gs"/("mixed-bus-trace" if args.mixed_bus_trace else "acceleration-tests")
+    build=(args.build_dir or default_build).resolve();build.mkdir(parents=True,exist_ok=True)
     data=args.hdd_rom.read_bytes()
     if len(data)!=2304:raise ValueError("Licensed assembled SmartPort ROM must be2304 bytes")
     fixture=build/"hdd.hex";fixture.write_text("\n".join(f"{b:02x}" for b in data)+"\n")
@@ -51,10 +81,14 @@ def main() -> int:
     sources += [ROOT/"hdl/sim/apple_iigs_bufgce.sv"]
     captured=sources+[ROOT/"third_party/apple-iigs/upstream/rtl/dhr_lut.vh",
         ROOT/"scripts/test_apple_iigs_ports.py",Path(__file__).resolve()]
+    extra_flags=[]
+    if args.mixed_bus_trace:
+        captured.append(ROOT/"hdl/sim/gs_mixed_bus_trace.svh")
+        extra_flags=["-DGS_MIXED_BUS_TRACE","-I"+str(ROOT/"hdl/sim")]
     def hashes():return {p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in captured}
     before=hashes();top="tb_gs_acceleration";directory=build/"obj"
     run([tool("verilator_bin") if os.name=="nt" else tool("verilator"),"--cc","--exe","--main","--timing",
-        "-Wno-fatal","--top-module",top,"-I"+str(ROOT/"third_party/apple-iigs/upstream/rtl"),"--Mdir",directory,*sources],"generate")
+        "-Wno-fatal","--top-module",top,"-I"+str(ROOT/"third_party/apple-iigs/upstream/rtl"),*extra_flags,"--Mdir",directory,*sources],"generate")
     executable=directory/("V"+top+(".exe" if os.name=="nt" else ""))
     if os.name=="nt":
         include=runtime.parent/"share/verilator/include"
@@ -62,6 +96,19 @@ def main() -> int:
             "-I"+str(include/"vltstd"),"-I"+str(directory),*sorted(directory.glob("*.cpp")),
             include/"verilated.cpp",include/"verilated_timing.cpp",include/"verilated_threads.cpp","-o",executable],"compile")
     else:run([tool("make"),"-C",directory,"-f","V"+top+".mk","-j8"],"compile")
+    if args.mixed_bus_trace:
+        cases={}
+        for name, expected_trace in BUS_TRACES.items():
+            trace=build/(name+".bus")
+            command=[executable,"+HDD_ROM="+fixture.as_posix(),"+BUS_TRACE="+trace.as_posix()]
+            if name=="irq":command.append("+INTERRUPTS")
+            run(command,name)
+            cases[name]=check_bus_trace(trace,expected_trace)
+            print(f"{name}: {cases[name]['cycles']} accepted bus cycles, SHA-256 {cases[name]['sha256']}")
+        if hashes()!=before:raise ValueError("Sources changed during mixed bus test")
+        (build/"validation.json").write_text(json.dumps({"schema_version":1,"files":before,
+            "hdd_rom_sha256":hashlib.sha256(data).hexdigest(),"cases":cases},indent=2)+"\n")
+        return 0
     output=run([executable,"+HDD_ROM="+fixture.as_posix()]+(["+BYPASS_ONLY"] if args.bypass_only else []),"simulate")
     pattern=r"MEASURE speed=(\d+) primary_ticks=(\d+) cpu_advances=(\d+) iterations=(\d+) cache_misses=(\d+) cache_hits=(\d+) cache_wait_ticks=(\d+) software_max=(\d+) cache_bypass=(\d+) memory_reads=(\d+)"
     keys=("speed","primary_ticks","cpu_advances","iterations","cache_misses","cache_hits","cache_wait_ticks","software_max","cache_bypass","memory_reads")

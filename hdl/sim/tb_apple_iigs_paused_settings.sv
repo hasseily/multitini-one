@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Apply live menu-style settings while paused, then measure real CPU progress.
 // Original synthetic native program; assembled licensed HDD ROM is auxiliary.
 module tb_apple_iigs_paused_settings;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,7 +27,7 @@ module tb_apple_iigs_paused_settings;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
-    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -256,38 +256,38 @@ module tb_apple_iigs_paused_settings;
         $readmemh(rom_path,hdd_rom);
         selected=0;config_flags=0;sei_loop=0;start_machine();warm();
         // Same running CPU, menu-style pause/config/resume; no reset per rate.
-        for(integer speed=0;speed<7;speed++)begin
+        for(integer speed=0;speed<8;speed++)begin
             selected=speed;live_config();measure(speed);
         end
         // Isolate the default IRQ-delay policy with a naturally masked-I loop.
-        selected=6;config_flags=0;sei_loop=1;start_machine();warm();
+        selected=7;config_flags=0;sei_loop=1;start_machine();warm();
         live_config();measure(0);
-        config_flags=16;live_config();measure(6);
+        config_flags=16;live_config();measure(7);
         // Explicitly selecting compatibility ON again must remain effective.
         config_flags=0;live_config();measure(0);
-        if(case_number!=10)$fatal(1,"Incomplete paused-settings matrix");
-        $display("PASS: live paused settings all7 rates plus IRQ On/Off/On, exact config and frozen architecture, no reset");
+        if(case_number!=11)$fatal(1,"Incomplete paused-settings matrix");
+        $display("PASS: live paused settings all8 rates plus IRQ On/Off/On, exact config and frozen architecture, no reset");
         card_matrix_active=1;config_flags=16;sei_loop=0;
         for(integer which=1;which<=3;which++)begin
             scenario=which;
-            restart_mode(0,scenario==3 ? 0:6,scenario);
+            restart_mode(0,scenario==3 ? 0:7,scenario);
             if(!dut.machine_i.zip_unlocked_raw || dut.machine_i.zipgs.reg_c059!==8'hff ||
                dut.machine_i.zipgs.reg_c05c!==8'hfe ||
-               dut.machine_i.zip_speed_code!==(scenario==1 ? 3'd4:scenario==2 ? 3'd0:3'd6) ||
+               dut.machine_i.zip_speed_code!==(scenario==1 ? 3'd4:scenario==2 ? 3'd0:3'd7) ||
                dut.machine_i.zipgs.disabled!==(scenario==2))
                 $fatal(1,"Actual guest ZipGS override did not execute scenario%0d",scenario);
             $display("CARD_RESET_SEED scenario=%0d requested=%0d effective=%0d c059=%02x c05c=%02x unlock=%0d",
                 scenario,selected,dut.cpu_speed,dut.machine_i.zipgs.reg_c059,dut.machine_i.zipgs.reg_c05c,dut.machine_i.zipgs.unlock);
-            restart_mode(2,negative_keep_none_speed ? 6:0,scenario);
+            restart_mode(2,negative_keep_none_speed ? 7:0,scenario);
             check_clean_zip();measure_card(0);
             // Returning to a real card starts clean. The fixture does not
             // legitimately reprogram it after this restart.
             restart_mode(0,0,0);check_clean_zip();measure_card(0);
             selected=4;live_config();measure_card(4);
-            selected=6;live_config();measure_card(6);
+            selected=7;live_config();measure_card(7);
         end
         if(card_case_number!=12 || mode_restarts!=9)$fatal(1,"Incomplete reset-only mode matrix");
-        $display("PASS: core-reset-only card switches clear3 guest overrides, None ignores guest writes and stays Stock, clean ZipGS return plus live14/57; resets=9 measurements=12 global_resets=0");
+        $display("PASS: core-reset-only card switches clear3 guest overrides, None ignores guest writes and stays Stock, clean ZipGS return plus live14/71; resets=9 measurements=12 global_resets=0");
         $finish;
     end
     initial begin #1000000000;$fatal(1,"Paused settings regression timed out");end

@@ -19,7 +19,7 @@ def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir",type=Path,default=ROOT/"build/core-gs/memory-phase-tests")
     parser.add_argument("--hdd-rom",type=Path,default=ROOT/"build/apple-iigs-assets/hdd.rom")
-    parser.add_argument("--speed",type=int,default=6,choices=range(7))
+    parser.add_argument("--speed",type=int,default=7,choices=range(8))
     parser.add_argument("--cache-bypass",action="store_true",help="disable caches through actual ZipGS software registers")
     args=parser.parse_args();build=args.build_dir.resolve();build.mkdir(parents=True,exist_ok=True)
     data=args.hdd_rom.read_bytes()
@@ -59,16 +59,16 @@ def main() -> int:
             include/"verilated.cpp",include/"verilated_timing.cpp",include/"verilated_threads.cpp","-o",executable],"compile")
     else:run([tool("make"),"-C",directory,"-f","V"+top+".mk","-j8"],"compile")
     experiments=[]
-    pattern=r"SUMMARY phase=(\d+) delayed_BUFG=(\d+) prime_cache=(\d+) DDR_write_responses=(\d+) phase3_races=(\d+) data_mismatches=(\d+) failures=(\d+)"
-    keys=("phase","delayed_bufg","prime_cache","ddr_write_responses","phase3_races","data_mismatches","failures")
-    scenarios=[(prime,delayed,phase,None,None,0) for prime in (False,True) for delayed in (False,True) for phase in range(4)]
-    scenarios += [(prime,delayed,3,assert_phase,release_phase,0) for prime in (False,True) for delayed in (False,True)
-                  for assert_phase in (2,3) for release_phase in (2,3)]
+    pattern=r"SUMMARY phase=(\d+) delayed_BUFG=(\d+) prime_cache=(\d+) DDR_write_responses=(\d+) retirement_races=(\d+) data_mismatches=(\d+) failures=(\d+)"
+    keys=("phase","delayed_bufg","prime_cache","ddr_write_responses","retirement_races","data_mismatches","failures")
+    scenarios=[(prime,delayed,phase,None,None,0) for prime in (False,True) for delayed in (False,True) for phase in range(7)]
+    scenarios += [(prime,delayed,6,assert_phase,release_phase,0) for prime in (False,True) for delayed in (False,True)
+                  for assert_phase in (4,6) for release_phase in (4,6)]
     # Pause a target read-back stalled on its line fill or bypass read (kind 1)
     # or on draining that line's posted writes (kind 2). These runs store and
     # read back one line at a time; unprimed destinations make each line miss.
-    scenarios += [(False,False,3,assert_phase,release_phase,kind) for kind in (1,2)
-                  for assert_phase in (2,3) for release_phase in (2,3)]
+    scenarios += [(False,False,6,assert_phase,release_phase,kind) for kind in (1,2)
+                  for assert_phase in (4,6) for release_phase in (4,6)]
     for prime,delayed,phase,assert_phase,release_phase,kind in scenarios:
         name=f"phase-{phase}-"+("delayed" if delayed else "zero-delay")+("-primed" if prime else "")
         if assert_phase is not None:name+=f"-pause-{assert_phase}-{release_phase}"+(f"-kind{kind}" if kind else "")
@@ -99,9 +99,9 @@ def main() -> int:
             "DDR accepted lanes, acknowledged lanes, CPU write advances and cache enqueues counted exactly once per byte; accepted lanes carry final data",
             "every CPU write advance is the cache enqueue edge; DDR compared only after memory_busy drains",
             "CPU readback compares every word and reaches the exact final state",
-            "receipt phases0..3 with stable half-cycle inputs and varied2..6 cycle minimum delays",
-            "Pause assert/release phases2/3 while four posted stores are in flight to DDR; primary CE0 freezes CPU state",
-            "Both phase2 and phase3 pause preserve outstanding posted writes and resume exactly once",
+            "receipt phases0..6 with stable half-cycle inputs and varied2..6 cycle minimum delays",
+            "Pause assert/release phases4/6 while four posted stores are in flight to DDR; primary CE0 freezes CPU state",
+            "Both phase4 and phase6 pause preserve outstanding posted writes and resume exactly once",
             "Read pauses: four target read-backs paused during their line fill or bypass read, or while that line's posted writes drain; each resumes once with the stored byte"],
         "limits":["Synthetic program and auxiliary ROMs; physical board behavior is not measured.",
             "Both zero-delay BUFG and1 ps propagation are tested to expose parent/child delta-order sensitivity."]},indent=2)+"\n")

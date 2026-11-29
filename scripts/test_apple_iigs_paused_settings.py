@@ -7,7 +7,8 @@ from pathlib import Path
 from test_apple_iigs_ports import machine_sources
 
 ROOT=Path(__file__).resolve().parents[1]
-PRIMARY_HZ=57272728
+PRIMARY_HZ=100227273
+NOMINAL_HZ=tuple(57272728/divisor for divisor in (20,16,12,8,4,2,1))+(PRIMARY_HZ,)
 RATE_TOLERANCE=0.005  # Includes authentic native line stretch and finite-window phase.
 
 def main():
@@ -56,12 +57,12 @@ def main():
     pattern=r'PAUSED_MEASURE case=(\d+) requested=(\d+) flags=(\d+) i_flag=(\d+) effective=(\d+) ticks=(\d+) advances=(\d+)'
     keys=['case','requested','flags','i_flag','effective','ticks','advances']
     results=[dict(zip(keys,map(int,m))) for m in re.findall(pattern,text)]
-    if len(results)!=10 or text.count('PASS: live paused settings')!=1:raise ValueError('Incomplete paused-settings coverage')
-    expected=[(n,0,0,n) for n in range(7)]+[(6,0,1,0),(6,16,1,6),(6,0,1,0)]
+    if len(results)!=11 or text.count('PASS: live paused settings')!=1:raise ValueError('Incomplete paused-settings coverage')
+    expected=[(n,0,0,n) for n in range(8)]+[(7,0,1,0),(7,16,1,7),(7,0,1,0)]
     for index,(row,want) in enumerate(zip(results,expected)):
         if row['case']!=index or tuple(row[k] for k in ['requested','flags','i_flag','effective'])!=want or row['advances']!=4096:
             raise ValueError('Unexpected paused-settings case: '+str(row))
-        nominal=PRIMARY_HZ/(20,16,12,8,4,2,1)[row['effective']]
+        nominal=NOMINAL_HZ[row['effective']]
         row['measured_mhz']=row['advances']*PRIMARY_HZ/row['ticks']/1e6
         row['nominal_fraction']=row['measured_mhz']*1e6/nominal
         if abs(row['nominal_fraction']-1)>RATE_TOLERANCE:raise ValueError('Paused speed ratio incorrect: '+str(row))
@@ -71,17 +72,17 @@ def main():
     if len(card_results)!=12 or text.count('PASS: core-reset-only card switches')!=1:
         raise ValueError('Incomplete reset-only card-mode coverage')
     expected_cards=[(scenario,speed,card,speed) for scenario in range(1,4)
-                    for card,speed in [(2,0),(0,0),(0,4),(0,6)]]
+                    for card,speed in [(2,0),(0,0),(0,4),(0,7)]]
     for index,(row,want) in enumerate(zip(card_results,expected_cards)):
         if row['case']!=index or tuple(row[k] for k in ['scenario','requested','card','effective'])!=want or row['advances']!=4096:
             raise ValueError('Unexpected reset-only card case: '+str(row))
-        nominal=PRIMARY_HZ/(20,16,12,8,4,2,1)[row['effective']]
+        nominal=NOMINAL_HZ[row['effective']]
         row['measured_mhz']=row['advances']*PRIMARY_HZ/row['ticks']/1e6
         row['nominal_fraction']=row['measured_mhz']*1e6/nominal
         if abs(row['nominal_fraction']-1)>RATE_TOLERANCE:
             raise ValueError('Reset-only card speed ratio incorrect: '+str(row))
     seeds=re.findall(r'CARD_RESET_SEED scenario=(\d+) requested=(\d+) effective=(\d+) c059=ff c05c=fe unlock=4',text)
-    if [tuple(map(int,s)) for s in seeds]!=[(1,6,4),(2,6,0),(3,0,6)]:
+    if [tuple(map(int,s)) for s in seeds]!=[(1,7,4),(2,7,0),(3,0,7)]:
         raise ValueError('Actual guest speed/cache/slot/delay/unlock override seeds missing')
     if 'resets=9 measurements=12 global_resets=0' not in text:
         raise ValueError('Card-mode core-reset-only boundary was not demonstrated')
@@ -95,11 +96,11 @@ def main():
         'measurements':results,'card_reset_measurements':card_results,'guest_override_seeds':seeds,
         'negative_controls':negatives,'commands':commands,
         'hdd_rom_sha256':hashlib.sha256(data).hexdigest(),'assertions':{
-            'all7_live_paused_loader_updates':True,'no_reset_within_live_changes':True,'paused_architecture_unchanged':True,
+            'all8_live_paused_loader_updates':True,'no_reset_within_live_changes':True,'paused_architecture_unchanged':True,
             'atomic_config_and_Zip_state_exact':True,'IRQ_delay_On_Off_On_effective':True,'source_hashes_unchanged':True,
             'card_switches_use_only_core_reset_request':True,'card_mode_restarts':9,
             'all_guest_Zip_state_cleared_before_host_flags_reapply':True,
-            'None_normalized_to_Stock_and_guest_writes_ignored':True,'Zip_return_clean_Stock_then_live14_57':True,
+            'None_normalized_to_Stock_and_guest_writes_ignored':True,'Zip_return_clean_Stock_then_live14_100':True,
             'production_machine_HDL_unchanged':True},
         'limits':['Focused firmware-strategy regression on unchanged machine HDL using synthetic code and a source-built licensed HDD ROM.',
                   'Configuration/restart packets model the existing ARM boot boundary; the ARM C service is verified separately.',

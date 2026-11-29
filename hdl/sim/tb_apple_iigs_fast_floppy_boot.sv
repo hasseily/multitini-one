@@ -3,8 +3,8 @@
 module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Fixture-driven actual ROM3 boot progress regression. All ROM/media bytes
 // are supplied privately at runtime; no machine assets are embedded here.
-module tb_apple_iigs_boot;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+module tb_apple_iigs_boot #(parameter integer PRIMARY_PER_NATIVE=7);
+    reg core_clk=0;always #(500.0/(14.3181818*PRIMARY_PER_NATIVE)) core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,7 +27,7 @@ module tb_apple_iigs_boot;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
-    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -204,9 +204,16 @@ module tb_apple_iigs_boot;
         if($value$plusargs("REQUIRE_IRQ=%d",require_irq_dispatch))begin end
         if($value$plusargs("FLOPPY=%d",floppy))begin end
         if($value$plusargs("BOOT_OPCODE=%d",expected_boot_opcode))begin end
-        if($value$plusargs("ROM_VERSION=%d",rom_version))begin end
-        $readmemh({fixture_path,"/rom3.hex"},rom3);$readmemh({fixture_path,"/char.hex"},character);
-        $readmemh({fixture_path,"/adb3.hex"},adb3);$readmemh({fixture_path,"/hdd.hex"},hdd_rom);
+        if($value$plusargs("ROM=%d",rom_version))begin end
+        if(rom_version==3)begin
+            $readmemh({fixture_path,"/rom3.hex"},rom3);
+            $readmemh({fixture_path,"/adb3.hex"},adb3);
+        end else begin
+            $readmemh({fixture_path,"/rom1.hex"},rom3,0,131071);
+            $readmemh({fixture_path,"/adb1.hex"},adb3);
+        end
+        $readmemh({fixture_path,"/char.hex"},character);
+        $readmemh({fixture_path,"/hdd.hex"},hdd_rom);
         if($value$plusargs("DISK=%s",disk_path))begin
             fd=$fopen(disk_path,"rb");if(!fd)$fatal(1,"Cannot open exact private media");
             n=$fread(disk_image,fd);$fclose(fd);media_bytes=n;have_disk=1;
@@ -230,9 +237,9 @@ module tb_apple_iigs_boot;
         repeat(max_ticks)@(negedge core_clk);
         summary();
         $display("FAST_FLOPPY_RESULT primary_ticks=%0d native_edges=%0d video_samples=%0d audio_samples=%0d disk_position_changes=%0d selected_ops=%0d selected_ce=%0d cache_wait_ticks=%0d flags=%02x speed=%0d rom=%0d",ticks,native_edges,video_samples,audio_samples,disk_steps,selected_ops,selected_ce,cache_wait_ticks,compatibility_flags,speed,rom_version);
-        if(native_edges<max_ticks/4-1 || native_edges>max_ticks/4+1)$fatal(1,"Native shared clock cadence changed");
-        if(video_samples<max_ticks/4-1 || video_samples>max_ticks/4+1)$fatal(1,"Video sample cadence changed");
-        if(audio_samples<max_ticks*48000.0/57272728.0-2 || audio_samples>max_ticks*48000.0/57272728.0+2)$fatal(1,"Audio sample cadence changed");
+        if(native_edges<max_ticks/PRIMARY_PER_NATIVE-1 || native_edges>max_ticks/PRIMARY_PER_NATIVE+1)$fatal(1,"Native shared clock cadence changed");
+        if(video_samples<max_ticks/PRIMARY_PER_NATIVE-1 || video_samples>max_ticks/PRIMARY_PER_NATIVE+1)$fatal(1,"Video sample cadence changed");
+        if(audio_samples<max_ticks*48000.0/(14318181.8*PRIMARY_PER_NATIVE)-2 || audio_samples>max_ticks*48000.0/(14318181.8*PRIMARY_PER_NATIVE)+2)$fatal(1,"Audio sample cadence changed");
         $display("BOOT_RESULT rtc_control_writes=%0d media_requests=%0d media_completions=%0d bootblock_seen=%b ram_ops=%0d last_brk=%06x brk_repeats=%0d",rtc_control_writes,request_count,media_completions,bootblock_seen,ram_ops,last_brk,brk_repeats);
         for(integer i=0;i<64;i=i+1)$display("OP_RING %0d pc=%06x data=%02x",i,pc_ring[(ring_pos+i)&63],op_ring[(ring_pos+i)&63]);
         for(integer i=0;i<256;i=i+1)if(io_reads[i] || io_writes[i])$display("IO_COUNTS C0%02x read=%0d write=%0d",i,io_reads[i],io_writes[i]);
@@ -243,6 +250,6 @@ module tb_apple_iigs_boot;
         if(require_irq_dispatch!=0 && !irq_dispatch_seen)$fatal(1,"Native IRQ did not reach E1:0010");
         if(floppy!=0 && io_reads[8'he0]+io_reads[8'he1]+io_reads[8'hec]+io_reads[8'hed]==0)
             $fatal(1,"Native IWM was not used to boot the floppy fixture");
-        $display("PASS: actual ROM3 RTC and disk bootstrap milestones; no repeated BRK loop");$finish;
+        $display("PASS: actual IIgs ROM RTC and disk bootstrap milestones");$finish;
     end
 endmodule

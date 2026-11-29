@@ -57,8 +57,10 @@ def main() -> int:
         config=replace_once(original,' || config_commit ||\n',' ||\n')
         config=replace_once(config,' && !config_commit;',';')
         valid=replace_once(original,'wire l0_hit=cpu_valid && cpu_vector_n &&','wire l0_hit=cpu_vector_n &&')
-        stale=replace_once(original,'l0_valid[l0_index]<=l0_valid[l0_index] && l0_rom[l0_index];','l0_valid[l0_index]<=l0_valid[l0_index];')
+        stale=replace_once(original,'l0_valid[line]<=0;','l0_valid[line]<=l0_valid[line];')
+        evict=replace_once(original,'l0_tags[line][5:0]==cpu_logical_addr[11:6]',"1'b1")
         variants += [('missing-ram-write-invalidate',stale,'Mapping data addr001000 vector1 actual44 expected71'),
+                     ('excessive-ram-write-invalidate',evict,'Unrelated same-index RAM store evicted a cached word'),
                      ('missing-vector-bypass',vector,'Mapping data addr00ffee vector0 actual55 expected66'),
                      ('missing-config-commit',config,'Mapping data addrffe000 vector1 actual99 expected88'),
                      ('missing-raw-valid',valid,'Invalid-cycle raw cache validity gating failed')]
@@ -81,7 +83,7 @@ def main() -> int:
             print('PASS: rejected '+name+' at exact '+expected,flush=True)
         else:
             if output.count('PASS: raw logical mapping ')!=9 or 'PASS: raw logical mapping total=8' not in output:
-                raise ValueError('Production did not complete all7 mapping groups')
+                raise ValueError('Production did not complete all eight mapping groups')
             positive=output;print(output,flush=True)
     if hashes()!=before:raise ValueError('Production or test sources changed during logical cache qualification')
     checks=['LC bank switching by native IO reads','RAMRD main/aux alias',

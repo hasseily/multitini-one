@@ -5,7 +5,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // This transport fixture forces CPU outputs; ISA execution is tested separately.
 // Every byte is synthetic except the assembled, GPL-licensed HDD ROM fixture.
 module tb_apple_iigs_logical_cache;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -28,7 +28,7 @@ module tb_apple_iigs_logical_cache;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
-    wire clk28_source=1'b0; // Reserved signal is exercised in the native clock bench.
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
@@ -122,8 +122,8 @@ module tb_apple_iigs_logical_cache;
 
     // Check the invariants that allow raw cached data to bypass MMU decoding.
     always @(posedge core_clk) if(!reset && !dut.machine_reset && !dut.hdd_dma)begin
-        if(dut.cpu_valid && dut.cpu_memory_cycle && dut.physical_addr[5:0]!==dut.cpu_logical_addr[5:0])
-            $fatal(1,"Raw/physical L0 index or byte offset differs");
+        if(dut.cpu_valid && dut.cpu_memory_cycle && dut.physical_addr[11:0]!==dut.cpu_logical_addr[11:0])
+            $fatal(1,"Raw and physical page offsets differ");
         if(dut.l0_hit && dut.cpu_local_read)$fatal(1,"Raw cache hit overlaps local register");
     end
     bit config_rom=0;
@@ -223,6 +223,11 @@ module tb_apple_iigs_logical_cache;
         write_byte(24'h00c002,0);read_byte(24'h001000,8'h33);
         memory[24'h021118>>3]=64'h1212121212121212;
         read_byte(24'h021118,8'h12);read_byte(24'h021118,8'h12);
+        // Same L0 index and a different offset in the page. The cached
+        // word survives this write, which cannot address its physical bytes.
+        write_byte(24'h031158,8'hb2);
+        if(!dut.l0_valid[3] || dut.l0_tags[3]!==18'(24'h021118>>6))
+            $fatal(1,"Unrelated same-index RAM store evicted a cached word");
         write_byte(24'h021118,8'hd6);read_byte(24'h021118,8'hd6);
         mark("writes invalidate self-modified RAM and the auxiliary bank alias");
         // IOLC inhibit maps every vector lane to RAM, including native IRQ.

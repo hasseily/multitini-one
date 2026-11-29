@@ -11,7 +11,7 @@ endmodule
 // enqueues it, reaches DDR in exactly one accepted write lane (bytes of one
 // word may merge), and every DDR response arrives only on the selected phase.
 module tb_gs_memory_phases;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -34,7 +34,7 @@ module tb_gs_memory_phases;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
-    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     localparam integer WORDS=16;
     localparam [23:0] BASE=24'h020000;
@@ -44,13 +44,13 @@ module tb_gs_memory_phases;
     reg [23:0] pending_addr;
     reg [63:0] pending_data;
     reg [7:0] pending_mask;
-    integer delay_count=0,request_number=0,response_phase=0,test_speed=6;
+    integer delay_count=0,request_number=0,response_phase=0,test_speed=7;
     integer accepts[0:31],responses[0:31],advances[0:31],retirements[0:31];
-    integer receipt_phases[0:3];
+    integer receipt_phases[0:6];
     integer race_count=0,mismatch_count=0;
     integer pause_assert_phase=-1,pause_release_phase=-1,pause_state=0,pause_events=0,pause_ticks=0;
     integer native_hold_checks=0,pause_hold_checks=0,late_pause_advances=0;
-    bit response_on_phase3=0;
+    bit response_on_native_edge=0;
     reg [23:0] response_addr;
     reg [15:0] response_cpu_state;
     assign memory_ready=!busy;
@@ -68,7 +68,7 @@ module tb_gs_memory_phases;
         return {dut.machine_i.cpu.A,dut.machine_i.cpu.X,dut.machine_i.cpu.Y,dut.machine_i.cpu.SP,
             dut.machine_i.cpu.PC,dut.machine_i.cpu.D,dut.machine_i.cpu.PBR,dut.machine_i.cpu.DBR,
             dut.machine_i.cpu.P,dut.machine_i.cpu.STATE,dut.machine_i.cpu.IR,
-            dut.machine_i.cpu.A_OUT,dut.machine_i.cpu.D_OUT,dut.machine_i.cpu.WE,
+            dut.machine_i.cpu.D_OUT,dut.machine_i.cpu.WE,
             dut.machine_i.cpu.VPA,dut.machine_i.cpu.VDA};
     endfunction
     // Raw control changes precede the selected parent edge by half a period.
@@ -122,7 +122,7 @@ module tb_gs_memory_phases;
     // half a period early and consumed only at the selected pre-edge phase.
     always @(core_clk)begin
       if(core_clk)begin
-        response_on_phase3=0;
+        response_on_native_edge=0;
         if(memory_valid && memory_ready)begin
             pending_addr<=memory_addr;pending_data<=memory_wdata;pending_mask<=memory_wstrb;
             pending_write<=memory_write;delay_count<=2+request_number%5+(pause_kind==2 ? 10 : 0);
@@ -148,8 +148,8 @@ module tb_gs_memory_phases;
             for(integer lane=0;lane<2;lane=lane+1)if(dut.memory_wstrb[lane])
                 responses[byte_index(dut.memory_addr+lane)]=responses[byte_index(dut.memory_addr+lane)]+1;
             receipt_phases[dut.phase]=receipt_phases[dut.phase]+1;write_responses=write_responses+1;
-            if(dut.phase==3)begin
-                response_on_phase3=1;response_addr=dut.memory_addr;response_cpu_state=dut.machine_i.cpu.STATE;
+            if(dut.pixel_ce)begin
+                response_on_native_edge=1;response_addr=dut.memory_addr;response_cpu_state=dut.machine_i.cpu.STATE;
             end
         end
       end else begin
@@ -169,6 +169,8 @@ module tb_gs_memory_phases;
     end
     always @(posedge core_clk)begin
         reg [255:0] held;
+        reg [23:0] held_address;
+        reg address_ready;
         if(!dut.machine_reset && dut.machine_i.cpu.CE && dut.machine_i.cpu.RDY_IN && dut.bus_write &&
            dut.cpu_valid && target_address(dut.physical_addr))begin
             advances[byte_index(dut.physical_addr)]=advances[byte_index(dut.physical_addr)]+1;
@@ -193,9 +195,17 @@ module tb_gs_memory_phases;
         if(!reset && !dut.machine_reset_raw && !dut.machine_reset && !dut.machine_i.cpu.CE)begin
             if(dut.machine_i.cpu.EN)$fatal(1,"primary CPU hold left CPU enabled");
             held=native_cpu_state();native_hold_checks=native_hold_checks+1;
+            held_address=dut.machine_i.cpu.A_OUT;
+            address_ready=dut.cpu_address_ready;
             if(pause_state!=0)pause_hold_checks=pause_hold_checks+1;
             #0.001;
-            if(native_cpu_state()!==held)$fatal(1,"CPU architectural/bus state changed under primary hold");
+            if(native_cpu_state()!==held)
+                $fatal(1,"CPU architectural/bus state changed under primary hold: before=%h after=%h",held,native_cpu_state());
+            // Address preparation runs during CE holds. A published address
+            // stays stable until its CPU cycle advances.
+            if(address_ready && (!dut.cpu_address_ready || dut.machine_i.cpu.A_OUT!==held_address))
+                $fatal(1,"Published CPU address changed under primary hold: before=%h after=%h",
+                    held_address,dut.machine_i.cpu.A_OUT);
         end
     end
     reg [7:0] rom[0:131071],hdd_rom[0:2303];integer cursor,expected_pc;
@@ -263,19 +273,19 @@ module tb_gs_memory_phases;
     endtask
     initial begin
         integer polls,failures;
-        if(!$value$plusargs("RESPONSE_PHASE=%d",response_phase) || response_phase<0 || response_phase>3)
-            $fatal(1,"response phase0..3 required");
+        if(!$value$plusargs("RESPONSE_PHASE=%d",response_phase) || response_phase<0 || response_phase>6)
+            $fatal(1,"response phase0..6 required");
         if(!$value$plusargs("HDD_ROM=%s",rom_path))$fatal(1,"licensed HDD ROM required");
-        if($value$plusargs("SPEED=%d",test_speed) && (test_speed<0 || test_speed>6))$fatal(1,"invalid configured speed");
+        if($value$plusargs("SPEED=%d",test_speed) && (test_speed<0 || test_speed>7))$fatal(1,"invalid configured speed");
         if($value$plusargs("PAUSE_KIND=%d",pause_kind) && (pause_kind<0 || pause_kind>2))$fatal(1,"invalid pause kind");
         if($value$plusargs("PAUSE_ASSERT_PHASE=%d",pause_assert_phase))begin
             if(!$value$plusargs("PAUSE_RELEASE_PHASE=%d",pause_release_phase) ||
-               pause_assert_phase<2 || pause_assert_phase>3 || pause_release_phase<2 || pause_release_phase>3)
-                $fatal(1,"pause assertion/release phases2 or3 required");
+               pause_assert_phase<2 || pause_assert_phase>6 || pause_release_phase<2 || pause_release_phase>6)
+                $fatal(1,"pause assertion/release phases2 through 6 required");
         end
         $readmemh(rom_path,hdd_rom);
         for(integer i=0;i<32;i=i+1)begin accepts[i]=0;responses[i]=0;advances[i]=0;retirements[i]=0;end
-        for(integer i=0;i<4;i=i+1)receipt_phases[i]=0;
+        for(integer i=0;i<7;i=i+1)receipt_phases[i]=0;
         for(integer i=0;i<WORDS;i=i+1)memory[(BASE+i*8)>>3]=64'hbcbcbcbcbcbcbcbc;
         repeat(20)@(negedge core_clk);reset=0;
         program_rom();packet(8'h43,16);packet(8'h41,131072);
@@ -323,7 +333,7 @@ module tb_gs_memory_phases;
         end
         $display("HOLD_CHECKS native=%0d pause=%0d pause_events=%0d late_pause_advances=%0d assert_phase=%0d release_phase=%0d kind=%0d",
             native_hold_checks,pause_hold_checks,pause_events,late_pause_advances+read_pause_advances,pause_assert_phase,pause_release_phase,pause_kind);
-        $display("SUMMARY phase=%0d delayed_BUFG=%0d prime_cache=%0d DDR_write_responses=%0d phase3_races=%0d data_mismatches=%0d failures=%0d",
+        $display("SUMMARY phase=%0d delayed_BUFG=%0d prime_cache=%0d DDR_write_responses=%0d retirement_races=%0d data_mismatches=%0d failures=%0d",
             response_phase,$test$plusargs("DELAYED_BUFG"),$test$plusargs("PRIME_CACHE"),write_responses,race_count,mismatch_count,failures);
         $fflush();
         if(failures)$fatal(1,"DDR receipt phase broke CPU completion/retirement contract");

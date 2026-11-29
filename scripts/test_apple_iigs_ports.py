@@ -32,7 +32,7 @@ def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT/"build/apple-iigs-import-tests")
     parser.add_argument("--skip-cpu", action="store_true", help="omit compiled CPU simulation")
-    parser.add_argument("--test",choices=("ports","stall","interrupts","mcode","addsub","boundaries","doc-oir","docgrade","sound-glu","scc"),action="append",help="run selected directed simulations")
+    parser.add_argument("--test",choices=("ports","stall","interrupts","mcode","addsub","boundaries","doc-oir","docgrade","sound-glu","scc","vgc-irq"),action="append",help="run selected directed simulations")
     args=parser.parse_args()
     build=args.build_dir.resolve();build.mkdir(parents=True,exist_ok=True)
     runtime=Path(os.environ.get("MULTITINI_UCRT_BIN","C:/msys64/ucrt64/bin"))
@@ -56,7 +56,7 @@ def main() -> int:
         ROOT/"hdl/sim/tb_apple_iigs_interrupts.sv",ROOT/"hdl/sim/tb_apple_iigs_mcode.sv",
         ROOT/"hdl/sim/tb_apple_iigs_cpu_boundaries.sv",ROOT/"hdl/sim/tb_apple_iigs_doc_oir.sv",
         ROOT/"hdl/sim/tb_apple_iigs_docgrade.sv",ROOT/"hdl/sim/tb_apple_iigs_sound_glu.sv",
-        ROOT/"hdl/sim/tb_apple_iigs_sound_phase.sv",ROOT/"hdl/sim/tb_apple_iigs_scc.sv"]
+        ROOT/"hdl/sim/tb_apple_iigs_sound_phase.sv",ROOT/"hdl/sim/tb_apple_iigs_scc.sv",ROOT/"hdl/sim/tb_apple_iigs_vgc_irq.sv"]
     def hashes():return {path.relative_to(ROOT).as_posix():hashlib.sha256(path.read_bytes()).hexdigest() for path in captured}
     before=hashes()
     verilator=tool("verilator_bin") if os.name=="nt" else tool("verilator")
@@ -77,7 +77,7 @@ def main() -> int:
             run([tool("make"),"-C",directory,"-f","V"+top+".mk","-j8"],top+"-compile")
         return executable
     run([verilator,"--lint-only","-Wno-fatal","--top-module","iigs","-I"+str(UPSTREAM/"rtl"),*sources],"machine-lint")
-    peripheral_tests=["ports","doc-oir","docgrade","sound-glu","scc"]
+    peripheral_tests=["ports","doc-oir","docgrade","sound-glu","scc","vgc-irq"]
     selected=args.test or (peripheral_tests if args.skip_cpu else peripheral_tests+["stall","interrupts","mcode","addsub","boundaries"])
     checks=["complete machine source lint"]
     if "addsub" in selected:
@@ -148,6 +148,16 @@ def main() -> int:
         if "PASS:" not in output:raise ValueError("IIgs Sound GLU phase check did not report PASS")
         print(output.strip(),flush=True)
         checks.append("ROM 01/03 Sound GLU service phase and mode collision at stock host cadence")
+    if "vgc-irq" in selected:
+        name = "tb_apple_iigs_vgc_irq"
+        executable = compile_sim(name, ["-Wno-PINMISSING", "-I"+str(UPSTREAM/"rtl"), *sources,
+                                        ROOT/"hdl/sim"/(name+".sv")])
+        output = run([executable], "vgc-irq-simulate")
+        passed = next((line for line in output.splitlines() if line.startswith("PASS: VGC IRQ")), None)
+        if not passed:
+            raise ValueError("Native VGC IRQ comparison did not finish")
+        print(passed, flush=True)
+        checks.append(passed.removeprefix("PASS: "))
     if "scc" in selected:
         executable=compile_sim("tb_apple_iigs_scc",[
             PORTS/"scc8530.sv",PORTS/"rxuart.sv",PORTS/"txuart.sv",

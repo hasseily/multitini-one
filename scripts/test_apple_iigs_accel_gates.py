@@ -38,7 +38,6 @@ def main():
     sources=machine_sources()+[core/"multitini_apple_iigs_loader.sv",core/"multitini_apple_iigs_cache.sv",core/"multitini_apple_iigs_adapter.sv",
         ROOT/"hdl/sim/tb_apple_iigs_accel_gates.sv"]
     sources += [ROOT/"hdl/sim/apple_iigs_bufgce.sv"]
-    sources += [ROOT/"hdl/sim/apple_iigs_bufgce.sv"]
     captured=sources+[ROOT/"third_party/apple-iigs/upstream/rtl/dhr_lut.vh",
         ROOT/"scripts/port_apple_iigs_core.py",Path(__file__).resolve()]
     hashes=lambda:{path.relative_to(ROOT).as_posix():hashlib.sha256(path.read_bytes()).hexdigest() for path in captured}
@@ -85,7 +84,7 @@ def main():
     for work,legacy_ticks in stock.items():
         expected=legacy_ticks*7//4
         if tick(work,0)!=expected:raise ValueError(f"stock {work} changed: {tick(work,0)} primary ticks, expected {expected}")
-    # Stock E1 DMA bytes are 1 MHz sync cycles (84 ticks, 96 with the NTSC
+    # Stock E1 DMA bytes are 1 MHz sync cycles (98 ticks, 112 with the NTSC
     # long cycle). 511 gaps hold 7 or 8 long cycles depending on where the
     # transfer starts on the 912-tick line, so check the pace, not one total.
     # Shadowed stock DMA writes DDR too; posted writes keep the same pace.

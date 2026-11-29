@@ -66,7 +66,7 @@ def main() -> int:
     parser.add_argument("--build-dir",type=Path,default=ROOT/"build/apple-iigs-boot-tests")
     parser.add_argument("--max-primary-ticks",type=int,default=120000000,help="primary clock budget, 1..2000000000 (about 35 simulated seconds maximum)")
     parser.add_argument("--min-reads",type=int,default=2)
-    parser.add_argument("--speed",type=int,choices=range(7),default=0)
+    parser.add_argument("--speed",type=int,choices=range(8),default=0)
     parser.add_argument("--compatibility-flags",type=lambda value:int(value,0),default=0x10,
                         help="runtime config byte3: 0x10=fresh IRQ-off default; 0x17=all delays off; 0=legacy defaults")
     parser.add_argument("--trace-start",type=int,default=0)

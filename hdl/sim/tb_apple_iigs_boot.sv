@@ -4,7 +4,7 @@ module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Fixture-driven actual IIgs ROM boot progress regression. All ROM/media bytes
 // are supplied privately at runtime; no machine assets are embedded here.
 module tb_apple_iigs_boot;
-    reg core_clk=0;always #8.730 core_clk=~core_clk;
+    reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
     reg [15:0] input_code=0,input_value=0;reg input_valid=0;wire input_ready;
     reg [7:0] load_data=0,load_kind=0;
@@ -27,7 +27,7 @@ module tb_apple_iigs_boot;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
-    wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
+    reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
     multitini_apple_iigs_adapter dut(.*);
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;

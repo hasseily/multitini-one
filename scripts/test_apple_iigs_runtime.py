@@ -37,9 +37,10 @@ def main():
     negatives=[]
     if args.negative_controls:
         cache=ROOT/'hdl/core/apple_iigs/multitini_apple_iigs_cache.sv';bench=ROOT/'hdl/sim/tb_apple_iigs_cache.sv'
-        mutations=(('retire_slot_hit','&& tag_hit && !rs_valid &&','&& tag_hit &&',
+        mutations=(('retire_slot_hit','lookup_data_ok && !rs_valid &&','lookup_data_ok &&',
                     'same-word read hit while the retire slot was pending'),
-                   ('staged_commit_hit',' &&\n        !commit_staged;',';','CPU read hit during the staged DMA commit'))
+                   ('staged_commit_hit','lookup_match && lookup_resident && !commit_staged;',
+                    'lookup_match && lookup_resident;','CPU read hit during the staged DMA commit'))
         for name,before,after,message in mutations:
             text=cache.read_text(encoding='utf-8')
             if text.count(before)!=1:raise RuntimeError('negative-control mutation anchor changed: '+name)

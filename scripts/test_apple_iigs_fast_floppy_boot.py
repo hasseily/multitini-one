@@ -16,9 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--rom-version", type=int, choices=[1, 3], default=3)
+    parser.add_argument("--rom-version", type=int, choices=[1, 3])
     parser.add_argument("--baseline606", action="store_true")
     args, remaining = parser.parse_known_args()
+    if args.rom_version is not None:
+        remaining += ["--rom", str(args.rom_version)]
     sys.argv = [sys.argv[0], *remaining]
     source = ROOT / "scripts/test_apple_iigs_boot.py"
     text = source.read_text()
@@ -36,21 +38,13 @@ def main():
     once('if not 0<=args.compatibility_flags<=0x1f:',
          'if not 0<=args.compatibility_flags<=0x9f or args.compatibility_flags&0x60:')
     once('five supported runtime bits', 'supported runtime bits (including fast floppy bit 7)')
-    once('"+TRACE_END="+str(args.trace_end)],"simulate")',
-         '"+TRACE_END="+str(args.trace_end),"+ROM_VERSION=' + str(args.rom_version) + '"],"simulate")')
-    once('"configuration":{"rom":3,', '"configuration":{"rom":' + str(args.rom_version) + ',')
     once('text=run([executable,',
          'record["compiled_executable_sha256"]=sha(executable.read_bytes())\n        text=run([executable,')
     once('if hashes()!=before:\n            raise ValueError("current sources changed during actual-ROM test; captured result is not a current-source qualification")\n        record["source_hashes_unchanged"]=True',
          'record["current_sources_unchanged"]=hashes()==before\n        if any(sha((snapshot/name).read_bytes())!=expected for name,expected in before.items()):\n            raise ValueError("Captured bootstrap input changed")\n        record["captured_sources_unchanged"]=True')
-    once('record["milestones"]=[line for line in text.splitlines() if line.startswith(("BOOT_MILESTONE","BOOT_RESULT"))]',
-         'record["milestones"]=[line for line in text.splitlines() if line.startswith(("BOOT_MILESTONE","BOOT_RESULT","FAST_FLOPPY_RESULT"))]')
-    if args.rom_version == 1:
-        once('(("rom3",262144),("char",4096),("adb3",4096),("hdd",2304))',
-             '(("rom3",131072),("char",4096),("adb3",4096),("hdd",2304))')
-        once('path=args.rom_source/(name+".rom")',
-             'path=args.rom_source/(("rom1" if name=="rom3" else "adb1" if name=="adb3" else name)+".rom")')
+    once('("BOOT_MILESTONE","BOOT_RESULT",', '("FAST_FLOPPY_RESULT","BOOT_MILESTONE","BOOT_RESULT",')
     if args.baseline606:
+        once('"--top-module",top,', '"--top-module",top,"-GPRIMARY_PER_NATIVE=4",')
         prior = ROOT / "build/iigs-floppy-policy/rom3-final606-180m"
         baseline = prior / "captured"
         # These are the exact source captures retained with the606 package.

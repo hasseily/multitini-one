@@ -96,8 +96,8 @@ module tb_gs_acceleration;
             end
         end
     end
-    // Independently tabulated installed 5x rates for the sixteen CDA DSWR
-    // settings, 100% down through 6.25%.
+    // For each CDA percentage, select the fastest supported rate that fits
+    // within that fraction of the installed 100.227 MHz maximum.
     localparam logic [2:0] DSWR_CODE[16]='{7,6,6,6,6,6,6,5,5,5,5,5,4,4,3,2};
     reg [15:0] dswr_seen=0;
     reg dswr_pending=0;
@@ -117,6 +117,9 @@ module tb_gs_acceleration;
         end
     end
     task emit(input [7:0] value);begin rom[cursor]=value;cursor=cursor+1;end endtask
+`ifdef GS_MIXED_BUS_TRACE
+`include "gs_mixed_bus_trace.svh"
+`endif
     task program_rom;
         begin
             for(integer i=0;i<131072;i=i+1)rom[i]=8'hea;
@@ -137,10 +140,14 @@ module tb_gs_acceleration;
             emit(8'ha0);emit(0);emit(0); // Y=0.
             emit(8'ha2);emit(ITERATIONS&255);emit(ITERATIONS>>8); // X=count.
             emit(8'h58); // Normal IRQ delay remains enabled; CLI allows acceleration.
+`ifdef GS_MIXED_BUS_TRACE
+            program_mixed_bus();
+`else
             while(cursor<122880+128)emit(8'hea);
             emit(8'h1a);emit(8'hc8);emit(8'hca);emit(8'hd0);emit(8'hfb); // INC A; INY; DEX; BNE.
             emit(8'h8f);emit(0);emit(0);emit(2); // Exact final long RAM store.
             emit(8'hdb); // STP.
+`endif
             cursor=122880+512;
             emit(8'ha2);emit(15);             // LDX #15
             emit(8'h8a);repeat(4)emit(8'h0a); // TXA; ASL four times
@@ -201,11 +208,15 @@ module tb_gs_acceleration;
     initial begin
         if(!$value$plusargs("HDD_ROM=%s",rom_path))$fatal(1,"licensed HDD ROM fixture required");
         $readmemh(rom_path,hdd_rom);
+`ifdef GS_MIXED_BUS_TRACE
+        run_mixed_bus_trace();
+`else
         if(!$test$plusargs("BYPASS_ONLY"))begin
             for(integer speed=0;speed<8;speed=speed+1)begin start_machine(speed);wait_stopped();end
             software_max=1;start_machine(3);wait_stopped();
         end
         software_max=1;cache_bypass=1;start_machine(6);wait_stopped();
+`endif
         $finish;
     end
     initial begin #1000000000;$fatal(1,"acceleration throughput timeout");end
