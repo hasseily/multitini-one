@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "sd_storage.h"
+#if MT_SD_SYNC_PROFILE
+#include "sd_bsp_profile.h"
+#endif
 
 #include <limits.h>
 #include <string.h>
@@ -21,13 +24,146 @@ static FATFS sd_file_system;
 static bool sd_mounted;
 static bool sd_external_owned;
 static unsigned sd_callback_depth;
-#define MT_SD_OPEN_FILES 16U
+
+#if MT_SD_SYNC_PROFILE
+static mt_sd_write_profile_t *write_profile;
+static uint64_t (*profile_clock)(void *);
+static void *profile_context;
+
+/* FatFs and the polled SD controller execute on the same cooperative owner.
+ * A disk operation can contain consecutive command and transfer polls. */
+static mt_sd_sync_detail_t *active_sync;
+static mt_sd_sync_io_t *active_io;
+static uint64_t io_start, wait_start;
+static unsigned io_event, wait_event;
+
+void mt_sd_storage_write_profile(mt_sd_write_profile_t *samples,
+                                 uint64_t (*timer)(void *), void *context)
+{
+    write_profile = timer != NULL ? samples : NULL;
+    profile_clock = timer;
+    profile_context = context;
+}
+
+static uint64_t profile_begin(void)
+{
+    return write_profile != NULL ? profile_clock(profile_context) : 0U;
+}
+
+static void profile_elapsed(mt_sd_profile_sample_t *sample, uint64_t start)
+{
+    sample->ticks += profile_clock(profile_context) - start;
+    ++sample->calls;
+}
+
+void multitini_sd_profile_event(unsigned event, unsigned begin, unsigned sectors)
+{
+    if (active_sync == NULL) return;
+    if (event == MT_SD_BSP_READ_WAIT || event == MT_SD_BSP_WRITE_WAIT || event == MT_SD_BSP_COMMAND_WAIT) {
+        if (!active_io || io_event == MT_SD_BSP_CTRL_SYNC) return;
+        if (event == MT_SD_BSP_READ_WAIT && io_event != MT_SD_BSP_DISK_READ) return;
+        if (event == MT_SD_BSP_WRITE_WAIT && io_event == MT_SD_BSP_DISK_READ) return;
+        if (begin) {
+            wait_event = event;
+            wait_start = profile_begin();
+        } else if (wait_event == event) {
+            const uint64_t duration = profile_begin() - wait_start;
+            if (event == MT_SD_BSP_COMMAND_WAIT) {
+                active_io->cmd_ticks += duration;
+                ++active_io->cmd_calls;
+            } else {
+                active_io->wait_ticks += duration;
+                ++active_io->wait_calls;
+            }
+            wait_event = MT_SD_BSP_EVENT_COUNT;
+        }
+        return;
+    }
+
+    static const unsigned kind[] = {
+        [MT_SD_BSP_DISK_READ] = MT_SD_SYNC_DISK_READ,
+        [MT_SD_BSP_DIR_WRITE] = MT_SD_SYNC_DIR_WRITE,
+        [MT_SD_BSP_OTHER_WRITE] = MT_SD_SYNC_OTHER_WRITE,
+        [MT_SD_BSP_CTRL_SYNC] = MT_SD_SYNC_CTRL_SYNC
+    };
+    if (event >= sizeof kind / sizeof kind[0]) return;
+    if (begin) {
+        active_io = &active_sync->io[kind[event]];
+        io_event = event;
+        wait_event = MT_SD_BSP_EVENT_COUNT;
+        io_start = profile_begin();
+    } else if (active_io && io_event == event) {
+        active_io->ticks += profile_begin() - io_start;
+        ++active_io->calls;
+        active_io->sectors += sectors;
+        active_io = NULL;
+    }
+}
+
+#endif
+
+/* Patched CPU0 FatFs exports this alongside f_sync. Older BSPs retain the
+ * full filesystem sync for every write. */
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+extern FRESULT mt_fatfs_sync_data(FIL *file) __attribute__((weak));
+static FRESULT journal_data_sync(FIL *file)
+{
+    return mt_fatfs_sync_data != NULL ? mt_fatfs_sync_data(file) : f_sync(file);
+}
+#else
+extern FRESULT mt_fatfs_sync_data(FIL *file);
+#define journal_data_sync mt_fatfs_sync_data
+#endif
+
+#if MT_SD_SYNC_PROFILE
+enum sync_target { SYNC_TEMP, SYNC_JOURNAL, SYNC_IMAGE, SYNC_UNMEASURED };
+
+static FRESULT profiled_sync(FRESULT (*sync)(FIL *), FIL *file, enum sync_target target)
+{
+    if (write_profile == NULL || target == SYNC_UNMEASURED) return sync(file);
+    mt_sd_profile_sample_t *sample;
+    switch (target) {
+    case SYNC_TEMP:
+        active_sync = &write_profile->temp_detail;
+        sample = &write_profile->temp_sync;
+        break;
+    case SYNC_JOURNAL:
+        active_sync = &write_profile->journal_detail;
+        sample = &write_profile->journal_sync;
+        break;
+    default:
+        active_sync = &write_profile->image_detail;
+        sample = &write_profile->image_sync;
+        break;
+    }
+    const uint64_t start = profile_begin();
+    const FRESULT r = sync(file);
+    active_sync = NULL;
+    active_io = NULL;
+    profile_elapsed(sample, start);
+    return r;
+}
+
+#define SD_PROFILE_START(name) const uint64_t name = profile_begin()
+#define SD_PROFILE_END(sample, start) do { \
+    if (write_profile != NULL) profile_elapsed((sample), (start)); \
+} while (0)
+#define SD_SYNC(function, file, target) profiled_sync(function, file, target)
+#else
+#define SD_PROFILE_START(name) ((void)0)
+#define SD_PROFILE_END(sample, start) ((void)0)
+#define SD_SYNC(function, file, target) function(file)
+#endif
+
+#define MT_SD_OPEN_FILES 24U
 struct mt_sd_file {
     FIL native;
     char path[512];
     uint64_t position;
+    uint64_t valid_bytes_at_open;
     BYTE access;
-    bool active, append, eof;
+    bool active, append, eof, is_journal;
+    uint32_t creation_tag;
 };
 static mt_sd_file_t open_files[MT_SD_OPEN_FILES];
 struct mt_sd_directory { DIR native; bool active; };
@@ -153,16 +289,19 @@ static mt_sd_result_t write_file_synced(const char *path,
                                         const uint8_t *src, size_t size)
 {
     FIL file;
+    SD_PROFILE_START(start);
     FRESULT backend_status = f_open(&file, path,
                                     FA_WRITE | FA_CREATE_ALWAYS);
     FRESULT close_status;
     mt_sd_result_t write_result;
     if (backend_status != FR_OK) {
+        SD_PROFILE_END(&write_profile->journal_write, start);
         return result(MT_SD_OPEN_FAILED, backend_status, 0U);
     }
     write_result = write_open_file(&file, src, size);
+    SD_PROFILE_END(&write_profile->journal_write, start);
     if (write_result.status == MT_SD_OK) {
-        backend_status = f_sync(&file);
+        backend_status = SD_SYNC(f_sync, &file, SYNC_JOURNAL);
         if (backend_status != FR_OK) {
             write_result = result(MT_SD_SYNC_FAILED, backend_status,
                                   write_result.size);
@@ -282,7 +421,9 @@ mt_sd_result_t mt_sd_storage_read_file_optional_exact(
         return result(MT_SD_INVALID_ARGUMENT, FR_INVALID_PARAMETER, 0U);
     }
     *found = false;
+    SD_PROFILE_START(start);
     read_result = mt_sd_storage_read_file_exact(path, dst, expected_size);
+    SD_PROFILE_END(&write_profile->journal_read, start);
     if (read_result.status == MT_SD_OPEN_FAILED &&
         read_result.backend_status == (unsigned)FR_NO_FILE) {
         return result(MT_SD_OK, FR_OK, 0U);
@@ -424,7 +565,9 @@ mt_sd_result_t mt_sd_storage_journal_recover(const char *path,
     }
     write_result = write_file_synced(path, recovery_buffer, payload_size);
     if (write_result.status != MT_SD_OK) return write_result;
+    SD_PROFILE_START(start);
     backend_status = f_unlink(journal_path);
+    SD_PROFILE_END(&write_profile->temp_unlink, start);
     if (backend_status != FR_OK && backend_status != FR_NO_FILE) {
         return result(MT_SD_UNLINK_FAILED, backend_status, payload_size);
     }
@@ -463,9 +606,11 @@ mt_sd_result_t mt_sd_storage_journal_replace(const char *path,
     store_u32_le(trailer + 8U, (uint32_t)size);
     store_u32_le(trailer + 12U, payload_crc);
 
+    SD_PROFILE_START(start);
     backend_status = f_open(&file, journal_path,
                             FA_WRITE | FA_CREATE_ALWAYS);
     if (backend_status != FR_OK) {
+        SD_PROFILE_END(&write_profile->temp_write, start);
         return result(MT_SD_OPEN_FAILED, backend_status, 0U);
     }
     write_result = write_open_file(&file, header, sizeof(header));
@@ -473,8 +618,9 @@ mt_sd_result_t mt_sd_storage_journal_replace(const char *path,
         write_result = write_open_file(&file, src, size);
     if (write_result.status == MT_SD_OK)
         write_result = write_open_file(&file, trailer, sizeof(trailer));
+    SD_PROFILE_END(&write_profile->temp_write, start);
     if (write_result.status == MT_SD_OK) {
-        backend_status = f_sync(&file);
+        backend_status = SD_SYNC(f_sync, &file, SYNC_TEMP);
         if (backend_status != FR_OK) {
             write_result = result(MT_SD_SYNC_FAILED, backend_status, size);
         }
@@ -488,7 +634,9 @@ mt_sd_result_t mt_sd_storage_journal_replace(const char *path,
     /* The synced journal remains valid until the ordinary file is complete. */
     write_result = write_file_synced(path, src, size);
     if (write_result.status != MT_SD_OK) return write_result;
+    SD_PROFILE_START(unlink_start);
     backend_status = f_unlink(journal_path);
+    SD_PROFILE_END(&write_profile->temp_unlink, unlink_start);
     if (backend_status != FR_OK && backend_status != FR_NO_FILE) {
         return result(MT_SD_UNLINK_FAILED, backend_status, size);
     }
@@ -572,6 +720,37 @@ static bool managed_file_valid(const mt_sd_file_t *file)
     return false;
 }
 
+/* Capture immediately after f_open, while the shared directory window still
+ * contains this entry. xilffs uses the static (FF_USE_LFN=1) exFAT dirbuf.
+ * The FAT creation fields survive in-place image updates and distinguish a
+ * newly created image even when FAT reuses its old first cluster. */
+static void remember_open_metadata(mt_sd_file_t *file)
+{
+    uint8_t bytes[9];
+    store_u32_le(bytes,(uint32_t)sd_file_system.volbase);
+    const uint8_t *dir=file->native.dir_ptr;
+    file->valid_bytes_at_open = f_size(&file->native);
+#if FF_FS_EXFAT
+    if (sd_file_system.fs_type==FS_EXFAT) {
+#if FF_USE_LFN != 1
+#error "exFAT journal identity requires xilffs static directory storage"
+#endif
+        dir=sd_file_system.dirbuf;
+        /* FatFs exposes the stream's DataLength via f_size. An externally
+         * prepared exFAT stream may have a smaller ValidDataLength. */
+        file->valid_bytes_at_open = (uint64_t)load_u32_le(dir+40) |
+                                    ((uint64_t)load_u32_le(dir+44) << 32);
+        memcpy(bytes+4,dir+8,4);
+        bytes[8]=dir[20];
+    } else
+#endif
+    {
+        memcpy(bytes+4,dir+14,4);
+        bytes[8]=dir[13];
+    }
+    file->creation_tag=crc32_bytes(bytes,sizeof bytes);
+}
+
 static bool file_path_busy(const char *path, bool writing)
 {
     unsigned index;
@@ -605,6 +784,11 @@ static void copy_info(mt_sd_info_t *out,const FILINFO *in)
     size_t n=strlen(in->fname);
     if(n>=sizeof(out->name))n=sizeof(out->name)-1;
     memcpy(out->name,in->fname,n);
+#if FF_USE_LFN
+    n=strlen(in->altname);
+    if(n>=sizeof(out->short_name))n=sizeof(out->short_name)-1;
+    memcpy(out->short_name,in->altname,n);
+#endif
     out->size=in->fsize;out->date=in->fdate;out->time=in->ftime;out->attributes=in->fattrib;
 }
 mt_sd_result_t mt_sd_file_stat(const char *path,mt_sd_info_t *info)
@@ -615,6 +799,10 @@ mt_sd_result_t mt_sd_file_stat(const char *path,mt_sd_info_t *info)
     FRESULT r=f_stat(path,&native);
     if(r==FR_OK)copy_info(info,&native);
     return result(r==FR_OK?MT_SD_OK:MT_SD_OPEN_FAILED,r,0);
+}
+bool mt_sd_result_is_missing(mt_sd_result_t r)
+{
+    return r.status == MT_SD_OPEN_FAILED && r.backend_status == FR_NO_FILE;
 }
 mt_sd_result_t mt_sd_file_canonical_path(const char *path, char *output, size_t capacity)
 {
@@ -761,6 +949,7 @@ mt_sd_result_t mt_sd_file_open_flags(const char *path,uint8_t flags,mt_sd_file_t
     memset(&open_files[i],0,sizeof(open_files[i]));
     FRESULT r=f_open(&open_files[i].native,path,flags);
     if(r!=FR_OK)return result(r==FR_EXIST?MT_SD_FILE_EXISTS:MT_SD_OPEN_FAILED,r,0);
+    remember_open_metadata(&open_files[i]);
     open_files[i].active=true;open_files[i].access=flags&3;
     memcpy(open_files[i].path,path,strlen(path)+1);*file=&open_files[i];
     return result(MT_SD_OK,FR_OK,0);
@@ -796,6 +985,7 @@ mt_sd_result_t mt_sd_file_open(const char *path, const char *mode, mt_sd_file_t 
     memset(&open_files[index], 0, sizeof(open_files[index]));
     status = f_open(&open_files[index].native, path, flags);
     if (status != FR_OK) return result(status == FR_EXIST ? MT_SD_FILE_EXISTS : MT_SD_OPEN_FAILED, status, 0U);
+    remember_open_metadata(&open_files[index]);
     open_files[index].active = true;
     open_files[index].access = flags & (FA_READ | FA_WRITE);
     open_files[index].append = mode[0] == 'a';
@@ -807,7 +997,7 @@ mt_sd_result_t mt_sd_file_open(const char *path, const char *mode, mt_sd_file_t 
     return result(MT_SD_OK, FR_OK, 0U);
 }
 
-mt_sd_result_t mt_sd_file_read(mt_sd_file_t *file, void *data, size_t capacity)
+static mt_sd_result_t managed_read(mt_sd_file_t *file, void *data, size_t capacity)
 {
     size_t total = 0U;
     FRESULT status;
@@ -831,9 +1021,36 @@ mt_sd_result_t mt_sd_file_read(mt_sd_file_t *file, void *data, size_t capacity)
     }
     return result(MT_SD_OK, FR_OK, total);
 }
+void mt_sd_file_mark_journal(mt_sd_file_t *file)
+{
+    if (managed_file_valid(file)) file->is_journal=true;
+}
+
+mt_sd_result_t mt_sd_file_read(mt_sd_file_t *file, void *data, size_t capacity)
+{
+#if MT_SD_SYNC_PROFILE
+    if (write_profile && managed_file_valid(file) && file->is_journal) {
+        const uint64_t start = profile_begin();
+        const mt_sd_result_t r = managed_read(file, data, capacity);
+        profile_elapsed(&write_profile->journal_read, start);
+        return r;
+    }
+#endif
+    return managed_read(file, data, capacity);
+}
+
+mt_sd_result_t mt_sd_file_sync(mt_sd_file_t *file)
+{
+    if (!managed_file_valid(file) || (file->access & FA_WRITE) == 0U)
+        return result(MT_SD_INVALID_ARGUMENT, FR_INVALID_PARAMETER, 0U);
+    const FRESULT status = SD_SYNC(f_sync, &file->native, SYNC_IMAGE);
+    return result(status == FR_OK ? MT_SD_OK : MT_SD_SYNC_FAILED, status, 0U);
+}
+
+enum write_mode { WRITE_BUFFERED, WRITE_SYNCED, WRITE_JOURNAL };
 
 static mt_sd_result_t managed_write(mt_sd_file_t *file, const void *data, size_t size,
-                                    bool synchronize)
+                                    enum write_mode mode)
 {
     mt_sd_result_t written;
     FRESULT status;
@@ -844,6 +1061,9 @@ static mt_sd_result_t managed_write(mt_sd_file_t *file, const void *data, size_t
         (data == NULL && size != 0U))
         return result(MT_SD_INVALID_ARGUMENT, FR_INVALID_PARAMETER, 0U);
     if (size == 0U) return result(MT_SD_OK, FR_OK, 0U);
+#if MT_SD_SYNC_PROFILE
+    const bool journal = mode == WRITE_JOURNAL || file->is_journal;
+#endif
     end = (uint64_t)f_size(&file->native);
     if (file->append) file->position = end;
     if (file->position > INT64_MAX || size > INT64_MAX - file->position ||
@@ -860,17 +1080,42 @@ static mt_sd_result_t managed_write(mt_sd_file_t *file, const void *data, size_t
         if (written.status != MT_SD_OK) return result(written.status, (FRESULT)written.backend_status, 0U);
         end += gap;
     }
+    SD_PROFILE_START(start);
     written = write_open_file(&file->native, data, size);
+    SD_PROFILE_END(journal ? &write_profile->journal_write : &write_profile->image_write, start);
     file->position += written.size;
-    if (written.status != MT_SD_OK || !synchronize) return written;
-    status = f_sync(&file->native);
-    return status == FR_OK ? written : result(MT_SD_SYNC_FAILED, status, written.size);
+    if (written.status != MT_SD_OK || mode == WRITE_BUFFERED) return written;
+    status = SD_SYNC(f_sync, &file->native, journal ? SYNC_JOURNAL : SYNC_IMAGE);
+    return result(status == FR_OK ? MT_SD_OK : MT_SD_SYNC_FAILED, status, written.size);
 }
 
 mt_sd_result_t mt_sd_file_write(mt_sd_file_t *file, const void *data, size_t size)
-{ return managed_write(file,data,size,true); }
+{ return managed_write(file,data,size,WRITE_SYNCED); }
 mt_sd_result_t mt_sd_file_write_buffered(mt_sd_file_t *file, const void *data, size_t size)
-{ return managed_write(file,data,size,false); }
+{ return managed_write(file,data,size,WRITE_BUFFERED); }
+mt_sd_result_t mt_sd_file_write_journal(mt_sd_file_t *file, const void *data, size_t size)
+{ return managed_write(file,data,size,WRITE_JOURNAL); }
+
+mt_sd_result_t mt_sd_file_overwrite_journal_data(mt_sd_file_t *file, uint64_t allocated_size,
+                                                  uint64_t offset, const void *data, size_t size)
+{
+    /* Only the owner of a reopened, validated, preallocated journal may
+     * request this. Provisioning, growth and checkpoint headers use f_sync. */
+    if (!managed_file_valid(file) || !file->is_journal || file->append ||
+        file->access != (FA_READ | FA_WRITE) || data == NULL || size == 0 ||
+        (size % 512U) != 0 || (offset % 512U) != 0 || offset > allocated_size ||
+        size > allocated_size - offset)
+        return result(MT_SD_INVALID_ARGUMENT, FR_INVALID_PARAMETER, 0U);
+    if (file->valid_bytes_at_open != allocated_size || f_size(&file->native) != allocated_size)
+        return result(MT_SD_SIZE_MISMATCH, FR_OK, 0U);
+
+    file->position = offset;
+    file->eof = false;
+    const mt_sd_result_t written = managed_write(file, data, size, WRITE_BUFFERED);
+    if (written.status != MT_SD_OK) return written; /* includes short writes */
+    const FRESULT synced = SD_SYNC(journal_data_sync, &file->native, SYNC_JOURNAL);
+    return result(synced == FR_OK ? MT_SD_OK : MT_SD_SYNC_FAILED, synced, written.size);
+}
 
 mt_sd_result_t mt_sd_file_seek(mt_sd_file_t *file, int64_t offset, int origin)
 {
@@ -893,18 +1138,23 @@ int64_t mt_sd_file_tell(const mt_sd_file_t *file)
 int mt_sd_file_eof(const mt_sd_file_t *file)
 { return managed_file_valid(file) ? (file->eof ? 1 : 0) : -1; }
 
-mt_sd_result_t mt_sd_file_close(mt_sd_file_t *file)
+static mt_sd_result_t close_file(mt_sd_file_t *file, bool keep_on_sync_failure)
 {
     FRESULT status, synced = FR_OK;
     if (!managed_file_valid(file)) return result(MT_SD_INVALID_ARGUMENT, FR_INVALID_PARAMETER, 0U);
-    if ((file->access & FA_WRITE) != 0U) synced = f_sync(&file->native);
+    if ((file->access & FA_WRITE) != 0U) {
+        synced = SD_SYNC(f_sync, &file->native, file->is_journal ? SYNC_JOURNAL : SYNC_UNMEASURED);
+    }
+    if (synced != FR_OK && keep_on_sync_failure) return result(MT_SD_SYNC_FAILED, synced, 0U);
     status = f_close(&file->native);
     if (status == FR_OK) file->active = false;
     if (synced != FR_OK) return result(MT_SD_SYNC_FAILED, synced, 0U);
     return result(status == FR_OK ? MT_SD_OK : MT_SD_CLOSE_FAILED, status, 0U);
 }
+mt_sd_result_t mt_sd_file_close(mt_sd_file_t *file) { return close_file(file, false); }
+mt_sd_result_t mt_sd_file_close_retryable(mt_sd_file_t *file) { return close_file(file, true); }
 
-mt_sd_result_t mt_sd_file_remove(const char *path)
+static mt_sd_result_t remove_file(const char *path)
 {
     FRESULT status;
     mt_sd_result_t mounted;
@@ -914,6 +1164,14 @@ mt_sd_result_t mt_sd_file_remove(const char *path)
     if (mounted.status != MT_SD_OK) return mounted;
     status = f_unlink(path);
     return result(status == FR_OK ? MT_SD_OK : MT_SD_UNLINK_FAILED, status, 0U);
+}
+
+mt_sd_result_t mt_sd_file_remove(const char *path)
+{
+    SD_PROFILE_START(start);
+    const mt_sd_result_t removed = remove_file(path);
+    SD_PROFILE_END(&write_profile->journal_unlink, start);
+    return removed;
 }
 
 mt_sd_result_t mt_sd_file_rename(const char *old_path, const char *new_path)
@@ -965,4 +1223,18 @@ bool mt_sd_storage_card_identity(uint8_t identity[16])
     (void)identity;
     return false;
 #endif
+}
+
+bool mt_sd_file_identity(const mt_sd_file_t *file, uint8_t id[24])
+{
+#if defined(FF_MAX_SS) && FF_MAX_SS != FF_MIN_SS
+    if (sd_file_system.ssize != 512U) return false;
+#elif defined(FF_MAX_SS) && FF_MAX_SS != 512
+    return false;
+#endif
+    if (!managed_file_valid(file) || id == NULL || file->native.obj.sclust < 2U ||
+        !mt_sd_storage_card_identity(id)) return false;
+    store_u32_le(id + 16, file->creation_tag);
+    store_u32_le(id + 20, file->native.obj.sclust);
+    return true;
 }

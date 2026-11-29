@@ -3,6 +3,23 @@
 #define MULTITINI_IIGS_CONTENT_SERVICE_H
 #include "multitini_core_link.h"
 #include "multitini_iigs_content.h"
+#include "sd_storage.h"
+#if MT_SD_SYNC_PROFILE
+typedef struct {
+    bool running;
+    unsigned unit;
+    uint64_t elapsed_ticks,total_ticks,max_ticks,writes_ok,writes_error;
+    mt_sd_profile_sample_t fifo,completion;
+    mt_sd_write_profile_t fs;
+} mt_iigs_write_profile_t;
+/* Unit 0 covers all SmartPort HDDs, units 1..8 select one. Times are raw
+ * ticks from the supplied monotonic clock. total_ticks sums active service
+ * through the first completion submission; counters reflect the media result.
+ * A deferred completion retry and guest time between requests are outside it. */
+int iigs_content_service_write_profile_start(unsigned unit,uint64_t (*timer)(void *),void *context);
+void iigs_content_service_write_profile_stop(void);
+void iigs_content_service_write_profile_get(mt_iigs_write_profile_t *out);
+#endif
 /* content_root is the package's /media folder; ROMs use sibling /roms. */
 void iigs_content_service_init(mt_core_link_t *, const char *content_root, mt_link_progress_fn, void *);
 int iigs_content_service_boot(void);

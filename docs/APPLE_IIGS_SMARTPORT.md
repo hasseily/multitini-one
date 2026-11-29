@@ -92,7 +92,138 @@ The DMA engine retains the accelerated memory path and cache invalidation.
 Disk data does not pass through a byte-at-a-time SmartPort software FIFO.
 Banked transfers, completion errors and resets must preserve the CPU and
 posted-write ordering. ARM retains write journals and the existing paced USB
-service callback. No transfer timing probes are added.
+service callback.
+
+## Reusable SmartPort write journal (GS921J)
+
+The first write to a raw HDV, ProDOS-order PO or sector-aligned SmartPort
+2MG creates a 66 KiB `.gswal` beside the image. Allow room for this file.
+The ARM initializes the file once and reuses 64 record slots. It returns
+SmartPort write success after syncing the complete record. Reads of a
+pending block return its most recent acknowledged contents.
+
+When all 64 slots are in use, the next write checkpoints the pending blocks.
+The ARM writes the blocks into the image in order, syncs the image, then
+syncs an alternate checkpoint header before reusing any slot. Eject, core
+switch and USB handoff also drain writes and checkpoint the image. Ordinary
+2MGs with a 64-byte header retain their existing sector journal. Floppy
+writes retain their existing sector and track recovery paths.
+
+After a power interruption, keep the image and its sidecar together at the
+same location on the same SD card. Mount the image writable in GS921J to
+replay it. Each record has a sequence number and checksums for both halves
+and the complete payload. Recovery validates the backing allocation, path,
+size and data offset before applying records. A write still in flight at
+power loss can appear on reboot if the complete record reached the card.
+Recovery assumes the FAT or exFAT volume remains readable and the SD card
+preserves data through a successful sync.
+
+**Before copying the image to another card or starting older firmware, eject
+the hard disk in the GS921J Multitini menu and wait for success.** The image
+then contains all acknowledged blocks and can be copied on its own. A dirty
+image needs its original sidecar. Leave it in place when recovering.
+
+### Data-only sync for journal records (GS923DS)
+
+GS923DS writes the existing 1 KiB checksummed record into its assigned slot
+in the published, fixed-size `.gswal`. The ARM flushes any buffered file data
+and checks device completion before reporting success to SmartPort. Ordinary
+record writes can therefore finish without rewriting the SD filesystem's
+directory sector. The next full sync publishes the journal's modification
+time. The file format is compatible with GS921J and GS922IO.
+
+Journal creation and publication use full filesystem syncs. At each checkpoint
+the firmware makes the image durable, then makes the alternate checkpoint
+header durable, before recycling any records. A failed record write or barrier
+returns an error to the guest and requires the journal to be checked again.
+Recovery assumes a readable filesystem and a card that honors completed writes.
+
+On the first protected write after SD initialization, the driver checks the
+card's volatile write-cache capability. For a cache-capable card it reads the
+actual enable bit. An enabled cache or an inconclusive check returns a write
+error before sending journal data. For each protected physical write, the
+driver waits for transfer completion, checks the write and any automatic stop
+response, then asks the card for its final programming status with CMD13.
+
+## Measuring BenchmarkeD writes
+
+On the Appletini ONE, BenchmarkeD on Hard disk 2 reported 256 KB/s for
+512K, 204 KB/s for both 1M and 2M, and 186 KB/s for 4M with GS923DS.
+
+Starting with GS924, the default firmware builds the data-only journal sync
+and card completion checks with the SmartPort profiler compiled out. For
+a diagnostic build, set `MULTITINI_SD_SYNC_PROFILE=1` when generating the
+Vitis platform and building the firmware. A reused platform must match the
+selected profiling mode. Diagnostic firmware provides the `:gswrite` command
+and timing counters described below.
+
+GS920IO, GS921J, GS922IO and `M0.9.0-devGS923DS` (build `4D00A923`)
+use the GS919 FPGA and the same capture commands. Mount the
+writable benchmark volume as Hard disk 2, open BenchmarkeD from that volume,
+and leave it at the test selection screen.
+On the PC, open the ARM UART at 921600 baud, 8N1, or use the Python helper
+from the repository root with pyserial installed.
+
+1. Send `:gswrite start 2` just before pressing **1** for the file write test.
+   Starting a capture resets the counters. Omit the unit to measure all hard disks.
+2. After the result appears, send `:gswrite stop`. Use `:gswrite status`
+   to read the counters and continue collecting.
+3. Keep the reported throughput, file size, and the serial report together.
+   The HDD write count includes ProDOS filesystem bookkeeping on the selected
+   volume. BenchmarkeD also measures guest work between sector requests.
+
+The PC helper displays total milliseconds, mean milliseconds per call and
+the percentage of measured ARM write-service time for each phase. It saves
+the original report under `build/gswrite-reports/`. Substitute your ARM
+console port for COM13.
+
+```powershell
+python scripts/iigs_write_profile.py start --port COM13 --unit 2
+python scripts/iigs_write_profile.py stop --port COM13
+```
+
+With GS921J, `journal_write` and `journal_sync` include record appends and
+checkpoint headers. First-use preallocation and verification also appear in
+the journal buckets if they occur during a capture. Normal record appends
+have zero temporary-file writes and deletions. Compare `image_sync` calls
+as well as time per successful block. A partly filled batch at the end of
+the test checkpoints on eject or when later writes fill the journal. The
+capture measures checkpoints performed inside selected SmartPort writes.
+For the GS920IO baseline the two temporary-file phases and both deletions
+occurred once per successful block.
+`completion` measures the initial completion submission. `other_service`
+is the remaining time inside selected writes. Time spent between those
+writes, including reads and the wait for user input, appears separately
+in the raw report as `outside_service_ticks`.
+
+GS922IO also reports where time goes inside `f_sync`. For the reusable
+journal, read the **Inside journal_sync** table. It includes record and
+checkpoint-header syncs. **Inside image_sync** covers the disk image.
+GS923DS counts data-only syncs in the same journal bucket. On an existing
+journal, ordinary writes should add one device sync and zero directory writes.
+Checkpoint headers and provisioning can still produce directory writes.
+For a comparable 512K capture, stop BenchmarkeD with Ctrl-C as soon as the
+512K result appears. Record its displayed speed and stop the profiler.
+
+- **Directory writes** counts physical writes of the FatFs window containing
+  updated directory entries. On exFAT the entry set can span multiple sectors.
+  **Total ms** includes the SD controller wait on those operations.
+- The report times the Xilinx driver's command-response poll and subsequent
+  transfer-completion poll separately for each I/O category. Write completion
+  includes release of the card's busy signal. The latter counter also includes
+  any remaining data transfer and polling overhead. A request that fails at
+  the command stage can have a command wait and zero transfer waits. DMA
+  setup and the controller's pre-command bus-availability check remain in
+  the surrounding I/O time. These measurements describe the SD interface.
+- **Other writes**, **Disk reads** and **CTRL_SYNC** account for the remaining
+  disk requests inside the measured sync. Sector counts are requested sectors,
+  including requests that fail. CTRL_SYNC is a control operation with zero
+  sectors.
+
+The **Exclusive share of f_sync** table counts the waits once and shows the
+remaining directory-write, other I/O and FatFs time. Use the per-sync means
+to compare with GS921J's measured 1.39 ms per journal sync call on Hard disk
+2. The original 1.41 ms per guest block also includes checkpoint-header syncs.
 
 ## Validation and hardware test
 

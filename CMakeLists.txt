@@ -232,11 +232,20 @@ add_test(NAME iigs_floppy COMMAND test_iigs_floppy)
 add_executable(test_iigs_hid tests/host/test_iigs_hid.c)
 target_link_libraries(test_iigs_hid PRIVATE multitini_common)
 add_test(NAME iigs_hid COMMAND test_iigs_hid)
-add_executable(test_iigs_service tests/host/test_iigs_service.c firmware/platform/xilinx/iigs_content_service.c)
-target_include_directories(test_iigs_service PRIVATE firmware/platform/xilinx)
-target_link_libraries(test_iigs_service PRIVATE multitini_common)
-add_test(NAME iigs_service COMMAND test_iigs_service)
-add_library(xilinx_iigs_service_compile OBJECT firmware/platform/xilinx/iigs_content_service.c)
+set(iigs_hdd_journal firmware/platform/xilinx/iigs_hdd_journal.c)
+foreach(service_test IN ITEMS iigs_service iigs_service_profile)
+    add_executable(test_${service_test} tests/host/test_iigs_service.c
+        firmware/platform/xilinx/iigs_content_service.c ${iigs_hdd_journal})
+    target_include_directories(test_${service_test} PRIVATE firmware/platform/xilinx)
+    target_link_libraries(test_${service_test} PRIVATE multitini_common)
+    add_test(NAME ${service_test} COMMAND test_${service_test})
+endforeach()
+target_compile_definitions(test_iigs_service_profile PRIVATE MT_SD_SYNC_PROFILE=1)
+add_executable(test_iigs_hdd_journal tests/host/test_iigs_hdd_journal.c ${iigs_hdd_journal})
+target_include_directories(test_iigs_hdd_journal PRIVATE firmware/platform/xilinx)
+target_link_libraries(test_iigs_hdd_journal PRIVATE multitini_common)
+add_test(NAME iigs_hdd_journal COMMAND test_iigs_hdd_journal)
+add_library(xilinx_iigs_service_compile OBJECT firmware/platform/xilinx/iigs_content_service.c ${iigs_hdd_journal})
 target_include_directories(xilinx_iigs_service_compile PRIVATE firmware/include firmware/platform/xilinx)
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(xilinx_iigs_service_compile PRIVATE -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes)
@@ -333,6 +342,12 @@ add_test(NAME amiga_serial COMMAND "${Python3_EXECUTABLE}"
     --build-dir "${CMAKE_BINARY_DIR}/amiga-serial-tests")
 add_test(NAME sd_quiesce_bsp_patch COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/tests/test_sd_quiesce_patch.py)
+add_test(NAME sd_sync_profile_bsp_patch COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_SOURCE_DIR}/tests/test_sd_sync_profile_patch.py)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+    add_test(NAME sd_smartport_durable_write COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_SOURCE_DIR}/tests/test_sd_durable.py --cc ${CMAKE_C_COMPILER})
+endif()
 add_test(NAME fatfs_chmod COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_SOURCE_DIR}/tests/test_fatfs_chmod.py)
 add_test(NAME core_artifacts COMMAND ${Python3_EXECUTABLE}
@@ -697,6 +712,7 @@ target_link_libraries(test_sd_storage PRIVATE
 add_test(NAME sd_storage COMMAND test_sd_storage)
 add_executable(test_sd_storage_arm_metadata tests/host/test_sd_storage.c
     firmware/platform/xilinx/sd_storage.c)
+target_compile_definitions(test_sd_storage_arm_metadata PRIVATE MT_TEST_SD_IDENTITY=1 MT_SD_SYNC_PROFILE=1)
 target_include_directories(test_sd_storage_arm_metadata PRIVATE
     tests/xilinx_stubs firmware/platform/xilinx)
 target_link_libraries(test_sd_storage_arm_metadata PRIVATE xilinx_supervisor_settings_host)

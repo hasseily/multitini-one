@@ -43,8 +43,23 @@ static bool hidden=true;
 static mt_iigs_config_t gs_config={1U,4U,0U,0U,0U,0U};
 static uint32_t shell_read(uint32_t offset) { (void)offset;return active_core; }
 static bool shell_is_c64(void) { return active_core==MT_C64_CORE_ID; }
+#if MT_SD_SYNC_PROFILE
+static char profile_output[4096];
+#endif
 static int xil_printf(const char *format,...)
-{ if(strncmp(format,"unknown extended command",24U)==0)++unknown_commands;return 0; }
+{
+    if(strncmp(format,"unknown extended command",24U)==0)++unknown_commands;
+#if MT_SD_SYNC_PROFILE
+    if(strncmp(format,"[gswrite]",9U)==0) {
+        const size_t used=strlen(profile_output);
+        va_list args;va_start(args,format);
+        const int n=vsnprintf(profile_output+used,sizeof(profile_output)-used,format,args);
+        va_end(args);
+        assert(n>=0 && (size_t)n<sizeof(profile_output)-used);
+    }
+#endif
+    return 0;
+}
 static bool read_extended_command(char *out,size_t n,bool recovery)
 { (void)recovery;assert(strlen(test_command)<n);strcpy(out,test_command);return true; }
 static void leave_core_in_reset(void) { ++forbidden; }
@@ -109,7 +124,83 @@ static uint32_t usb_due_interval_us;
 static void XTime_GetTime(XTime *value) { ++clock_reads;*value=clock_ticks; }
 static void usb_hid_service_poll_deferred_if_due(uint32_t minimum_interval_us)
 { usb_due_interval_us=minimum_interval_us;++usb_due_calls; }
+#if MT_SD_SYNC_PROFILE
+static bool sync_probes_present=true;
+static bool mt_sd_bsp_profile_available(void) { return sync_probes_present; }
+#endif
 #include "iigs_serial_handlers.inc"
+#if MT_SD_SYNC_PROFILE
+static mt_iigs_write_profile_t sample;
+static unsigned timer_starts,timer_stops;
+int iigs_content_service_write_profile_start(unsigned unit,uint64_t (*timer)(void *),void *context)
+{
+    assert(timer!=NULL && context==NULL && timer(context)==clock_ticks);
+    if(sample.running)return -1;
+    memset(&sample,0,sizeof(sample));sample.unit=unit;sample.running=true;
+    ++timer_starts;return 0;
+}
+void iigs_content_service_write_profile_stop(void) { sample.running=false;++timer_stops; }
+void iigs_content_service_write_profile_get(mt_iigs_write_profile_t *out) { *out=sample; }
+static void profile_command(const char *command)
+{
+    profile_output[0]='\0';test_command=command;handle_extended_command(false);
+}
+static void test_write_profile_commands(FILE *transcript)
+{
+    profile_command("gswrite start 2");
+    if(transcript)assert(fputs(profile_output,transcript)>=0);
+    assert(strstr(profile_output,"[gswrite] started unit=2 speed=4 card=0 flags=0x00 timer_hz=333333343\r\n"));
+    assert(sample.running && timer_starts==1U && strstr(profile_output,"phase=")==NULL);
+    sample.elapsed_ticks=UINT64_C(15000000000);sample.total_ticks=UINT64_C(9000000000);
+    sample.fifo.ticks=UINT64_C(5000000000);sample.fifo.calls=UINT64_MAX;
+    sample.fs.image_sync.ticks=COUNTS_PER_SECOND;sample.fs.image_sync.calls=3U;
+    sample.fs.image_detail.io[MT_SD_SYNC_DIR_WRITE]=(mt_sd_sync_io_t){
+        .ticks=200000000U,.calls=2U,.sectors=3U,.wait_ticks=100000000U,.wait_calls=2U,
+        .cmd_ticks=15000000U,.cmd_calls=2U};
+    sample.fs.image_detail.io[MT_SD_SYNC_OTHER_WRITE]=(mt_sd_sync_io_t){
+        .ticks=20000000U,.calls=1U,.sectors=1U,.wait_ticks=10000000U,.wait_calls=1U,
+        .cmd_ticks=3000000U,.cmd_calls=1U};
+    sample.fs.image_detail.io[MT_SD_SYNC_DISK_READ]=(mt_sd_sync_io_t){
+        .ticks=30000000U,.calls=3U,.sectors=4U,.wait_ticks=5000000U,.wait_calls=3U,
+        .cmd_ticks=2000000U,.cmd_calls=3U};
+    sample.fs.image_detail.io[MT_SD_SYNC_CTRL_SYNC]=(mt_sd_sync_io_t){.ticks=1000000U,.calls=3U};
+    sample.fs.journal_sync.ticks=3U*(uint64_t)(COUNTS_PER_SECOND);sample.fs.journal_sync.calls=4U;
+    sample.fs.journal_detail.io[MT_SD_SYNC_DIR_WRITE]=(mt_sd_sync_io_t){
+        .ticks=800000000U,.calls=4U,.sectors=4U,.wait_ticks=400000000U,.wait_calls=4U,
+        .cmd_ticks=10000000U,.cmd_calls=4U};
+    sample.writes_ok=UINT64_MAX;sample.writes_error=2U;
+    profile_command("gswrite start");
+    assert(strstr(profile_output,"already running") && sample.unit==2U && timer_starts==1U);
+    profile_command("gswrite status");
+    if(transcript)assert(fputs(profile_output,transcript)>=0);
+    assert(strstr(profile_output,"[gswrite] state=running unit=2") &&
+           strstr(profile_output,"outside_service_ticks=6000000000") &&
+           strstr(profile_output,"phase=fifo ticks=5000000000") &&
+           strstr(profile_output,"calls=18446744073709551615") &&
+           strstr(profile_output,"phase=image_sync ticks=333333343 us=1000000 calls=3") &&
+           strstr(profile_output,"[gswrite] sync_probes=1\r\n") &&
+           strstr(profile_output,"writes_ok=18446744073709551615 writes_error=2 other_service_ticks=2666666628") &&
+           strstr(profile_output,"sync=journal_sync detail=dir_write ticks=800000000 calls=4 sectors=4 wait_ticks=400000000 wait_calls=4") &&
+           strstr(profile_output,"sync=image_sync detail=disk_read ticks=30000000 calls=3 sectors=4 wait_ticks=5000000 wait_calls=3 cmd_ticks=2000000 cmd_calls=3"));
+    const char *end=strstr(profile_output,"[gswrite] end");
+    assert(end && strcmp(end,"[gswrite] end\r\n")==0 && timer_stops==0U);
+    profile_command("gswrite stop");assert(!sample.running && timer_stops==1U);
+    if(transcript)assert(fputs(profile_output,transcript)>=0);
+    assert(strstr(profile_output,"state=stopped unit=2") && strstr(profile_output,"[gswrite] end\r\n"));
+    sync_probes_present=false;
+    profile_command("gswrite");assert(strstr(profile_output,"state=stopped unit=2") && timer_stops==1U);
+    assert(strstr(profile_output,"[gswrite] sync_probes=0\r\n") && strstr(profile_output," detail=")==NULL);
+    if(transcript)assert(fputs(profile_output,transcript)>=0);
+    sync_probes_present=true;
+    profile_command("gswrite start 9");assert(strstr(profile_output,"usage:") && timer_starts==1U);
+    profile_command("gswrite start");assert(sample.unit==0U && timer_starts==2U && sample.writes_ok==0U);
+    profile_command("gswrite stop");
+    active_core=MT_C64_CORE_ID;profile_command("gswrite start");
+    assert(profile_output[0]=='\0' && timer_starts==2U);
+    active_core=MT_IIGS_CORE_ID;test_command="gswrite start";handle_extended_command(true);
+    assert(timer_starts==2U && profile_output[0]=='\0');
+}
+#endif
 static void set_clock_us(uint64_t microseconds)
 {
     const uint64_t frequency=(uint64_t)COUNTS_PER_SECOND;
@@ -137,9 +228,20 @@ static void test_clock_and_progress(void)
     iigs_transfer_progress(NULL);
     assert(usb_due_calls==6U && usb_due_interval_us==1000U && clock_reads==before);
 }
-int main(void)
+int main(int argc,char **argv)
 {
     test_clock_and_progress();
+#if MT_SD_SYNC_PROFILE
+    FILE *transcript=argc==2 ? fopen(argv[1],"wb") : NULL;
+    assert(argc==1 || (argc==2 && transcript));
+    test_write_profile_commands(transcript);
+    if(transcript)assert(fclose(transcript)==0);
+#else
+    (void)argc; (void)argv;
+    test_command="gswrite start 2";
+    handle_extended_command(false);
+    assert(unknown_commands==1U && forbidden==0U);
+#endif
     test_command="hid";handle_extended_command(false);
     assert(hid_snapshots==1U && forbidden==0U);
     const unsigned unknown_before=unknown_commands;
@@ -194,5 +296,5 @@ int main(void)
     assert(strcmp(outcome_text,"SD directory recovered; drive remains Off")==0);
     c64_retry_case=false;c64_iec_initialized=false;active_core=MT_IIGS_CORE_ID;
     assert(forbidden==0U);
-    puts("PASS Apple IIgs serial routing, guarded HID snapshot, removed profiling commands, exact BSP clock boundaries, shared USB progress delegation and C64 drive 9 retry outcomes");return 0;
+    puts("PASS Apple IIgs serial routing, guarded HID snapshot, exact BSP clock boundaries, shared USB progress delegation and C64 drive 9 retry outcomes");return 0;
 }

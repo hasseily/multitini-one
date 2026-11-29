@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "iigs_content_service.h"
+#include "iigs_hdd_journal.h"
+#include "multitini_core_package.h"
 #include "sd_storage.h"
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
-#define FILES 20U
+#define FILES 32U
 #define TEST_MEDIA_ROOT "0:/multitini/cores/apple-iigs/media"
 #define TEST_ROM_ROOT "0:/multitini/cores/apple-iigs/roms"
 #define TEST_IIGS_CAPS (MT_IIGS_ACCEL_CAPS_VALID|MT_IIGS_ACCEL_SPEED_MASK|MT_IIGS_MEDIA_TARGET_DRAIN_SUPPORTED|MT_IIGS_FAST_FLOPPY_SUPPORTED)
@@ -22,7 +25,7 @@ static int failed_rom;
 static mt_sd_status_t rom_failure_status;
 typedef struct { char path[256]; uint8_t data[819456]; uint64_t size; bool present,sparse,sparse_written;
     uint64_t sparse_offset;uint8_t sparse_data[512]; } test_file_t;
-struct mt_sd_file { test_file_t *file; uint64_t position; bool open; };
+struct mt_sd_file { test_file_t *file; uint64_t position; bool open,writer; };
 static test_file_t files[FILES]; static struct mt_sd_file handles[FILES];
 static uint32_t regs[1024], generations[MT_IIGS_MEDIA_SLOT_COUNT];
 static uint64_t mount_sizes[MT_IIGS_MEDIA_SLOT_COUNT];
@@ -33,9 +36,11 @@ static const uint8_t *reverse_data;
 static uint8_t config_stream[MT_IIGS_CONFIG_BYTES];
 static uint32_t completions,completion_status; static bool fail_disk_write,fail_journal,fail_settings_journal,deny_writes,early_last;
 static unsigned journal_writes,disk_writes,events; static bool journal_durable;
+static unsigned wal_writes;
 static unsigned raw_snapshots;
 static uint16_t dirty_drives;
 static bool pram_eject_write,eject_pending_test;
+static bool final_hdd_write;
 static unsigned pram_load_packets,warm_reset_packets,pram_load_complete_event,warm_reset_event,recovery_calls;
 static bool pram_restore_pending,fail_sector_transfer;
 static unsigned reset_assertions,reset_releases,reset_event,release_event,config_event,close_event,mount_event[MT_IIGS_MEDIA_SLOT_COUNT];
@@ -98,17 +103,59 @@ static void queue_pram(bool writing)
     post_queued_request();
 }
 static mt_sd_result_t result(mt_sd_status_t s,size_t n) { return (mt_sd_result_t){s,0U,n}; }
+static bool same_name(const char *a,const char *b)
+{
+    while(*a && tolower((unsigned char)*a)==tolower((unsigned char)*b)) { ++a; ++b; }
+    return *a==*b;
+}
 static test_file_t *file_find(const char *path,bool create)
 {
-    for(unsigned i=0U;i<FILES;++i)if(files[i].present && strcmp(path,files[i].path)==0)return &files[i];
+    if(same_name(path,TEST_MEDIA_ROOT "/LONGDI~1.PO"))path=TEST_MEDIA_ROOT "/Long Disk Name.po";
+    for(unsigned i=0U;i<FILES;++i)if(files[i].present && same_name(path,files[i].path))return &files[i];
     if(create)for(unsigned i=0U;i<FILES;++i)if(!files[i].present) {
         memset(&files[i],0,sizeof(files[i])); files[i].present=true; strcpy(files[i].path,path); return &files[i];
     }
     return NULL;
 }
+bool mt_sd_result_is_missing(mt_sd_result_t r) { return r.status==MT_SD_OPEN_FAILED && r.backend_status==4U; }
+mt_sd_result_t mt_sd_file_stat(const char *p,mt_sd_info_t *info)
+{
+    test_file_t *f=file_find(p,false);
+    if(f==NULL)return (mt_sd_result_t){MT_SD_OPEN_FAILED,4U,0U};
+    memset(info,0,sizeof(*info)); info->size=f->size;
+    strcpy(info->name,strrchr(f->path,'/')+1);
+    if(strcmp(info->name,"Long Disk Name.po")==0)strcpy(info->short_name,"LONGDI~1.PO");
+    return result(MT_SD_OK,0U);
+}
+mt_sd_result_t mt_sd_file_canonical_path(const char *p,char *out,size_t capacity)
+{
+    test_file_t *f=file_find(p,false);
+    const char *source=f==NULL ? p:f->path;
+    if(strlen(source)>=capacity)return result(MT_SD_TOO_LARGE,0U);
+    memmove(out,source,strlen(source)+1U); return result(MT_SD_OK,0U);
+}
+bool mt_sd_file_identity(const mt_sd_file_t *h,uint8_t id[24])
+{
+    assert(h->open);
+    memset(id,0x73,24U);
+    id[23]=(uint8_t)(1U+(size_t)(h->file-files));
+    return true;
+}
 static void store32(uint8_t *p,uint32_t v) { for(unsigned i=0U;i<4U;++i)p[i]=(uint8_t)(v>>(i*8U)); }
 static uint8_t sparse_byte(uint64_t offset)
 { return (uint8_t)(UINT64_C(0xa7)^offset^(offset>>16U)^(offset>>32U)); }
+#if MT_SD_SYNC_PROFILE
+static mt_sd_write_profile_t *active_sd_profile;
+static unsigned sector_profile_scopes;
+void mt_sd_storage_write_profile(mt_sd_write_profile_t *samples,uint64_t (*timer)(void *),void *context)
+{
+    if(samples!=NULL) {
+        assert(active_sd_profile==NULL && timer!=NULL && context!=NULL);
+        ++sector_profile_scopes;
+    } else assert(active_sd_profile!=NULL);
+    active_sd_profile=samples;
+}
+#endif
 mt_sd_result_t mt_sd_storage_journal_recover(const char *p,const char *j,uint8_t *b,size_t n)
 { (void)p;(void)j;(void)b;(void)n;++recovery_calls;return result(MT_SD_OK,0U); }
 mt_sd_result_t mt_sd_storage_journal_replace(const char *p,const char *j,const uint8_t *b,size_t n)
@@ -151,9 +198,17 @@ mt_sd_result_t mt_sd_storage_read_file_exact(const char *p,uint8_t *b,size_t n)
 mt_sd_result_t mt_sd_file_open(const char *p,const char *mode,mt_sd_file_t **out)
 {
     ++file_open_calls;
-    if(deny_writes && strchr(mode,'+')!=NULL)return result(MT_SD_OPEN_FAILED,0U);
-    test_file_t *f=file_find(p,false); if(f==NULL)return result(MT_SD_OPEN_FAILED,0U);
-    for(unsigned i=0U;i<FILES;++i)if(!handles[i].open) { handles[i]=(struct mt_sd_file){f,0U,true}; *out=&handles[i]; return result(MT_SD_OK,0U); }
+    const bool writer=strchr(mode,'+')!=NULL || mode[0]=='x';
+    if(deny_writes && writer)return result(MT_SD_OPEN_FAILED,0U);
+    test_file_t *f=file_find(p,false);
+    if(mode[0]=='x') {
+        if(f!=NULL)return result(MT_SD_FILE_EXISTS,0U);
+        f=file_find(p,true);
+    }
+    if(f==NULL)return (mt_sd_result_t){MT_SD_OPEN_FAILED,4U,0U};
+    for(unsigned i=0U;i<FILES;++i)if(handles[i].open && handles[i].file==f && (writer || handles[i].writer))
+        return result(MT_SD_FILE_BUSY,0U);
+    for(unsigned i=0U;i<FILES;++i)if(!handles[i].open) { handles[i]=(struct mt_sd_file){f,0U,true,writer}; *out=&handles[i]; return result(MT_SD_OK,0U); }
     return result(MT_SD_FILE_LIMIT,0U);
 }
 mt_sd_result_t mt_sd_file_read(mt_sd_file_t *h,void *b,size_t n)
@@ -186,7 +241,7 @@ mt_sd_result_t mt_sd_file_write(mt_sd_file_t *h,const void *b,size_t n)
 mt_sd_result_t mt_sd_file_seek(mt_sd_file_t *h,int64_t offset,int origin)
 {
     int64_t p=origin==SEEK_END ? (int64_t)h->file->size:origin==SEEK_CUR ? (int64_t)h->position:0;
-    p+=offset; assert(p>=0 && (uint64_t)p<=h->file->size); h->position=(uint64_t)p;return result(MT_SD_OK,0U);
+    p+=offset; assert(p>=0); h->position=(uint64_t)p;return result(MT_SD_OK,0U);
 }
 int64_t mt_sd_file_tell(const mt_sd_file_t *h) { return (int64_t)h->position; }
 mt_sd_result_t mt_sd_file_close(mt_sd_file_t *h)
@@ -202,6 +257,42 @@ mt_sd_result_t mt_sd_file_close(mt_sd_file_t *h)
 }
 mt_sd_result_t mt_sd_file_remove(const char *p)
 { test_file_t *f=file_find(p,false);if(f!=NULL)f->present=false;return result(MT_SD_OK,0U); }
+mt_sd_result_t mt_sd_file_rename(const char *old_name,const char *new_name)
+{
+    test_file_t *f=file_find(old_name,false);
+    assert(f && !file_find(new_name,false));
+    strcpy(f->path,new_name); return result(MT_SD_OK,0U);
+}
+mt_sd_result_t mt_sd_file_write_buffered(mt_sd_file_t *h,const void *data,size_t size)
+{
+    if(strstr(h->file->path,".gswal")==NULL)return mt_sd_file_write(h,data,size);
+    assert(h->open && h->writer && h->position+size<=sizeof(h->file->data));
+    memcpy(h->file->data+h->position,data,size); h->position+=size;
+    if(h->position>h->file->size)h->file->size=h->position;
+    return result(MT_SD_OK,size);
+}
+mt_sd_result_t mt_sd_file_sync(mt_sd_file_t *h)
+{
+    assert(h->open && h->writer);
+    return result(MT_SD_OK,0U);
+}
+mt_sd_result_t mt_sd_file_write_journal(mt_sd_file_t *h,const void *data,size_t size)
+{
+    if(fail_journal)return result(MT_SD_WRITE_FAILED,0U);
+    const mt_sd_result_t r=mt_sd_file_write_buffered(h,data,size);
+    if(r.status==MT_SD_OK) { ++wal_writes; journal_durable=true; }
+    return r;
+}
+mt_sd_result_t mt_sd_file_overwrite_journal_data(mt_sd_file_t *h,uint64_t allocated_size,
+                                                 uint64_t offset,const void *data,size_t size)
+{
+    assert(h->file->size==allocated_size && size==MT_IIGS_HDD_JOURNAL_SLOT_BYTES);
+    assert(offset<=allocated_size-size && offset%size==0U && offset>=2U*size);
+    h->position=offset;
+    return mt_sd_file_write_journal(h,data,size);
+}
+void mt_sd_file_mark_journal(mt_sd_file_t *h) { assert(h->open); }
+mt_sd_result_t mt_sd_file_close_retryable(mt_sd_file_t *h) { return mt_sd_file_close(h); }
 const char *mt_sd_status_name(mt_sd_status_t s)
 { return s==MT_SD_OPEN_FAILED ? "SD open failed":s==MT_SD_SIZE_MISMATCH ? "SD size mismatch":"simulated SD failure"; }
 static uint32_t read_reg(void *c,uint32_t o)
@@ -282,6 +373,10 @@ static void write_reg(void *c,uint32_t o,uint32_t v)
             mount_read_only[a&255U]=(a&MT_MEDIA_MOUNT_READ_ONLY)!=0U;
             mount_event[a&255U]=++events;break;
         case MT_COMMAND_MEDIA_EJECT:
+            if(a==0U && final_hdd_write) {
+                assert((regs[MT_REG_MEDIA_REQUEST/4U]&MT_MEDIA_REQUEST_VALID)==0U);
+                final_hdd_write=false;request(0U,2U,true);
+            }
             if(media_model.enabled) {
                 if(media_model.legacy_eject_cancels_read &&
                     (regs[MT_REG_MEDIA_REQUEST/4U]&(MT_MEDIA_REQUEST_VALID|MT_MEDIA_REQUEST_WRITE))==MT_MEDIA_REQUEST_VALID) {
@@ -402,9 +497,10 @@ static void reset(void)
     memset(mount_read_only,0,sizeof(mount_read_only));
     fail_disk_write=fail_journal=fail_settings_journal=deny_writes=early_last=pram_eject_write=eject_pending_test=false;
     pram_restore_pending=fail_sector_transfer=false;
+    final_hdd_write=false;
     failed_rom=-1;rom_failure_status=MT_SD_OPEN_FAILED;rom_read_count=rom_stream_count=0U;
     pram_load_packets=warm_reset_packets=pram_load_complete_event=warm_reset_event=recovery_calls=0U;
-    journal_writes=disk_writes=events=completions=0U; journal_durable=false;dirty_drives=0U;
+    journal_writes=disk_writes=wal_writes=events=completions=0U; journal_durable=false;dirty_drives=0U;
     reset_assertions=reset_releases=reset_event=release_event=config_event=close_event=0U;
     core_reset_asserted=false;memset(mount_event,0,sizeof(mount_event));
     raw_snapshots=0U;reverse_data=NULL;
@@ -430,6 +526,47 @@ static void request(unsigned slot,uint32_t lba,bool writing)
     regs[MT_REG_MEDIA_REQUEST_GENERATION/4U]=generations[slot];
     regs[MT_REG_MEDIA_REQUEST_BLOCK_COUNT/4U]=(slot<<8U)|2U;reverse_index=0U;
 }
+#if MT_SD_SYNC_PROFILE
+static uint64_t write_profile_clock(void *ctx)
+{
+    uint64_t *now=ctx;
+    *now+=UINT64_C(1)<<32;
+    return *now;
+}
+static void test_write_profile(void)
+{
+    reset();disk("profile1.hdv");disk("profile2.hdv");
+    assert(iigs_content_service_mount(0,"profile1.hdv")==0 && iigs_content_service_mount(1,"profile2.hdv")==0);
+    uint64_t now=0;
+    mt_iigs_write_profile_t p;
+    assert(iigs_content_service_write_profile_start(9,write_profile_clock,&now)<0);
+    assert(iigs_content_service_write_profile_start(0,NULL,NULL)<0);
+    assert(iigs_content_service_write_profile_start(2,write_profile_clock,&now)==0);
+    assert(iigs_content_service_write_profile_start(1,write_profile_clock,&now)<0);
+    const uint64_t start=now;
+    request(0,0,true);iigs_content_service_poll();
+    request(1,0,false);iigs_content_service_poll();
+    assert(now==start && sector_profile_scopes==0);
+    request(1,0,true);iigs_content_service_poll();
+    request(1,10,true);iigs_content_service_poll(); /* rejected before FIFO access */
+    iigs_content_service_write_profile_get(&p);
+    assert(p.running && p.unit==2 && p.writes_ok==1 && p.writes_error==1);
+    assert(p.fifo.calls==1 && p.completion.calls==2 && p.fifo.ticks>UINT32_MAX);
+    assert(p.max_ticks>=p.fifo.ticks && p.total_ticks>p.max_ticks && p.elapsed_ticks>=p.total_ticks);
+    assert(sector_profile_scopes==1 && active_sd_profile==NULL);
+    iigs_content_service_write_profile_stop();
+    const uint64_t stopped=now;
+    request(1,0,true);iigs_content_service_poll();
+    iigs_content_service_write_profile_get(&p);
+    assert(!p.running && p.writes_ok==1 && now==stopped && sector_profile_scopes==1);
+    assert(iigs_content_service_write_profile_start(0,write_profile_clock,&now)==0);
+    request(0,0,true);iigs_content_service_poll();
+    request(1,0,true);iigs_content_service_poll();
+    iigs_content_service_write_profile_stop();
+    iigs_content_service_write_profile_get(&p);
+    assert(p.unit==0 && p.writes_ok==2 && p.writes_error==0);
+}
+#endif
 static void test_media_progress_and_completion_retry(void)
 {
     reset();test_file_t *f=disk("progress.hdv");
@@ -445,8 +582,11 @@ static void test_media_progress_and_completion_retry(void)
     fail_media_complete=false;iigs_content_service_poll();
     assert(completions==2U && completion_status==MT_RESPONSE_OK && sector_streams==2U);
     const unsigned before=progress_calls;
-    request(0U,2U,true);iigs_content_service_poll();
-    assert(completions==3U && completion_status==MT_RESPONSE_OK && disk_writes==1U);
+    request(0U,2U,true);fail_media_complete=true;iigs_content_service_poll();
+    const unsigned durable=wal_writes;
+    assert(completions==2U && durable!=0U && reverse_index==512U && disk_writes==0U);
+    fail_media_complete=false;iigs_content_service_poll();
+    assert(completions==3U && completion_status==MT_RESPONSE_OK && wal_writes==durable);
     assert(progress_calls>=before+512U); /* Reverse-stream ticks retain the caller's context. */
     request(0U,9U,false);iigs_content_service_poll();
     assert(completions==4U && completion_status==MT_RESPONSE_IO_ERROR && sector_streams==2U);
@@ -575,14 +715,13 @@ static void test_nested_media_paths(void)
     assert(iigs_content_service_mount(0U,first)==0);
     assert(iigs_content_service_mount(1U,second)==0);
     assert(strcmp(iigs_content_service_name(0U),first)==0 && strcmp(iigs_content_service_name(1U),second)==0);
-    request(0U,1U,true);fail_disk_write=true;iigs_content_service_poll();
-    assert(completion_status==MT_RESPONSE_IO_ERROR);
-    assert(file_find(TEST_MEDIA_ROOT "/Operating Systems/GS OS/System.hdv.gsj",false)!=NULL);
-    assert(file_find(TEST_MEDIA_ROOT "/System.hdv.gsj",false)==NULL);
-    fail_disk_write=false;assert(iigs_content_service_retry()==0 && !iigs_content_service_faulted());
-    assert(f->data[512U]==0x31U && file_find(TEST_MEDIA_ROOT "/Operating Systems/GS OS/System.hdv.gsj",false)==NULL);
+    request(0U,1U,true);iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_OK && f->data[512U]==0U);
+    assert(file_find(TEST_MEDIA_ROOT "/Operating Systems/GS OS/System.hdv.gswal",false)!=NULL);
+    assert(file_find(TEST_MEDIA_ROOT "/System.hdv.gswal",false)==NULL);
     request(0U,1U,false);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_OK && stream_data[0]==0x31U);
     assert(iigs_content_service_prepare_reset()==0);
+    assert(f->data[512U]==0x31U);
     iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
     assert(iigs_content_service_boot()==0);
     assert(strcmp(iigs_content_service_name(0U),first)==0 && strcmp(iigs_content_service_name(1U),second)==0);
@@ -695,7 +834,7 @@ static void test_fast_floppy_lifecycle(void)
     c=*iigs_content_service_config();c.flags|=MT_IIGS_FLAG_FAST_FLOPPY;
     assert(iigs_content_service_configure(&c)!=0 && reset_assertions==1U && applied_fast_floppy==0U);
     assert((iigs_content_service_config()->flags&MT_IIGS_FLAG_FAST_FLOPPY)==0U &&
-        file_find(TEST_MEDIA_ROOT "/dirty.hdv.gsj",false)!=NULL);
+        file_find(TEST_MEDIA_ROOT "/dirty.hdv.gswal",false)!=NULL);
 
     start_accelerated();(void)disk("rollback.hdv");assert(iigs_content_service_mount(0U,"rollback.hdv")==0);
     fail_settings_journal=true;c=*iigs_content_service_config();c.flags|=MT_IIGS_FLAG_FAST_FLOPPY;
@@ -746,7 +885,7 @@ static void test_card_restart_failures(void)
     /* A failed durable write must never be bypassed by the mode reset. */
     assert(reset_assertions==1U && reset_releases==1U && !core_reset_asserted);
     assert(iigs_content_service_config()->card==0U && saved->data[9]==6U && saved->data[10]==0U);
-    assert(file_find(TEST_MEDIA_ROOT "/busy.hdv.gsj",false)!=NULL);
+    assert(file_find(TEST_MEDIA_ROOT "/busy.hdv.gswal",false)!=NULL);
     assert(strcmp(iigs_content_service_name(0U),"busy.hdv")==0);
     assert(strstr(iigs_content_service_error(),"rollback failed")!=NULL);
     fail_disk_write=false;assert(iigs_content_service_retry()==0);
@@ -835,6 +974,64 @@ static void simulate_power_cut(void)
     regs[MT_REG_STATUS/4U]=MT_STATUS_CORE_READY;
     fail_disk_write=fail_journal=false;
     iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+}
+static test_file_t *legacy_redo(const char *path)
+{
+    test_file_t *sidecar=file_find(path,true);
+    assert(sidecar);
+    sidecar->size=544U;
+    memset(sidecar->data,0,544U); memcpy(sidecar->data,"MTGSBLK1",8U);
+    store32(sidecar->data+8U,512U); store32(sidecar->data+16U,2048U);
+    store32(sidecar->data+24U,512U); memset(sidecar->data+32U,0x61,512U);
+    store32(sidecar->data+28U,mt_core_package_crc32(sidecar->data,544U));
+    journal_durable=true;
+    return sidecar;
+}
+static void test_hdd_wal_alias_and_migration(void)
+{
+    reset();test_file_t *image=disk("Long Disk Name.po");
+    (void)legacy_redo(TEST_MEDIA_ROOT "/LONGDI~1.PO.gsj");
+    assert(iigs_content_service_mount(0U,"Long Disk Name.po")==0);
+    assert(file_find(TEST_MEDIA_ROOT "/LONGDI~1.PO.gsj",false)==NULL && image->data[512]==0x61U);
+    assert(file_find(TEST_MEDIA_ROOT "/Long Disk Name.po.gswal",false)==NULL);
+    assert(iigs_content_service_mount(1U,"LONGDI~1.PO")!=0 && generations[1]==0U);
+    request(0U,1U,true);iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_OK && image->data[512]==0x61U);
+    test_file_t *wal=file_find(TEST_MEDIA_ROOT "/Long Disk Name.po.gswal",false);
+    assert(wal && !file_find(TEST_MEDIA_ROOT "/LONGDI~1.PO.gswal",false));
+    simulate_power_cut();
+    test_file_t *legacy=legacy_redo(TEST_MEDIA_ROOT "/LONGDI~1.PO.gsj");
+    assert(iigs_content_service_mount(0U,"LONGDI~1.PO")!=0);
+    assert(legacy->present && wal->present && image->data[512]==0x61U);
+    assert(mt_sd_file_remove(TEST_MEDIA_ROOT "/LONGDI~1.PO.gsj").status==MT_SD_OK);
+    assert(iigs_content_service_mount(0U,"LONGDI~1.PO")==0 && image->data[512]==0x31U);
+    request(0U,2U,true);fail_journal=true;iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_IO_ERROR && image->data[1024]==0U);
+    fail_journal=false;
+    assert(iigs_content_service_retry()==0 && image->data[1024]==0U && reverse_index==512U);
+    request(0U,2U,true);iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_OK && image->data[1024]==0U);
+    assert(iigs_content_service_shutdown()==0 && image->data[1024]==0x31U);
+}
+static void test_wal_drive_handoff(void)
+{
+    reset();test_file_t *image=raw_disk("both.po",MT_IIGS_RAW_PRODOS35,0U);
+    assert(iigs_content_service_mount(0U,"both.po")==0);
+    request(0U,1U,true);iigs_content_service_poll();
+    simulate_power_cut();deny_writes=true;
+    assert(iigs_content_service_mount(2U,"both.po")!=0);
+    deny_writes=false;
+    assert(iigs_content_service_mount(2U,"both.po")==0 && image->data[512U]==0x31U);
+    assert(iigs_content_service_eject(2U)==0);
+    test_file_t *raw=file_find(TEST_MEDIA_ROOT "/both.po.gsraw.mtj",true);
+    assert(raw);
+    assert(iigs_content_service_mount(0U,"both.po")!=0 &&
+        strstr(iigs_content_service_error(),"original floppy")!=NULL && raw->present);
+    assert(mt_sd_file_remove(raw->path).status==MT_SD_OK);
+    assert(iigs_content_service_mount(0U,"both.po")==0);
+    final_hdd_write=true;
+    assert(iigs_content_service_eject(0U)==0 && !final_hdd_write && image->data[1024]==0x31U);
+    for(unsigned i=0;i<FILES;++i)assert(!handles[i].open);
 }
 static void assert_request_rejected(uint32_t status,const char *message)
 {
@@ -1137,7 +1334,9 @@ static void test_eight_hdd_and_legacy_settings(void)
         request(slot,0U,false);iigs_content_service_poll();
         assert(completion_status==MT_RESPONSE_OK && stream_data[0]==(uint8_t)(0x80U+unit));
         request(slot,1U,true);iigs_content_service_poll();
-        assert(completion_status==MT_RESPONSE_OK && image->data[512U]==0x31U && image->data[0]==(uint8_t)(0x80U+unit));
+        assert(completion_status==MT_RESPONSE_OK && image->data[512U]==0U && image->data[0]==(uint8_t)(0x80U+unit));
+        request(slot,1U,false);iigs_content_service_poll();
+        assert(completion_status==MT_RESPONSE_OK && stream_data[0]==0x31U);
     }
     (void)raw_disk("Floppy/Sony.po",MT_IIGS_RAW_PRODOS35,0U);
     (void)raw_disk("Floppy/DOS.dsk",MT_IIGS_RAW_DOS525,0U);
@@ -1386,6 +1585,11 @@ static void test_media_capability_guard(void)
 }
 int main(void)
 {
+#if MT_SD_SYNC_PROFILE
+    test_write_profile();
+#endif
+    test_hdd_wal_alias_and_migration();
+    test_wal_drive_handoff();
     test_target_eject_amid_hdd_traffic();
     test_target_drain_failures_preserve_media();
     test_pram_and_reset_amid_hdd_traffic();
@@ -1414,30 +1618,36 @@ int main(void)
     store32(f->data+12U,1U);store32(f->data+20U,3U);store32(f->data+24U,512U);store32(f->data+28U,1536U);
     assert(iigs_content_service_mount(1U,"test.2mg")==0 && mount_sizes[1]==1536U);
     request(1U,1U,false);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_OK && stream_data[1]==1U);
-    request(1U,1U,true);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_OK && journal_writes==1U && disk_writes==1U);
-    assert(f->data[1024U]==0x31U && f->data[1535U]==0x30U && memcmp(f->data,"2IMG",4U)==0);
+    request(1U,1U,true);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_OK && journal_writes==0U && disk_writes==0U);
+    assert(f->data[1024U]==0U && memcmp(f->data,"2IMG",4U)==0);
     assert(file_find("0:/multitini/cores/apple-iigs/media/test.2mg.gsj",false)==NULL);
     request(1U,3U,false);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_IO_ERROR);
     assert(iigs_content_service_eject(1U)==0); /* HDD errors complete instead of hanging the guest. */
+    assert(f->data[1024U]==0x31U && f->data[1535U]==0x30U && memcmp(f->data,"2IMG",4U)==0);
 
     reset();f=disk("write.hdv");assert(iigs_content_service_mount(0U,"write.hdv")==0);
-    request(0U,0U,true);fail_disk_write=true;iigs_content_service_poll();
-    assert(completion_status==MT_RESPONSE_IO_ERROR && iigs_content_service_faulted());
-    assert(file_find("0:/multitini/cores/apple-iigs/media/write.hdv.gsj",false)!=NULL);
+    request(0U,0U,true);iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_OK && f->data[0]==0U);
+    fail_disk_write=true;
+    assert(iigs_content_service_eject(0U)!=0 && iigs_content_service_faulted());
+    assert(file_find(TEST_MEDIA_ROOT "/write.hdv.gswal",false)!=NULL);
     fail_disk_write=false;assert(iigs_content_service_retry()==0 && !iigs_content_service_faulted());
     assert(f->data[511U]==0x30U && reverse_index==512U); /* Retry uses retained sector, not exhausted FIFO. */
     assert(iigs_content_service_eject(0U)==0);
 
     reset();f=disk("powerloss.hdv");assert(iigs_content_service_mount(0U,"powerloss.hdv")==0);
-    request(0U,1U,true);fail_disk_write=true;iigs_content_service_poll();
-    assert(file_find("0:/multitini/cores/apple-iigs/media/powerloss.hdv.gsj",false)!=NULL);
-    /* A new boot discards the old handle and RAM transfer state. The durable
-     * journal repairs the partially written image before it is mounted. */
-    memset(handles,0,sizeof(handles));regs[MT_REG_MEDIA_REQUEST/4U]=0U;fail_disk_write=false;
-    iigs_content_service_init(&core,"0:/multitini/cores/apple-iigs/media",NULL,NULL);
+    request(0U,1U,true);iigs_content_service_poll();
+    assert(completion_status==MT_RESPONSE_OK && f->data[512U]==0U);
+    assert(file_find(TEST_MEDIA_ROOT "/powerloss.hdv.gswal",false)!=NULL);
+    simulate_power_cut();
+    deny_writes=true;
+    assert(iigs_content_service_mount(0U,"powerloss.hdv")!=0 && f->data[512U]==0U);
+    deny_writes=false;
     assert(iigs_content_service_mount(0U,"powerloss.hdv")==0);
     assert(f->data[512U]==0x31U && f->data[1023U]==0x30U);
-    assert(file_find("0:/multitini/cores/apple-iigs/media/powerloss.hdv.gsj",false)==NULL);
+    assert(iigs_content_service_eject(0U)==0);
+    deny_writes=true;
+    assert(iigs_content_service_mount(0U,"powerloss.hdv")==0 && iigs_content_service_read_only(0U));
 
     reset();f=disk("protected.hdv");deny_writes=true;assert(iigs_content_service_mount(0U,"protected.hdv")==0);
     request(0U,0U,true);iigs_content_service_poll();assert(completion_status==MT_RESPONSE_IO_ERROR && disk_writes==0U && reverse_index==0U);

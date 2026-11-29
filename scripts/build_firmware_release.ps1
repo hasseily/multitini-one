@@ -30,6 +30,7 @@ if ($IncludeGolden) {
     if (Test-Path Env:MULTITINI_SKIP_GOLDEN) { Remove-Item Env:MULTITINI_SKIP_GOLDEN }
 } else { $env:MULTITINI_SKIP_GOLDEN = '1' }
 $env:MULTITINI_VITIS_APP = 'diagnostic'
+$env:MULTITINI_SD_SYNC_PROFILE = '0'
 if (Test-Path Env:MULTITINI_PLATFORM_ONLY) { Remove-Item Env:MULTITINI_PLATFORM_ONLY }
 $env:XILINX_VITIS = 'C:/Xilinx/2025.2/Vitis'
 $env:TEMP = "$workspacePath-temp"

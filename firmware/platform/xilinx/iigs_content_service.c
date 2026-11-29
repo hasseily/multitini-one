@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "iigs_content_service.h"
+#include "iigs_hdd_journal.h"
 #include "sd_storage.h"
 #include "multitini_iigs_hid_input.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #define GS_POLLS UINT32_C(100000)
@@ -17,6 +19,9 @@ typedef struct {
     uint64_t file_size;
     uint32_t generation;
     bool mounted;
+    bool eject_drained;
+    bool forget_on_eject;
+    mt_iigs_hdd_journal_t *wal;
     bool journal_pending;
     bool woz_crc_disabled;
     int cached_track;
@@ -30,6 +35,7 @@ static mt_core_link_t *link;
 static mt_link_progress_fn progress;
 static void *progress_context;
 static gs_drive_t drives[MT_IIGS_DRIVE_COUNT];
+static mt_iigs_hdd_journal_t hdd_journals[MT_IIGS_HDD_COUNT],floppy_handoff;
 static char root[128], rom_root[128], error[128];
 static uint8_t rom_buffer[MT_SIZE_IIGS_ROM3], pram[1024], sector[512];
 static uint8_t journal_wire[GS_JOURNAL_BYTES], settings_wire[GS_SETTINGS_BYTES];
@@ -53,6 +59,38 @@ static bool fast_floppy_supported;
 static bool staged_write;
 static uint32_t staged_id, staged_generation;
 static uint32_t activity_reads[MT_IIGS_DRIVE_COUNT], activity_writes[MT_IIGS_DRIVE_COUNT];
+#if MT_SD_SYNC_PROFILE
+static mt_iigs_write_profile_t write_profile;
+static uint64_t (*write_clock)(void *);
+static void *write_clock_context;
+static uint64_t write_profile_started;
+
+int iigs_content_service_write_profile_start(unsigned unit,uint64_t (*timer)(void *),void *context)
+{
+    if(write_profile.running || timer==NULL || unit>MT_IIGS_HDD_COUNT)return -1;
+    memset(&write_profile,0,sizeof(write_profile));
+    write_clock=timer; write_clock_context=context; write_profile_started=timer(context);
+    write_profile.unit=unit; write_profile.running=true;
+    return 0;
+}
+void iigs_content_service_write_profile_stop(void)
+{
+    if(!write_profile.running)return;
+    write_profile.elapsed_ticks=write_clock(write_clock_context)-write_profile_started;
+    write_profile.running=false; write_clock=NULL; write_clock_context=NULL;
+}
+void iigs_content_service_write_profile_get(mt_iigs_write_profile_t *out)
+{
+    if(out==NULL)return;
+    *out=write_profile;
+    if(out->running)out->elapsed_ticks=write_clock(write_clock_context)-write_profile_started;
+}
+static void profile_phase(mt_sd_profile_sample_t *sample,uint64_t start)
+{
+    sample->ticks+=write_clock(write_clock_context)-start;
+    ++sample->calls;
+}
+#endif
 static uint32_t crc32(const uint8_t *p,size_t n)
 {
     uint32_t c=UINT32_MAX;
@@ -161,8 +199,7 @@ static void settings_load(void)
     mouse_sensitivity=candidate_mouse;
     for(unsigned i=0U;i<saved_drives;++i)memcpy(remembered[i],settings_wire+24U+i*GS_NAME,GS_NAME);
 }
-/* One durable write-ahead sector record per image. This avoids duplicating
- * large hard disks while keeping interrupted writes replayable at mount. */
+/* Legacy single-sector redo, still used by WOZ, raw floppy and 2MG images. */
 static int apply_journal(gs_drive_t *d)
 {
     bool found=false;
@@ -371,7 +408,13 @@ void iigs_content_service_poll(void)
     uint32_t status=MT_RESPONSE_OK;
     const unsigned drive=mt_iigs_wire_slot_drive(slot);
     gs_drive_t *d=drive<MT_IIGS_DRIVE_COUNT ? &drives[drive]:NULL;
-    const bool hdd=mt_iigs_drive_hdd_unit(drive)<MT_IIGS_HDD_COUNT;
+    const unsigned hdd_index=mt_iigs_drive_hdd_unit(drive);
+    const bool hdd=hdd_index<MT_IIGS_HDD_COUNT;
+#if MT_SD_SYNC_PROFILE
+    const bool measure=write_profile.running && writing && hdd &&
+        (write_profile.unit==0U || write_profile.unit==hdd_index+1U);
+    const uint64_t started=measure ? write_clock(write_clock_context):0U;
+#endif
     if(d!=NULL) { if(writing)++activity_writes[drive]; else ++activity_reads[drive]; }
     /* The shared shell accepts only generic transport responses. SmartPort
      * unit/protection/range errors are validated in the HDD controller. */
@@ -401,7 +444,15 @@ void iigs_content_service_poll(void)
         else if(d->wire_size-offset<512U)count=(size_t)(d->wire_size-offset);
         /* HDD errors finish the SmartPort call. Repair a prior durable write
          * before a later call can observe a partially updated sector. */
-        if(status==MT_RESPONSE_OK && hdd && d->journal_pending && apply_journal(d)!=0)status=io_error;
+        if(status==MT_RESPONSE_OK && hdd && d->journal_pending) {
+#if MT_SD_SYNC_PROFILE
+            if(measure)mt_sd_storage_write_profile(&write_profile.fs,write_clock,write_clock_context);
+#endif
+            if(apply_journal(d)!=0)status=io_error;
+#if MT_SD_SYNC_PROFILE
+            if(measure)mt_sd_storage_write_profile(NULL,NULL,NULL);
+#endif
+        }
     }
     if(status==MT_RESPONSE_OK && !writing) {
         memset(sector,0,sizeof(sector));
@@ -409,14 +460,28 @@ void iigs_content_service_poll(void)
         else if(d->info.raw_format!=MT_IIGS_RAW_NONE) {
             if(raw_sector(d,lba,false)!=0)status=io_error;
         } else {
-            mt_sd_result_t r=mt_sd_file_seek(d->file,(int64_t)(d->info.offset+offset),SEEK_SET);
-            if(r.status==MT_SD_OK)r=mt_sd_file_read(d->file,sector,count);
-            if(r.status!=MT_SD_OK || r.size!=count) { (void)sd_fail(r); status=io_error; }
+            bool found=false;
+            mt_sd_result_t r={MT_SD_OK,0U,0U};
+            if(d->wal!=NULL)r=iigs_hdd_journal_read(d->wal,lba,sector,&found);
+            if(r.status==MT_SD_OK && !found) {
+                r=mt_sd_file_seek(d->file,(int64_t)(d->info.offset+offset),SEEK_SET);
+                if(r.status==MT_SD_OK)r=mt_sd_file_read(d->file,sector,count);
+                if(r.status==MT_SD_OK && r.size!=count)r.status=MT_SD_SIZE_MISMATCH;
+            }
+            if(r.status!=MT_SD_OK) { (void)sd_fail(r); status=io_error; }
         }
     }
     const bool staged=writing && staged_write && staged_id==id && staged_generation==gen;
     if(staged)memcpy(sector,staged_sector,sizeof(sector));
-    if(status==MT_RESPONSE_OK && !staged && transfer(writing)!=0)status=io_error;
+    if(status==MT_RESPONSE_OK && !staged) {
+#if MT_SD_SYNC_PROFILE
+        const uint64_t start=measure ? write_clock(write_clock_context):0U;
+#endif
+        if(transfer(writing)!=0)status=io_error;
+#if MT_SD_SYNC_PROFILE
+        if(measure)profile_phase(&write_profile.fifo,start);
+#endif
+    }
     if(status==MT_RESPONSE_OK && writing && !staged) {
         staged_write=true; staged_id=id; staged_generation=gen; memcpy(staged_sector,sector,sizeof(sector));
     }
@@ -428,7 +493,16 @@ void iigs_content_service_poll(void)
         else if(disable_woz_crc(d)!=0)status=io_error;
         else {
             if(d->info.kind==MT_IIGS_MEDIA_WOZ && lba==0U)memset(sector+8U,0,4U);
-            if(write_sector(d,d->info.offset+offset,count)!=0)status=io_error;
+#if MT_SD_SYNC_PROFILE
+            if(measure)mt_sd_storage_write_profile(&write_profile.fs,write_clock,write_clock_context);
+#endif
+            if(d->wal!=NULL) {
+                const mt_sd_result_t r=iigs_hdd_journal_write(d->wal,lba,sector);
+                if(r.status!=MT_SD_OK) { (void)sd_fail(r); status=io_error; }
+            } else if(write_sector(d,d->info.offset+offset,count)!=0)status=io_error;
+#if MT_SD_SYNC_PROFILE
+            if(measure)mt_sd_storage_write_profile(NULL,NULL,NULL);
+#endif
         }
         if(status==MT_RESPONSE_OK)staged_write=false;
     }
@@ -436,7 +510,19 @@ void iigs_content_service_poll(void)
     completion_generation=gen; completion_slot=slot; completion_writing=writing; completion_pending=true;
     if(hdd && status!=MT_RESPONSE_OK)staged_write=false;
     if(status!=MT_RESPONSE_OK)faulted=true;
+#if MT_SD_SYNC_PROFILE
+    const uint64_t completion_start=measure ? write_clock(write_clock_context):0U;
+#endif
     (void)complete_pending();
+#if MT_SD_SYNC_PROFILE
+    if(measure) {
+        profile_phase(&write_profile.completion,completion_start);
+        const uint64_t duration=write_clock(write_clock_context)-started;
+        write_profile.total_ticks+=duration;
+        if(duration>write_profile.max_ticks)write_profile.max_ticks=duration;
+        if(status==MT_RESPONSE_OK)++write_profile.writes_ok; else ++write_profile.writes_error;
+    }
+#endif
 }
 static int drain_state(unsigned slot,bool flush,const uint32_t *completed,uint32_t before)
 {
@@ -479,6 +565,119 @@ static int mount_wire(unsigned slot,uint8_t kind,uint64_t bytes,uint32_t gen,boo
     return r==MT_LINK_OK ? 0:fail(mt_link_result_name(r));
 }
 typedef enum { GS_MOUNT_OK,GS_MOUNT_FILE_ERROR,GS_MOUNT_LINK_ERROR } gs_mount_result_t;
+static int close_media(gs_drive_t *d)
+{
+    if(d->wal!=NULL) {
+        const mt_sd_result_t r=iigs_hdd_journal_close(d->wal);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        d->wal=NULL;
+    }
+    if(d->file!=NULL) {
+        const mt_sd_result_t r=mt_sd_file_close_retryable(d->file);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        d->file=NULL;
+    }
+    return 0;
+}
+static int file_present(const char *name,bool *present)
+{
+    mt_sd_info_t info;
+    const mt_sd_result_t r=mt_sd_file_stat(name,&info);
+    *present=r.status==MT_SD_OK;
+    return *present || mt_sd_result_is_missing(r) ? 0:sd_fail(r);
+}
+static int probe_pair(const char *image,const char *suffix,char *record,char *recovery,bool *present)
+{
+    const size_t length=strlen(image)+strlen(suffix);
+    if(length+sizeof(".mtj")>GS_PATH)return fail("Disk recovery path too long");
+    strcpy(record,image); strcat(record,suffix);
+    memcpy(recovery,record,length); memcpy(recovery+length,".mtj",5U);
+    bool primary=false,staged=false;
+    if(file_present(record,&primary)!=0 || file_present(recovery,&staged)!=0)return -1;
+    *present=primary || staged;
+    return 0;
+}
+static int select_legacy_pair(const char *image,const char *alias,const char *suffix,
+    char *record,char *recovery,bool *present)
+{
+    if(probe_pair(image,suffix,record,recovery,present)!=0)return -1;
+    if(alias[0]!='\0') {
+        char alt_record[GS_PATH],alt_recovery[GS_PATH];
+        bool alt=false;
+        if(probe_pair(alias,suffix,alt_record,alt_recovery,&alt)!=0)return -1;
+        if(alt && *present)return fail("Multiple sector journals; retained for recovery");
+        if(alt) {
+            strcpy(record,alt_record); strcpy(recovery,alt_recovery); *present=true;
+        }
+    }
+    return 0;
+}
+static bool same_fat_name(const char *left,const char *right)
+{
+    while(*left!='\0' && toupper((unsigned char)*left)==toupper((unsigned char)*right)) {
+        ++left; ++right;
+    }
+    return *left==*right;
+}
+static int recover_media_journals(gs_drive_t *d,unsigned unit)
+{
+    /* Older firmware appended .gsj/.gsraw to the supplied FAT spelling. A
+     * short alias can therefore have a distinct legacy sidecar in this directory. */
+    mt_sd_info_t info;
+    mt_sd_result_t r=mt_sd_file_stat(d->path,&info);
+    if(r.status!=MT_SD_OK)return sd_fail(r);
+    char alias[GS_PATH]="";
+    if(info.short_name[0]!='\0' && !same_fat_name(info.name,info.short_name)) {
+        const size_t prefix=(size_t)(strrchr(d->path,'/')+1-d->path);
+        const size_t length=strlen(info.short_name);
+        if(prefix+length+1U>sizeof(alias))return fail("Disk alias too long");
+        memcpy(alias,d->path,prefix); memcpy(alias+prefix,info.short_name,length+1U);
+    }
+    bool legacy=false,raw=false;
+    if(select_legacy_pair(d->path,alias,".gsj",d->journal,d->recovery,&legacy)!=0 ||
+       select_legacy_pair(d->path,alias,".gsraw",d->raw_journal,d->raw_recovery,&raw)!=0)return -1;
+    if(raw && d->info.raw_format==MT_IIGS_RAW_NONE)
+        return fail("Mount in original floppy drive for raw track recovery");
+    if(!d->info.writable && legacy)return fail("Disk requires writable journal recovery");
+    if(!d->info.writable && raw)return fail("Raw floppy requires writable journal recovery");
+
+    const bool hdd=unit<MT_IIGS_HDD_COUNT;
+    const bool aligned=(d->info.offset%MT_IIGS_SECTOR_BYTES)==0U;
+    if(hdd && aligned)d->wal=&hdd_journals[unit];
+    else {
+        char path_name[GS_PATH];
+        bool existing=false;
+        /* probe_pair already checked room for .gsraw.mtj. */
+        strcpy(path_name,d->path); strcat(path_name,".gswal");
+        if(file_present(path_name,&existing)!=0)return -1;
+        if(existing) {
+            if(!aligned || d->info.raw_format==MT_IIGS_RAW_NONE)
+                return fail("Disk geometry changed; SmartPort journal retained");
+            if(floppy_handoff.image!=NULL)return fail("Previous floppy journal cleanup pending");
+            d->wal=&floppy_handoff;
+        }
+    }
+    if(d->wal!=NULL && (legacy || raw)) {
+        /* There is no common sequence number across formats. Inspection in
+         * read-only mode refuses a dirty WAL before either record can replay. */
+        r=iigs_hdd_journal_open(d->wal,d->file,d->path,d->file_size,d->info.offset,d->info.size,false);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        r=iigs_hdd_journal_close(d->wal);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+    }
+    if(legacy && apply_journal(d)!=0)return -1;
+    if(raw && raw_recover(d)!=0)return -1;
+    if(d->wal!=NULL) {
+        r=iigs_hdd_journal_open(d->wal,d->file,d->path,d->file_size,d->info.offset,d->info.size,d->info.writable);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        if(!hdd) {
+            r=iigs_hdd_journal_close(d->wal);
+            if(r.status!=MT_SD_OK)return sd_fail(r);
+            d->wal=NULL;
+        }
+    }
+    return 0;
+}
 static gs_mount_result_t mount_internal(unsigned drive,const char *name)
 {
     if(drive>=MT_IIGS_DRIVE_COUNT || !safe_name(name)) {
@@ -488,23 +687,19 @@ static gs_mount_result_t mount_internal(unsigned drive,const char *name)
     if(require_safe_media()!=0)return GS_MOUNT_LINK_ERROR;
     gs_drive_t *d=&drives[drive];
     if(d->mounted && iigs_content_service_eject(drive)!=0)return GS_MOUNT_LINK_ERROR;
+    if(close_media(d)!=0)return GS_MOUNT_FILE_ERROR;
     if(!path(d->path,name) || strlen(d->path)+9U>GS_PATH) {
         (void)fail("Disk path too long");
         return GS_MOUNT_FILE_ERROR;
     }
-    const size_t path_length=strlen(d->path);
-    if(path_length+11U>GS_PATH) {
-        (void)fail("Disk recovery path too long");
-        return GS_MOUNT_FILE_ERROR;
-    }
-    memcpy(d->journal,d->path,path_length); memcpy(d->journal+path_length,".gsj",5U);
-    memcpy(d->recovery,d->journal,path_length+4U); memcpy(d->recovery+path_length+4U,".mtj",5U);
-    memcpy(d->raw_journal,d->path,path_length); memcpy(d->raw_journal+path_length,".gsraw",7U);
-    memcpy(d->raw_recovery,d->raw_journal,path_length+6U); memcpy(d->raw_recovery+path_length+6U,".mtj",5U);
+    const unsigned unit=mt_iigs_drive_hdd_unit(drive);
+    mt_sd_result_t r=mt_sd_file_canonical_path(d->path,d->path,sizeof(d->path));
+    if(r.status!=MT_SD_OK) { (void)sd_fail(r); return GS_MOUNT_FILE_ERROR; }
     d->cached_track=-1; d->raw_pending=false; d->raw_received=0U;
     d->journal_pending=false;
+    d->eject_drained=false;
     gs_mount_result_t failure=GS_MOUNT_FILE_ERROR;
-    mt_sd_result_t r=mt_sd_file_open(d->path,"r+b",&d->file);
+    r=mt_sd_file_open(d->path,"r+b",&d->file);
     bool ro=false;
     if(r.status!=MT_SD_OK) { ro=true; r=mt_sd_file_open(d->path,"rb",&d->file); }
     if(r.status!=MT_SD_OK) { (void)sd_fail(r); return GS_MOUNT_FILE_ERROR; }
@@ -519,25 +714,8 @@ static gs_mount_result_t mount_internal(unsigned drive,const char *name)
     if(v!=MT_CONTENT_VALID) { (void)fail(mt_content_validation_name(v)); goto close_failed; }
     ro=ro || d->info.woz1;
     if(ro)d->info.writable=false;
-    if(!ro && (d->info.raw_format==MT_IIGS_RAW_NONE || d->info.writable) && apply_journal(d)!=0)goto close_failed;
     d->woz_crc_disabled=d->info.kind!=MT_IIGS_MEDIA_WOZ || le32(sector+8U)==0U;
-    if(ro || (d->info.raw_format!=MT_IIGS_RAW_NONE && !d->info.writable)) {
-        const char *const journals[2]={d->journal,d->recovery};
-        for(unsigned i=0U;i<2U;++i) {
-            bool journal_found=false;
-            r=mt_sd_storage_read_file_optional_exact(journals[i],journal_wire,sizeof(journal_wire),&journal_found);
-            if(r.status!=MT_SD_OK || journal_found) { (void)fail("Disk requires writable journal recovery"); goto close_failed; }
-        }
-        if(d->info.raw_format!=MT_IIGS_RAW_NONE) {
-            const char *const raw_journals[2]={d->raw_journal,d->raw_recovery};
-            for(unsigned i=0U;i<2U;++i) {
-                bool journal_found=false;
-                r=mt_sd_storage_read_file_optional_exact(raw_journals[i],raw_wire,sizeof(raw_wire),&journal_found);
-                if(r.status!=MT_SD_OK || journal_found) { (void)fail("Raw floppy requires writable journal recovery"); goto close_failed; }
-            }
-        }
-    }
-    if(d->info.raw_format!=MT_IIGS_RAW_NONE && d->info.writable && raw_recover(d)!=0)goto close_failed;
+    if(recover_media_journals(d,unit)!=0)goto close_failed;
     d->wire_size=d->info.raw_format==MT_IIGS_RAW_NONE ? d->info.size:mt_iigs_floppy_woz_size(d->info.raw_format);
     d->generation=generation();
     failure=GS_MOUNT_LINK_ERROR;
@@ -547,7 +725,7 @@ static gs_mount_result_t mount_internal(unsigned drive,const char *name)
 failed:
     (void)sd_fail(r);
 close_failed:
-    (void)mt_sd_file_close(d->file); d->file=NULL; return failure;
+    (void)close_media(d); return failure;
 }
 int iigs_content_service_mount(unsigned drive,const char *name)
 {
@@ -564,15 +742,24 @@ static int eject_internal(unsigned drive,bool forget)
         /* Retire a staged completion before issuing another command. Eject
          * keeps the target mounted until its current transfer, dirty tracks
          * and native unmount finish; its file remains open throughout. */
-        if(completion_pending && complete_pending()!=0)return -1;
-        if(d->journal_pending && apply_journal(d)!=0)return -1;
-        const unsigned slot=mt_iigs_drive_wire_slot(drive);
-        const mt_link_result_t r=command(MT_COMMAND_MEDIA_EJECT,slot,generation(),0U,0U);
-        if(r!=MT_LINK_OK)return fail(mt_link_result_name(r));
-        if(drain_state(slot,true,NULL,0U)!=0)return -1;
-        if(d->raw_pending)return fail("Raw floppy track flush incomplete; .gsraw retained");
-        mt_sd_result_t sd=mt_sd_file_close(d->file); if(sd.status!=MT_SD_OK)return sd_fail(sd);
-        d->file=NULL; d->mounted=false; d->name[0]='\0';
+        if(!d->eject_drained) {
+            if(completion_pending && complete_pending()!=0)return -1;
+            if(d->journal_pending && apply_journal(d)!=0)return -1;
+            const unsigned slot=mt_iigs_drive_wire_slot(drive);
+            const mt_link_result_t r=command(MT_COMMAND_MEDIA_EJECT,slot,generation(),0U,0U);
+            if(r!=MT_LINK_OK)return fail(mt_link_result_name(r));
+            if(drain_state(slot,true,NULL,0U)!=0)return -1;
+            if(d->raw_pending)return fail("Raw floppy track flush incomplete; .gsraw retained");
+            d->eject_drained=true;
+            d->forget_on_eject=forget;
+        }
+        /* close_media checkpoints the WAL only after target admission has
+         * stopped and every last accepted guest write has completed. */
+        if(close_media(d)!=0)return -1;
+        forget=forget || d->forget_on_eject;
+        d->mounted=false; d->name[0]='\0';
+    } else if(close_media(d)!=0) {
+        return -1;
     }
     if(forget) { remembered[drive][0]='\0'; return settings_save(); }
     return 0;
@@ -642,11 +829,25 @@ int iigs_content_service_resume_after_reset(void)
     reset_pending=false; return 0;
 }
 int iigs_content_service_shutdown(void)
-{ const int r=iigs_content_service_prepare_reset(); if(r==0)ready=false; return r; }
+{
+    const int r=iigs_content_service_prepare_reset();
+    if(r==0) {
+        ready=false;
+#if MT_SD_SYNC_PROFILE
+        iigs_content_service_write_profile_stop();
+#endif
+    }
+    return r;
+}
 void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_link_progress_fn p,void *ctx)
 {
+#if MT_SD_SYNC_PROFILE
+    iigs_content_service_write_profile_stop();
+#endif
     link=l; progress=p; progress_context=ctx;
-    memset(drives,0,sizeof(drives)); memset(remembered,0,sizeof(remembered)); memset(pram,0,sizeof(pram));
+    memset(drives,0,sizeof(drives)); memset(hdd_journals,0,sizeof(hdd_journals));
+    memset(&floppy_handoff,0,sizeof(floppy_handoff));
+    memset(remembered,0,sizeof(remembered)); memset(pram,0,sizeof(pram));
     root[0]='\0'; rom_root[0]='\0'; error[0]='\0'; ready=false; faulted=false; seen=false;
     completion_pending=false; pram_mounted=false; pram_exists=false; reset_pending=false; next_generation=1U;
     memset(pram_completions,0,sizeof(pram_completions));
@@ -813,9 +1014,25 @@ bool iigs_content_service_faulted(void) { return faulted; }
 int iigs_content_service_retry(void)
 {
     if(require_safe_media()!=0)return -1;
-    faulted=false; seen=false; error[0]='\0';
-    for(unsigned i=0U;i<MT_IIGS_DRIVE_COUNT;++i)
-        if(drives[i].mounted && drives[i].journal_pending && apply_journal(&drives[i])!=0)return -1;
+    faulted=false; error[0]='\0';
+    if(completion_pending && complete_pending()!=0)return -1;
+    /* HDD errors complete the guest call. A retry must never consume a
+     * second FIFO or append again for an already serviced HDD request. */
+    if(mt_iigs_drive_hdd_unit(mt_iigs_wire_slot_drive(completion_slot))>=MT_IIGS_HDD_COUNT)seen=false;
+    for(unsigned i=0U;i<MT_IIGS_DRIVE_COUNT;++i) {
+        gs_drive_t *d=&drives[i];
+        if(d->mounted && d->eject_drained) {
+            if(eject_internal(i,d->forget_on_eject)!=0)return -1;
+        } else if(!d->mounted) {
+            if(close_media(d)!=0)return -1;
+        } else {
+            if(d->journal_pending && apply_journal(d)!=0)return -1;
+            if(d->wal!=NULL) {
+                const mt_sd_result_t r=iigs_hdd_journal_checkpoint(d->wal);
+                if(r.status!=MT_SD_OK)return sd_fail(r);
+            }
+        }
+    }
     iigs_content_service_poll();
     const int r=drain();
     return r==0 && faulted ? -1:r;

@@ -52,6 +52,9 @@
 #include "pl_loader.h"
 #include "screenshot_service.h"
 #include "sd_storage.h"
+#if MT_SD_SYNC_PROFILE
+#include "sd_bsp_profile.h"
+#endif
 #include "supervisor_settings.h"
 #include "text_document.h"
 #include "usb_hid_service.h"
@@ -130,6 +133,9 @@ static bool dispatch_c64_title(const char *line);
 static bool supervisor_serial_command(const char *line);
 static uint64_t monotonic_ms(void *context);
 static bool amiga_serial_command(const char *line);
+#if MT_SD_SYNC_PROFILE
+static bool iigs_write_profile_command(const char *line);
+#endif
 static void print_amiga_media_status(void);
 static bool amiga_apply_display(void *context,uint8_t mode);
 static bool amiga_request_display(uint8_t mode);
@@ -1436,6 +1442,9 @@ static void print_help(void)
     if(supervisor.has_active && supervisor.active.package.core_id==MT_IIGS_CORE_ID) {
         xil_printf("F12 opens the Multitini menu\r\n");
         xil_printf("Apple IIgs: :disk or :dir status, :diskretry or :saveretry retry SD I/O\r\n");
+#if MT_SD_SYNC_PROFILE
+        xil_printf(":gswrite start [1..8] measures HDD writes, :gswrite status reports, :gswrite stop ends capture\r\n");
+#endif
         xil_printf("Mount/eject/ROM/PRAM actions are in Media; controllers are in Input\r\n");
         xil_printf("Keyboard: Left Alt Open Apple, Right Alt Closed Apple\r\n");
         xil_printf("Ctrl+F11 warm reset, Ctrl+Left Alt+F11 cold reset\r\n");
@@ -2251,6 +2260,9 @@ static void handle_extended_command(bool recovery_only)
         xil_printf("REU cache did not clear; reload the C64 core\r\n");
     } else if (!recovery_only && strcmp(extended, "hid") == 0) {
         usb_hid_service_dump_descriptors();
+#if MT_SD_SYNC_PROFILE
+    } else if (iigs_active && iigs_write_profile_command(extended)) {
+#endif
     } else if (iigs_active && (strcmp(extended, "disk") == 0 || strcmp(extended, "dir") == 0)) {
         print_iigs_media_status();
     } else if (iigs_active &&
@@ -4916,15 +4928,15 @@ static bool amiga_ide_command(const char *line)
     supervisor_menu.visible=false;supervisor_menu_dirty=true;usb_hid_service_set_menu_capture(false);
     (void)apply_amiga_config(&changed);print_amiga_media_status();return true;
 }
-static uint64_t amiga_bench_ticks(void *context)
+static uint64_t profile_timer_ticks(void *context)
 { XTime now;(void)context;XTime_GetTime(&now);return (uint64_t)now; }
-static const char *amiga_profile_decimal(char text[21],uint64_t value)
+static const char *profile_decimal(char text[21],uint64_t value)
 {
     char *at=text+20;*at='\0';
     do { *--at=(char)('0'+value%10U);value/=10U; } while(value!=0U);
     return at;
 }
-static uint64_t amiga_profile_microseconds(uint64_t ticks)
+static uint64_t profile_microseconds(uint64_t ticks)
 {
     const uint64_t frequency=(uint64_t)(COUNTS_PER_SECOND);
     /* Quotient/remainder avoids ticks*1000000 overflow on long captures.
@@ -4932,14 +4944,104 @@ static uint64_t amiga_profile_microseconds(uint64_t ticks)
     return (ticks/frequency)*UINT64_C(1000000)+
         ((ticks%frequency)*UINT64_C(1000000))/frequency;
 }
+#if MT_SD_SYNC_PROFILE
+static void print_iigs_sync_detail(const char *scope,const mt_sd_sync_detail_t *detail)
+{
+    const char *const names[MT_SD_SYNC_IO_COUNT]={
+        [MT_SD_SYNC_DIR_WRITE]="dir_write", [MT_SD_SYNC_OTHER_WRITE]="other_write",
+        [MT_SD_SYNC_DISK_READ]="disk_read", [MT_SD_SYNC_CTRL_SYNC]="ctrl_sync"
+    };
+    for(size_t i=0U;i<MT_SD_SYNC_IO_COUNT;++i) {
+        const mt_sd_sync_io_t *io=&detail->io[i];
+        char ticks[21],calls[21],sectors[21],wait_ticks[21],wait_calls[21],cmd_ticks[21],cmd_calls[21];
+        xil_printf("[gswrite] sync=%s detail=%s ticks=%s calls=%s sectors=%s wait_ticks=%s wait_calls=%s cmd_ticks=%s cmd_calls=%s\r\n",
+                   scope,names[i],profile_decimal(ticks,io->ticks),profile_decimal(calls,io->calls),
+                   profile_decimal(sectors,io->sectors),profile_decimal(wait_ticks,io->wait_ticks),
+                   profile_decimal(wait_calls,io->wait_calls),profile_decimal(cmd_ticks,io->cmd_ticks),
+                   profile_decimal(cmd_calls,io->cmd_calls));
+    }
+}
+static void print_iigs_write_profile(void)
+{
+    mt_iigs_write_profile_t p;
+    iigs_content_service_write_profile_get(&p);
+    const mt_iigs_config_t *config=iigs_content_service_config();
+    const struct { const char *name; const mt_sd_profile_sample_t *sample; } phases[]={
+        {"fifo",&p.fifo},{"temp_write",&p.fs.temp_write},{"temp_sync",&p.fs.temp_sync},
+        {"journal_write",&p.fs.journal_write},{"journal_sync",&p.fs.journal_sync},
+        {"temp_unlink",&p.fs.temp_unlink},{"journal_read",&p.fs.journal_read},
+        {"image_write",&p.fs.image_write},{"image_sync",&p.fs.image_sync},
+        {"journal_unlink",&p.fs.journal_unlink},{"completion",&p.completion}
+    };
+    char a[21],b[21],c[21],d[21];
+    xil_printf("[gswrite] state=%s unit=%u speed=%u card=%u flags=0x%02x timer_hz=%u\r\n",
+               p.running ? "running":"stopped",p.unit,(unsigned)config->speed,
+               (unsigned)config->card,(unsigned)config->flags,(unsigned)(COUNTS_PER_SECOND));
+    xil_printf("[gswrite] elapsed_ticks=%s service_ticks=%s outside_service_ticks=%s max_service_ticks=%s\r\n",
+               profile_decimal(a,p.elapsed_ticks),profile_decimal(b,p.total_ticks),
+               profile_decimal(c,p.elapsed_ticks-p.total_ticks),profile_decimal(d,p.max_ticks));
+    uint64_t measured_ticks=0U;
+    for(size_t i=0U;i<sizeof(phases)/sizeof(phases[0]);++i) {
+        const mt_sd_profile_sample_t *s=phases[i].sample;
+        measured_ticks+=s->ticks;
+        xil_printf("[gswrite] phase=%s ticks=%s us=%s calls=%s\r\n",phases[i].name,
+                   profile_decimal(a,s->ticks),profile_decimal(b,profile_microseconds(s->ticks)),
+                   profile_decimal(c,s->calls));
+    }
+    xil_printf("[gswrite] writes_ok=%s writes_error=%s other_service_ticks=%s\r\n",
+               profile_decimal(a,p.writes_ok),profile_decimal(b,p.writes_error),
+               profile_decimal(c,p.total_ticks-measured_ticks));
+    const bool sync_probes=mt_sd_bsp_profile_available();
+    xil_printf("[gswrite] sync_probes=%u\r\n",(unsigned)sync_probes);
+    if(sync_probes) {
+        print_iigs_sync_detail("temp_sync",&p.fs.temp_detail);
+        print_iigs_sync_detail("journal_sync",&p.fs.journal_detail);
+        print_iigs_sync_detail("image_sync",&p.fs.image_detail);
+    }
+    xil_printf("[gswrite] end\r\n");
+}
+
+static bool iigs_write_profile_command(const char *line)
+{
+    if(strncmp(line,"gswrite",7U)!=0 || (line[7]!='\0' && line[7]!=' '))return false;
+    const char *argument=line+7;
+    while(*argument==' ')++argument;
+    if(*argument=='\0' || strcmp(argument,"status")==0 || strcmp(argument,"stop")==0) {
+        if(strcmp(argument,"stop")==0)iigs_content_service_write_profile_stop();
+        print_iigs_write_profile();
+        return true;
+    }
+    if(strncmp(argument,"start",5U)==0 && (argument[5]=='\0' || argument[5]==' ')) {
+        const char *filter=argument+5;
+        while(*filter==' ')++filter;
+        unsigned unit=0U;
+        if(*filter=='\0' || strcmp(filter,"all")==0 ||
+           (filter[0]>='0' && filter[0]<='8' && filter[1]=='\0')) {
+            if(filter[0]>='0' && filter[0]<='8')unit=(unsigned)(filter[0]-'0');
+            if(iigs_content_service_write_profile_start(unit,profile_timer_ticks,NULL)!=0) {
+                xil_printf("[gswrite] already running; use :gswrite stop\r\n");
+            } else {
+                const mt_iigs_config_t *config=iigs_content_service_config();
+                xil_printf("[gswrite] started unit=%u speed=%u card=%u flags=0x%02x timer_hz=%u\r\n",
+                           unit,(unsigned)config->speed,(unsigned)config->card,
+                           (unsigned)config->flags,(unsigned)(COUNTS_PER_SECOND));
+            }
+            return true;
+        }
+    }
+    xil_printf("[gswrite] usage: :gswrite start [0..8] | status | stop\r\n");
+    return true;
+}
+#endif
+
 static void amiga_profile_metric(const char *name,uint64_t ticks,uint64_t count,
                                  uint64_t bytes,uint64_t maximum)
 {
     char a[21],b[21],c[21],d[21],e[21];
     xil_printf("[Amiga IDE profile] %s ticks=%s us=%s count=%s bytes=%s max_us=%s\r\n",
-        name,amiga_profile_decimal(a,ticks),amiga_profile_decimal(b,amiga_profile_microseconds(ticks)),
-        amiga_profile_decimal(c,count),amiga_profile_decimal(d,bytes),
-        amiga_profile_decimal(e,amiga_profile_microseconds(maximum)));
+        name,profile_decimal(a,ticks),profile_decimal(b,profile_microseconds(ticks)),
+        profile_decimal(c,count),profile_decimal(d,bytes),
+        profile_decimal(e,profile_microseconds(maximum)));
 }
 static uint64_t amiga_profile_native_microseconds(uint64_t cycles,uint32_t hz)
 {
@@ -4972,9 +5074,9 @@ static void amiga_profile_native_report(const mt_amiga_ide_profile_t *p)
         char value[21],us[21];
         const bool cycles=i<=2U || (i>=5U && i<=10U) || (i>=15U && i<=23U);
         if(cycles)xil_printf("[Amiga IDE native] %s cycles=%s us=%s\r\n",names[i],
-            amiga_profile_decimal(value,n->counters[i]),
-            amiga_profile_decimal(us,amiga_profile_native_microseconds(n->counters[i],n->service_hz)));
-        else xil_printf("[Amiga IDE native] %s count=%s\r\n",names[i],amiga_profile_decimal(value,n->counters[i]));
+            profile_decimal(value,n->counters[i]),
+            profile_decimal(us,amiga_profile_native_microseconds(n->counters[i],n->service_hz)));
+        else xil_printf("[Amiga IDE native] %s count=%s\r\n",names[i],profile_decimal(value,n->counters[i]));
     }
     xil_printf("[Amiga IDE native] exclusive CLOSED-gap buckets: held + accepted write wait + accepted read wait + IDE active + other; detail counters overlap\r\n");
     xil_printf("[Amiga IDE native] native and ARM intervals have different publication/observation endpoints; do not exactly subtract them or raw cross-domain timestamps\r\n");
@@ -5005,7 +5107,7 @@ static bool amiga_ide_profile_command(const char *line)
             set_supervisor_warning("IDE profile requires a ready Amiga with menu/reset/storage/display idle");return true;
         }
         xil_printf("[Amiga IDE profile] starting after this message; run disk test, then stop/status; no guest reset or media changes\r\n");
-        if(amiga_content_service_profile_start(amiga_bench_ticks,NULL)!=0)
+        if(amiga_content_service_profile_start(profile_timer_ticks,NULL)!=0)
             set_supervisor_warning("IDE profile could not start");
         return true;
     }
@@ -5038,7 +5140,7 @@ static bool amiga_ide_profile_command(const char *line)
     static const char *const bins[]={"1","2","3..4","5..8","9..16","17..32","33..64","65..128","129..256"};
     for(unsigned i=0U;i<9U;++i) {
         char value[21];xil_printf("[Amiga IDE profile] command_sectors=%s count=%s\r\n",
-            bins[i],amiga_profile_decimal(value,p.read_command_hist[i]));
+            bins[i],profile_decimal(value,p.read_command_hist[i]));
     }
     amiga_profile_metric("DRQ_to_REQ_combined_NON_ADDITIVE",p.drq_to_request_ticks,p.drq_intervals,0U,p.max_drq_to_request_ticks);
     xil_printf("[Amiga IDE profile] DRQ gap overlaps other totals: guest work + CDC visibility + ARM polling; not pure guest PIO time\r\n");
@@ -5076,7 +5178,7 @@ static bool amiga_ide_bench_command(const char *line)
     xil_printf("[Amiga IDE transport] guest restarts after verified completion; current session is lost\r\n");
     usb_hid_service_set_core_ready(false);
     mt_amiga_ide_bench_t result;
-    if(amiga_content_service_ide_bench(iterations,amiga_bench_ticks,NULL,&result)!=0) {
+    if(amiga_content_service_ide_bench(iterations,profile_timer_ticks,NULL,&result)!=0) {
         set_supervisor_warning(amiga_content_service_error());
         xil_printf("[Amiga IDE transport] failed: %s\r\n",amiga_content_service_error());return true;
     }

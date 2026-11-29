@@ -639,12 +639,71 @@ def configure_xilffs(platform: object) -> None:
     enable_fatfs_timestamp_hook(domain_bsp)
     patch_fatfs_no_card_hang(domain_bsp)
     patch_fatfs_sd_quiesce(domain_bsp)
+    if sd_sync_profile_requested():
+        sd_sync_profile_patch().apply(domain_bsp)
+    sd_sync_profile_patch().apply_data_sync(domain_bsp)
     verify_fatfs_exfat_configuration(domain_bsp)
+
+
+def sd_sync_profile_patch():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import patch_sd_sync_profile
+    return patch_sd_sync_profile
+
+
+def sd_sync_profile_requested() -> bool:
+    option = os.environ.get("MULTITINI_SD_SYNC_PROFILE", "0")
+    if option not in ("0", "1"):
+        raise ValueError("MULTITINI_SD_SYNC_PROFILE must be 0 or 1")
+    return option == "1"
 
 
 def mark_xilffs_ready(xpfm: Path) -> None:
     (xpfm.parent / XILFFS_READY_STAMP).write_text(
         XILFFS_READY_DESCRIPTION, encoding="utf-8")
+    patch = sd_sync_profile_patch()
+    (xpfm.parent / patch.DATA_STAMP).write_text(patch.DATA_DESCRIPTION, encoding="utf-8")
+    if sd_sync_profile_requested():
+        (xpfm.parent / patch.STAMP).write_text(patch.DESCRIPTION, encoding="utf-8")
+
+
+def validate_reused_sd_sync_profile(xpfm: Path) -> None:
+    patch = sd_sync_profile_patch()
+    stamp = require(xpfm.parent / patch.DATA_STAMP, "CPU0 FatFs data sync and SD durability check")
+    if stamp.read_text(encoding="utf-8") != patch.DATA_DESCRIPTION:
+        raise RuntimeError(f"Reused platform lacks the required journal data sync: {stamp}")
+    profile = xpfm.parent / patch.STAMP
+    if sd_sync_profile_requested():
+        require(profile, "instrumented CPU0 FatFs and SD driver")
+        if profile.read_text(encoding="utf-8") != patch.DESCRIPTION:
+            raise RuntimeError(f"Reused platform lacks required SD sync profiling ABI: {profile}")
+    elif profile.exists():
+        raise RuntimeError(f"Production firmware requires a BSP built without SD profiling: {profile}")
+
+
+def verify_sd_sync_symbols(paths: list[Path], *, application: bool) -> None:
+    """Check the actual CPU0 archives or ELF, including weak references."""
+    nm = arm_objcopy().with_name("arm-none-eabi-nm.exe")
+    listing = subprocess.check_output([str(nm), "-g", *map(str, paths)], text=True)
+    symbols = {fields[-1]: fields[-2] for line in listing.splitlines()
+               if len(fields := line.split()) >= 2}
+    required = {"mt_fatfs_sync_data": "T",
+                "mt_smartport_durable_write_active": "T" if application else "w"}
+    probes = {"multitini_fatfs_profile_abi", "multitini_sdps_profile_abi",
+              "multitini_sdps_command_profile_abi", "multitini_sd_profile_event"}
+    if application:
+        probes.update(("mt_sd_storage_write_profile", "iigs_content_service_write_profile_start",
+                       "iigs_content_service_write_profile_stop", "iigs_content_service_write_profile_get"))
+        required["mt_sd_file_overwrite_journal_data"] = "T"
+    if sd_sync_profile_requested():
+        required.update(dict.fromkeys(probes, "T"))
+        if not application:
+            required["multitini_sd_profile_event"] = "w"
+    elif unexpected := probes.intersection(symbols):
+        raise RuntimeError(f"Production build contains SD profiler symbols: {sorted(unexpected)}")
+    for name, kind in required.items():
+        if symbols.get(name) != kind:
+            raise RuntimeError(f"Expected {kind} {name} in CPU0 build: {paths}")
 
 
 def validate_reused_xilffs(xpfm: Path) -> None:
@@ -711,6 +770,11 @@ def configure_amp_application(component: str, secondary: bool) -> None:
         text += '\nlist(APPEND USER_COMPILE_OPTIONS " -mfpu=neon")\n'
     if 'list(APPEND USER_LINK_LIBRARIES "m")' not in text:
         text += '\nlist(APPEND USER_LINK_LIBRARIES "m")\n'
+    if component == APP_NAME and not secondary:
+        profile_definition = 'list(APPEND USER_COMPILE_DEFINITIONS MT_SD_SYNC_PROFILE=1)\n'
+        text = text.replace(profile_definition, "")
+        if sd_sync_profile_requested():
+            text += profile_definition
     config.write_text(text, encoding="utf-8")
     lscript = require(directory / "lscript.ld", "Vitis linker script")
     text = lscript.read_text(encoding="utf-8")
@@ -820,7 +884,8 @@ def embed_cpu1(application: object) -> Path:
 def capture_build_inputs(xpfm: Path) -> dict:
     """Freeze rebuildable application inputs before either CPU is compiled."""
     suffixes = {".c", ".h", ".cpp", ".hpp", ".S", ".s", ".ld", ".cmake", ".inc", ".i", ".txt"}
-    paths = {Path(__file__).resolve()}
+    paths = {Path(__file__).resolve(), ROOT / "scripts/patch_sd_sync_profile.py",
+             ROOT / "scripts/patch_sd_durable.py"}
     if CPU1_BASELINE:
         paths.update(ROOT / "scripts" / name for name in
                      ("package_cpu1_video_test.py", "package_firmware_release.py"))
@@ -837,6 +902,7 @@ def capture_build_inputs(xpfm: Path) -> dict:
         for path in sorted(platform.rglob("*")) if path.is_file()}
     return {"schema": 1, "captured_utc": datetime.now(timezone.utc).isoformat(),
             "files": files, "platform_path": str(platform),
+            "smartport_write_profile": sd_sync_profile_requested(),
             "platform_files": platform_files,
             "xsa": {"path": str(XSA.resolve()),
                     "sha256": hashlib.sha256(XSA.read_bytes()).hexdigest()}}
@@ -916,6 +982,7 @@ def verify_build_inputs(record: dict, apps=None) -> dict:
 
 def verify_embedded_cpu1(binary: Path, build_inputs: dict) -> None:
     elf = WORKSPACE / APP_NAME / "build" / f"{APP_NAME}.elf"
+    verify_sd_sync_symbols([elf], application=True)
     validate_elf_memory(elf, 0x00100000, CPU1_ENTRY - 0x00100000)
     extracted = WORKSPACE / APP_NAME / "build" / "verified_video_core1.bin"
     subprocess.run([str(arm_objcopy()), "--dump-section",
@@ -942,6 +1009,7 @@ def main() -> int:
         if REUSE_XPFM:
             xpfm = require(Path(REUSE_XPFM), "reused exported platform")
             validate_reused_xilffs(xpfm)
+            validate_reused_sd_sync_profile(xpfm)
             validate_reused_cpu1(xpfm)
             client.add_platform_repos(platform=str(xpfm.parent))
             print(f"Reusing exported platform: {xpfm}")
@@ -964,6 +1032,8 @@ def main() -> int:
             (xpfm.parent / CPU1_READY_STAMP).write_text(
                 CPU1_READY_DESCRIPTION, encoding="utf-8")
 
+        cpu0_lib = xpfm.parent / "sw" / DOMAIN_NAME / "lib"
+        verify_sd_sync_symbols([cpu0_lib / "libxilffs.a", cpu0_lib / "libxil.a"], application=False)
         if os.environ.get("MULTITINI_PLATFORM_ONLY") == "1":
             print(f"Vitis CPU0/CPU1 platform build completed: {xpfm}")
             return 0

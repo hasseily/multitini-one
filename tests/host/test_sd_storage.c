@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "sd_storage.h"
+#if MT_SD_SYNC_PROFILE
+#include "sd_bsp_profile.h"
+#endif
 #include "supervisor_settings.h"
 
 #include <assert.h>
@@ -8,6 +11,20 @@
 #include <string.h>
 
 #include "ff.h"
+#ifdef MT_TEST_SD_IDENTITY
+#include "diskio.h"
+static FATFS *fake_fs;
+static unsigned fake_fs_type;
+static uint8_t created, modified, cid;
+static uint32_t first_cluster=2;
+static bool short_valid_length;
+int disk_ioctl(unsigned drive,unsigned cmd,void *dst)
+{
+    assert(drive==0 && cmd==MMC_GET_CID);
+    memset(dst,cid,16);
+    return RES_OK;
+}
+#endif
 
 static FRESULT mount_status;
 static FRESULT unmount_status;
@@ -15,6 +32,9 @@ static FRESULT open_status;
 static FRESULT read_status;
 static FRESULT write_status;
 static FRESULT sync_status;
+#if MT_SD_SYNC_PROFILE
+static bool emit_sync_events;
+#endif
 static FRESULT close_status;
 static FRESULT unlink_status;
 static FRESULT seek_status;
@@ -29,11 +49,12 @@ static unsigned attribute_calls;
 static BYTE last_attributes, last_attribute_mask;
 static unsigned unmount_calls;
 static unsigned open_calls;
+static unsigned open_failure_call;
 static unsigned read_calls;
 static unsigned read_failure_call;
 static UINT largest_read_request;
 static unsigned write_calls;
-static unsigned sync_calls;
+static unsigned sync_calls, data_sync_calls;
 static unsigned close_calls;
 static unsigned unlink_calls;
 static unsigned dir_close_calls;
@@ -83,6 +104,10 @@ FRESULT f_mount(FATFS *file_system, const char *path, BYTE option)
     backend_registered = mount_status == FR_OK;
     file_system->n_fatent = 0x100002;
     file_system->csize = 64;
+#ifdef MT_TEST_SD_IDENTITY
+    fake_fs=file_system;
+    file_system->fs_type=fake_fs_type;
+#endif
     return mount_status;
 }
 
@@ -98,9 +123,17 @@ FRESULT f_open(FIL *file, const char *path, BYTE mode)
     assert(path != NULL);
     assert(backend_registered);
     ++open_calls;
+    if (open_failure_call != 0U && open_calls == open_failure_call) return FR_DISK_ERR;
     file->placeholder = 0U;
     file->kind = path_kind(path);
     file->mode = mode;
+#ifdef MT_TEST_SD_IDENTITY
+    file->obj.sclust=first_cluster;
+    file->dir_ptr[13]=created;
+    file->dir_ptr[22]=modified;
+    fake_fs->dirbuf[20]=created;
+    fake_fs->dirbuf[12]=modified;
+#endif
     if (open_status != FR_OK) return open_status;
     if ((mode & FA_CREATE_NEW) != 0U &&
         ((file->kind == 1U && target_exists) || (file->kind == 2U && journal_exists))) return FR_EXIST;
@@ -123,6 +156,12 @@ FRESULT f_open(FIL *file, const char *path, BYTE mode)
             journal_exists = true; journal_size = 0U;
         }
     }
+#ifdef MT_TEST_SD_IDENTITY
+    uint64_t valid_length=f_size(file);
+    if(short_valid_length && valid_length) --valid_length;
+    for (unsigned i=0;i<8U;++i)
+        fake_fs->dirbuf[40U+i]=(uint8_t)(valid_length>>(8U*i));
+#endif
     return FR_OK;
 }
 
@@ -198,8 +237,42 @@ FRESULT f_sync(FIL *file)
 {
     assert(file != NULL);
     ++sync_calls;
+#if MT_SD_SYNC_PROFILE
+    if (emit_sync_events) {
+        multitini_sd_profile_event(MT_SD_BSP_DISK_READ,1,2);
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,1,2);
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,0,2);
+        multitini_sd_profile_event(MT_SD_BSP_READ_WAIT,1,2);
+        multitini_sd_profile_event(MT_SD_BSP_READ_WAIT,0,2);
+        multitini_sd_profile_event(MT_SD_BSP_DISK_READ,0,2);
+        multitini_sd_profile_event(MT_SD_BSP_DIR_WRITE,1,1);
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,1,1);
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,0,1);
+        multitini_sd_profile_event(MT_SD_BSP_WRITE_WAIT,1,1);
+        multitini_sd_profile_event(MT_SD_BSP_WRITE_WAIT,0,1);
+        multitini_sd_profile_event(MT_SD_BSP_DIR_WRITE,0,1);
+        multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,1,3);
+        /* A command timeout before the transfer-completion check. */
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,1,3);
+        multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,0,3);
+        multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,0,3);
+        multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,1,0);
+        multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,0,0);
+    }
+#endif
     if (sync_failure_call != 0U && sync_calls == sync_failure_call)
         return FR_DISK_ERR;
+    return sync_status;
+}
+
+FRESULT mt_fatfs_sync_data(FIL *file)
+{
+    assert(file != NULL);
+    ++data_sync_calls;
+#if MT_SD_SYNC_PROFILE
+    multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,1,0);
+    multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,0,0);
+#endif
     return sync_status;
 }
 
@@ -321,11 +394,13 @@ static void reset_fake(void)
     mount_calls = 0U;
     unmount_calls = 0U;
     open_calls = 0U;
+    open_failure_call = 0U;
     read_calls = 0U;
     read_failure_call = 0U;
     largest_read_request = 0U;
     write_calls = 0U;
     sync_calls = 0U;
+    data_sync_calls = 0U;
     close_calls = 0U;
     unlink_calls = 0U;
     dir_close_calls = 0U;
@@ -517,7 +592,7 @@ static void test_prefix_reads(void)
 
 static void test_managed_files(void)
 {
-    mt_sd_file_t *file, *other, *files[16];
+    mt_sd_file_t *file, *other, *files[24];
     mt_sd_result_t value;
     uint8_t data[16];
     const char *modes[] = {"r", "rb", "r+", "rb+", "r+b", "w", "wb", "w+", "wb+", "w+b",
@@ -599,10 +674,10 @@ static void test_managed_files(void)
     rename_status = FR_OK; unlink_status = FR_DISK_ERR;
     assert(mt_sd_file_remove(JOURNAL_TARGET).status == MT_SD_UNLINK_FAILED);
     unlink_status = FR_OK;
-    for (index = 0U; index < 16U; ++index)
+    for (index = 0U; index < 24U; ++index)
         assert(mt_sd_file_open(JOURNAL_TARGET, "rb", &files[index]).status == MT_SD_OK);
     assert(mt_sd_file_open(JOURNAL_TARGET, "rb", &file).status == MT_SD_FILE_LIMIT);
-    for (index = 0U; index < 16U; ++index) assert(mt_sd_file_close(files[index]).status == MT_SD_OK);
+    for (index = 0U; index < 24U; ++index) assert(mt_sd_file_close(files[index]).status == MT_SD_OK);
     assert(mt_sd_storage_unmount().status == MT_SD_OK);
 }
 
@@ -653,8 +728,11 @@ static void test_capture_file_creation(void)
     write_status=FR_OK;seek_status=FR_DISK_ERR;
     assert(mt_sd_file_write_buffered(file,"PNG",3U).status == MT_SD_SEEK_FAILED);
     seek_status=FR_OK;sync_status=FR_DISK_ERR;
+    assert(mt_sd_file_close_retryable(file).status == MT_SD_SYNC_FAILED);
+    assert(mt_sd_file_tell(file) == 2 && sync_calls == 1U);
+    assert(mt_sd_storage_external_acquire().status == MT_SD_FILE_BUSY);
     assert(mt_sd_file_close(file).status == MT_SD_SYNC_FAILED);
-    assert(mt_sd_file_tell(file) < 0 && sync_calls == 1U);
+    assert(mt_sd_file_tell(file) < 0 && sync_calls == 2U);
 }
 
 static void test_uci_storage(void)
@@ -949,8 +1027,218 @@ static void test_volume_capacity(void)
     assert(mt_sd_storage_capacity("0:/", &bytes).status == MT_SD_MOUNT_FAILED && !bytes);
     mount_status = FR_OK;
 }
+#if MT_SD_SYNC_PROFILE
+static uint64_t write_profile_clock(void *ctx)
+{
+    uint64_t *clock=ctx;
+    *clock+=UINT64_C(1)<<32;
+    return *clock;
+}
+
+static void assert_sync_detail(const mt_sd_sync_detail_t *detail,uint64_t count)
+{
+    const uint64_t step=UINT64_C(1)<<32;
+    const uint64_t sectors[MT_SD_SYNC_IO_COUNT] = {
+        [MT_SD_SYNC_DISK_READ]=2, [MT_SD_SYNC_DIR_WRITE]=1, [MT_SD_SYNC_OTHER_WRITE]=3
+    };
+    for (unsigned i=0;i<MT_SD_SYNC_IO_COUNT;++i) {
+        const mt_sd_sync_io_t *io=&detail->io[i];
+        const bool waited=i==MT_SD_SYNC_DIR_WRITE || i==MT_SD_SYNC_DISK_READ;
+        const bool command=i!=MT_SD_SYNC_CTRL_SYNC;
+        assert(io->calls==count && io->sectors==count*sectors[i]);
+        assert(io->ticks==count*(1U + (command ? 2U : 0U) + (waited ? 2U : 0U))*step);
+        assert(io->wait_calls==(waited ? count : 0));
+        assert(io->wait_ticks==io->wait_calls*step);
+        assert(io->cmd_calls==(command ? count : 0));
+        assert(io->cmd_ticks==io->cmd_calls*step);
+    }
+}
+
+static void test_sync_detail(void)
+{
+    reset_fake();
+    mt_sd_write_profile_t p={0};
+    uint64_t timer=0;
+    uint8_t data[16]={0};
+    mt_sd_file_t *handle=NULL;
+    emit_sync_events=true;
+    mt_sd_storage_write_profile(&p,write_profile_clock,&timer);
+    /* The BSP also reports ordinary writes outside f_sync. They must not
+     * sample the timer or be charged to any selected filesystem sync. */
+    multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,1,5);
+    multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,0,5);
+    assert(timer==0);
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof data).status==MT_SD_OK);
+    assert_sync_detail(&p.temp_detail,1);
+    assert_sync_detail(&p.journal_detail,1);
+    assert_sync_detail(&p.image_detail,0);
+    assert(mt_sd_file_open(JOURNAL_TARGET,"r+b",&handle).status==MT_SD_OK);
+    assert(mt_sd_file_sync(handle).status==MT_SD_OK);
+    assert_sync_detail(&p.image_detail,1);
+    sync_status=FR_DISK_ERR;
+    assert(mt_sd_file_write_journal(handle,data,sizeof data).status==MT_SD_SYNC_FAILED);
+    assert(p.journal_sync.calls==2);
+    assert_sync_detail(&p.journal_detail,2);
+    const uint64_t step=UINT64_C(1)<<32;
+    assert(p.temp_sync.ticks==19U*step && p.image_sync.ticks==19U*step && p.journal_sync.ticks==38U*step);
+    mt_sd_storage_write_profile(NULL,NULL,NULL);
+    const uint64_t stopped=timer;
+    sync_status=FR_OK;
+    assert(mt_sd_file_sync(handle).status==MT_SD_OK);
+    assert(mt_sd_file_close(handle).status==MT_SD_OK);
+    assert(timer==stopped);
+    assert_sync_detail(&p.image_detail,1);
+    emit_sync_events=false;
+}
+
+#endif
+
+static void test_journal_data_overwrite(void)
+{
+    reset_fake();
+    mt_sd_file_t *file;
+#if MT_SD_SYNC_PROFILE
+    mt_sd_write_profile_t p={0};
+    uint64_t clock=0;
+    mt_sd_storage_write_profile(&p,write_profile_clock,&clock);
+#endif
+    uint8_t record[1024];
+    memset(record,0xa5,sizeof record);
+    journal_exists=true;
+    journal_size=4096;
+    assert(mt_sd_file_open(JOURNAL_PATH,"r+b",&file).status==MT_SD_OK);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,3072,record,sizeof record).status==MT_SD_INVALID_ARGUMENT);
+    mt_sd_file_mark_journal(file);
+    assert(mt_sd_file_overwrite_journal_data(file,4097,3072,record,sizeof record).status==MT_SD_SIZE_MISMATCH);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,4096,record,sizeof record).status==MT_SD_INVALID_ARGUMENT);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,1,record,sizeof record).status==MT_SD_INVALID_ARGUMENT);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,0,record,17).status==MT_SD_INVALID_ARGUMENT);
+    assert(write_calls==0 && sync_calls==0 && data_sync_calls==0);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,3072,record,sizeof record).status==MT_SD_OK);
+    assert(journal_size==4096 && !memcmp(journal_data+3072,record,sizeof record));
+    assert(data_sync_calls==1 && sync_calls==0);
+#if MT_SD_SYNC_PROFILE
+    assert(p.journal_write.calls==1 && p.journal_sync.calls==1);
+    assert(p.journal_detail.io[MT_SD_SYNC_CTRL_SYNC].calls==1 && p.journal_detail.io[MT_SD_SYNC_DIR_WRITE].calls==0);
+#endif
+    short_write=true;
+    assert(mt_sd_file_overwrite_journal_data(file,4096,2048,record,sizeof record).status==MT_SD_WRITE_FAILED);
+    assert(data_sync_calls==1);
+    short_write=false;
+    sync_status=FR_DISK_ERR;
+    assert(mt_sd_file_overwrite_journal_data(file,4096,2048,record,sizeof record).status==MT_SD_SYNC_FAILED);
+    assert(data_sync_calls==2 && sync_calls==0);
+#if MT_SD_SYNC_PROFILE
+    assert(p.journal_sync.calls==2);
+    mt_sd_storage_write_profile(NULL,NULL,NULL);
+#endif
+    sync_status=FR_OK;
+    assert(mt_sd_file_close_retryable(file).status==MT_SD_OK && sync_calls==1);
+    assert(mt_sd_file_open(JOURNAL_PATH,"rb",&file).status==MT_SD_OK);
+    mt_sd_file_mark_journal(file);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,2048,record,sizeof record).status==MT_SD_INVALID_ARGUMENT);
+    assert(mt_sd_file_close(file).status==MT_SD_OK);
+#ifdef MT_TEST_SD_IDENTITY
+    /* FatFs presents DataLength for an exFAT stream even when its
+     * ValidDataLength is shorter. A partial allocation is ineligible. */
+    fake_fs->fs_type=FS_EXFAT;
+    short_valid_length=true;
+    assert(mt_sd_file_open(JOURNAL_PATH,"r+b",&file).status==MT_SD_OK);
+    mt_sd_file_mark_journal(file);
+    assert(mt_sd_file_overwrite_journal_data(file,4096,2048,record,sizeof record).status==MT_SD_SIZE_MISMATCH);
+    assert(data_sync_calls==2);
+    assert(mt_sd_file_close(file).status==MT_SD_OK);
+    short_valid_length=false;
+#endif
+}
+#if MT_SD_SYNC_PROFILE
+static void test_write_profile(void)
+{
+    reset_fake();
+    mt_sd_write_profile_t p={0};
+    uint64_t timer=0;
+    uint8_t data[32]={0},readback[sizeof(data)];
+    mt_sd_file_t *handle=NULL;
+    bool found=false;
+    mt_sd_storage_write_profile(&p,write_profile_clock,&timer);
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof(data)).status==MT_SD_OK);
+    assert(mt_sd_storage_read_file_optional_exact(JOURNAL_TARGET,readback,sizeof(data),&found).status==MT_SD_OK && found);
+    assert(mt_sd_file_open(JOURNAL_TARGET,"r+b",&handle).status==MT_SD_OK);
+    assert(mt_sd_file_write(handle,data,sizeof(data)).status==MT_SD_OK);
+    assert(mt_sd_file_close(handle).status==MT_SD_OK);
+    assert(mt_sd_file_remove(JOURNAL_TARGET).status==MT_SD_OK);
+    const mt_sd_profile_sample_t samples[]={p.temp_write,p.temp_sync,p.journal_write,p.journal_sync,
+        p.temp_unlink,p.journal_read,p.image_write,p.image_sync,p.journal_unlink};
+    for(unsigned i=0;i<sizeof(samples)/sizeof(samples[0]);++i)
+        assert(samples[i].calls==1 && samples[i].ticks==(UINT64_C(1)<<32));
+    assert(timer==(UINT64_C(18)<<32));
+    sync_status=FR_DISK_ERR;
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof(data)).status==MT_SD_SYNC_FAILED);
+    assert(p.temp_write.calls==2 && p.temp_sync.calls==2 && p.journal_write.calls==1 && p.temp_unlink.calls==1);
+    sync_status=FR_OK;
+    open_failure_call=open_calls+1U;
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof(data)).status==MT_SD_OPEN_FAILED);
+    assert(p.temp_write.calls==3 && p.temp_sync.calls==2);
+    open_failure_call=open_calls+2U;
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof(data)).status==MT_SD_OPEN_FAILED);
+    assert(p.temp_write.calls==4 && p.journal_write.calls==2 && p.journal_sync.calls==1);
+    assert(mt_sd_file_open(JOURNAL_PATH,"rb",&handle).status==MT_SD_OK);
+    const unsigned before_unlink=unlink_calls;
+    assert(mt_sd_file_remove(JOURNAL_PATH).status==MT_SD_FILE_BUSY);
+    assert(p.journal_unlink.calls==2 && unlink_calls==before_unlink);
+    assert(mt_sd_file_close(handle).status==MT_SD_OK);
+    mt_sd_storage_write_profile(NULL,NULL,NULL);
+    const uint64_t stopped=timer;
+    sync_status=FR_OK;
+    assert(mt_sd_storage_journal_replace(JOURNAL_TARGET,JOURNAL_PATH,data,sizeof(data)).status==MT_SD_OK);
+    assert(timer==stopped && p.temp_write.calls==4);
+    memset(&p,0,sizeof p);
+    assert(mt_sd_file_open(JOURNAL_TARGET,"rb+",&handle).status==MT_SD_OK);
+    mt_sd_storage_write_profile(&p,write_profile_clock,&timer);
+    assert(mt_sd_file_write_journal(handle,data,sizeof data).status==MT_SD_OK);
+    assert(p.journal_write.calls==1 && p.journal_sync.calls==1);
+    assert(p.image_write.calls==0 && p.image_sync.calls==0);
+    assert(mt_sd_file_write_buffered(handle,data,sizeof data).status==MT_SD_OK);
+    assert(p.image_write.calls==1 && p.image_sync.calls==0);
+    assert(mt_sd_file_sync(handle).status==MT_SD_OK && p.image_sync.calls==1);
+    mt_sd_storage_write_profile(NULL,NULL,NULL);
+    assert(mt_sd_file_close_retryable(handle).status==MT_SD_OK);
+}
+#endif
+#ifdef MT_TEST_SD_IDENTITY
+static void identity(uint8_t out[24])
+{
+    mt_sd_file_t *file;
+    assert(mt_sd_file_open(JOURNAL_TARGET,"rb+",&file).status==MT_SD_OK);
+    assert(mt_sd_file_identity(file,out));
+    assert(mt_sd_file_close(file).status==MT_SD_OK);
+}
+static void test_image_identity(void)
+{
+    for(unsigned format=3;format<=FS_EXFAT;++format) {
+        reset_fake();
+        fake_fs_type=format;
+        uint8_t first[24], current[24];
+        cid=1; first_cluster=2; created=0; modified=0;
+        identity(first);
+        ++modified; identity(current); assert(!memcmp(current,first,24));
+        ++created; identity(current); assert(memcmp(current,first,24));
+        --created; ++first_cluster; identity(current); assert(memcmp(current,first,24));
+        --first_cluster; ++cid; identity(current); assert(memcmp(current,first,24));
+        assert(mt_sd_storage_unmount().status==MT_SD_OK);
+    }
+}
+#endif
 int main(void)
 {
+#ifdef MT_TEST_SD_IDENTITY
+    test_image_identity();
+#endif
+#if MT_SD_SYNC_PROFILE
+    test_write_profile();
+    test_sync_detail();
+#endif
+    test_journal_data_overwrite();
     test_unmount_lifecycle();
     test_capture_file_creation();
     test_volume_capacity();

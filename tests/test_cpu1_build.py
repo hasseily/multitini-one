@@ -79,6 +79,21 @@ class Cpu1BuildTests(unittest.TestCase):
         self.assertIn("USER_COMPILE_OPTIMIZATION_LEVEL -O2",
                       (directory / "UserConfig.cmake").read_text())
 
+    def test_profile_define_only_in_opted_in_cpu0_application(self):
+        directory = self.fixture()
+        config = directory / "UserConfig.cmake"
+        define = "MT_SD_SYNC_PROFILE=1"
+        with patch.dict(os.environ, {"MULTITINI_SD_SYNC_PROFILE": "1"}):
+            self.builder.configure_amp_application("worker", True)
+            self.assertNotIn(define, config.read_text())
+            self.builder.APP_NAME = "worker"
+            self.builder.configure_amp_application("worker", False)
+            self.builder.configure_amp_application("worker", False)
+            self.assertEqual(config.read_text().count(define), 1)
+        with patch.dict(os.environ, {"MULTITINI_SD_SYNC_PROFILE": "0"}):
+            self.builder.configure_amp_application("worker", False)
+            self.assertNotIn(define, config.read_text())
+
     def test_cpu1_bsp_configures_amp_before_regeneration(self):
         calls = []
         class Domain:
@@ -118,6 +133,8 @@ class Cpu1BuildTests(unittest.TestCase):
         script = Path(self.builder.__file__)
         script.parent.mkdir()
         script.write_text("fixture build script")
+        for name in ("patch_sd_sync_profile.py", "patch_sd_durable.py"):
+            (script.parent / name).write_text("fixture BSP patch")
         source = self.root / "firmware/module.c"
         source.parent.mkdir()
         source.write_text('#include "module.h"\n')

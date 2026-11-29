@@ -7,6 +7,11 @@
 typedef unsigned int UINT;
 typedef uint8_t BYTE;
 typedef uint64_t FSIZE_t;
+#define FF_USE_LFN 1
+#ifdef MT_TEST_SD_IDENTITY
+#define FF_FS_EXFAT 1
+#define FS_EXFAT 4
+#endif
 
 typedef enum {
     FR_OK = 0,
@@ -24,12 +29,17 @@ typedef struct {
     unsigned placeholder;
     uint32_t n_fatent;
     unsigned csize;
+    uint32_t volbase;
+    unsigned fs_type;
+    BYTE dirbuf[64];
 } FATFS;
 
 typedef struct {
     unsigned placeholder;
     unsigned kind;
     BYTE mode;
+    struct { uint32_t sclust; } obj;
+    BYTE dir_ptr[32];
 } FIL;
 
 typedef struct {
@@ -41,6 +51,7 @@ typedef struct {
     uint16_t fdate,ftime;
     BYTE fattrib;
     char fname[256];
+    char altname[13];
 } FILINFO;
 
 #define FA_READ UINT32_C(0x01)

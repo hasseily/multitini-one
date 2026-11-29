@@ -57,10 +57,10 @@ static unsigned bench_reports;
 static unsigned bench_input_releases,bench_display_restarts;
 static void usb_hid_service_set_core_ready(bool ready) { if(!ready)++bench_input_releases; }
 static void amiga_display_guest_restarted(void) { ++bench_display_restarts; }
-static uint64_t amiga_bench_ticks(void *context) { assert(context==NULL);return 42U; }
+static uint64_t profile_timer_ticks(void *context) { assert(context==NULL);return 42U; }
 int amiga_content_service_profile_start(uint64_t (*timer)(void *),void *context)
 {
-    assert(timer==amiga_bench_ticks && context==NULL && !ide_profile.running);
+    assert(timer==profile_timer_ticks && context==NULL && !ide_profile.running);
     assert(profile_start_messages>profile_starts);++profile_starts;
     if(profile_start_fails)return -1;
     memset(&ide_profile,0,sizeof(ide_profile));
@@ -72,7 +72,7 @@ void amiga_content_service_profile_stop(void)
 void amiga_content_service_profile_snapshot(mt_amiga_ide_profile_t *out) { *out=ide_profile; }
 int amiga_content_service_ide_bench(unsigned iterations,uint64_t (*timer)(void *),void *context,mt_amiga_ide_bench_t *out)
 {
-    assert(timer==amiga_bench_ticks && context==NULL);++benches;last_iterations=iterations;
+    assert(timer==profile_timer_ticks && context==NULL);++benches;last_iterations=iterations;
     memset(out,0,sizeof(*out));out->bytes_per_leg=UINT32_C(131072);
     const uint64_t counts=(uint64_t)(COUNTS_PER_SECOND);
     out->ticks[0][0]=counts;out->ticks[0][1]=counts*2U;out->ticks[1][0]=counts*4U;
@@ -217,10 +217,10 @@ static void profile_cli_tests(void)
     assert(strstr(profile_output,"poll_unbracketed_intervals ticks=0 us=0 count=4294967297")!=NULL);
     assert(strstr(profile_output,"no-zero intervals are unbracketed, not zero delay")!=NULL);
     assert(strstr(profile_output,"unavailable on this core; ARM-only capture")!=NULL);
-    assert(amiga_profile_microseconds(0U)==0U && amiga_profile_microseconds(frequency)==1000000U &&
-           amiga_profile_microseconds(UINT64_MAX)==UINT64_C(55340230616261966));
-    char decimal[21];assert(strcmp(amiga_profile_decimal(decimal,UINT64_MAX),"18446744073709551615")==0);
-    assert(strcmp(amiga_profile_decimal(decimal,0U),"0")==0);
+    assert(profile_microseconds(0U)==0U && profile_microseconds(frequency)==1000000U &&
+           profile_microseconds(UINT64_MAX)==UINT64_C(55340230616261966));
+    char decimal[21];assert(strcmp(profile_decimal(decimal,UINT64_MAX),"18446744073709551615")==0);
+    assert(strcmp(profile_decimal(decimal,0U),"0")==0);
     profile_output_length=0U;profile_output[0]='\0';
     ide_profile.native_available=true;ide_profile.native_valid=true;ide_profile.native_result=MT_LINK_OK;
     ide_profile.native.sequence=42U;ide_profile.native.status=7U;ide_profile.native.service_hz=MT_AMIGA_DIAG_SERVICE_HZ;
