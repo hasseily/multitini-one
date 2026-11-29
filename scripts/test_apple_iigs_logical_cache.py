@@ -53,10 +53,10 @@ def main() -> int:
     before=hashes();original=adapter.read_text(encoding='utf-8')
     variants=[('production',original,None)]
     if not args.skip_negative_controls:
-        vector=replace_once(original,'wire l0_hit=cpu_valid && cpu_vector_n && (|l0_match) &&','wire l0_hit=cpu_valid && (|l0_match) &&')
+        vector=replace_once(original,'wire l0_hit=cpu_read_cycle && cpu_vector_n &&','wire l0_hit=cpu_read_cycle &&')
         config=replace_once(original,' || config_commit ||\n',' ||\n')
         config=replace_once(config,' && !config_commit;',';')
-        valid=replace_once(original,'wire l0_hit=cpu_valid && cpu_vector_n &&','wire l0_hit=cpu_vector_n &&')
+        valid=replace_once(original,'wire l0_hit=cpu_read_cycle && cpu_vector_n &&','wire l0_hit=cpu_vector_n &&')
         stale=replace_once(original,'l0_valid[line]<=0;','l0_valid[line]<=l0_valid[line];')
         evict=replace_once(original,'l0_tags[line][5:0]==cpu_logical_addr[11:6]',"1'b1")
         variants += [('missing-ram-write-invalidate',stale,'Mapping data addr001000 vector1 actual44 expected71'),
