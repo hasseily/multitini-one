@@ -93,8 +93,6 @@ module multitini_c64_content_loader (
     logic [8:0] chip_count;
     logic first_chip_16k;
     logic [21:0] crt_store_offset;
-    logic [255:0] low_bank_seen;
-    logic [255:0] high_bank_seen;
 
     localparam logic [8*16-1:0] CRT_MAGIC = "C64 CARTRIDGE   ";
     localparam logic [8*4-1:0] CHIP_MAGIC = "CHIP";
@@ -528,8 +526,6 @@ module multitini_c64_content_loader (
             chip_count            <= 9'd0;
             first_chip_16k        <= 1'b0;
             crt_store_offset      <= 22'd0;
-            low_bank_seen         <= 256'd0;
-            high_bank_seen        <= 256'd0;
             active                <= 1'b0;
             error                 <= 1'b0;
         end else begin
@@ -711,8 +707,6 @@ module multitini_c64_content_loader (
                             chip_count <= 9'd0;
                             first_chip_16k <= 1'b0;
                             crt_store_offset <= 22'd0;
-                            low_bank_seen <= 256'd0;
-                            high_bank_seen <= 256'd0;
                         end else begin
                             state <= STATE_IDLE;
                             active <= 1'b0;
@@ -827,11 +821,11 @@ module multitini_c64_content_loader (
                                             final_chip_address,
                                             final_image_size, cart_exrom,
                                             cart_game) &&
-                                        !(final_chip_address == 16'h8000 ?
-                                          low_bank_seen[chip_bank] :
-                                          high_bank_seen[chip_bank]) &&
-                                        !(final_image_size == 16'h4000 &&
-                                          high_bank_seen[chip_bank]);
+                                        // Each profile fixes bank and ROM half by
+                                        // packet index. Only a split bank zero can
+                                        // overlap: a 16 KiB first packet fills both
+                                        // halves, so no later packet may use bank 0.
+                                        !(first_chip_16k && chip_bank == 0);
                                     if (byte_good && chip_header_good) begin
                                         cart_bank_hi <=
                                             final_chip_address != 16'h8000;
@@ -843,12 +837,6 @@ module multitini_c64_content_loader (
                                         cart_bank_wr <= 1'b1;
                                         crt_store_offset <=
                                             aligned_store_offset;
-                                        if (final_chip_address == 16'h8000)
-                                            low_bank_seen[chip_bank] <= 1'b1;
-                                        else
-                                            high_bank_seen[chip_bank] <= 1'b1;
-                                        if (final_image_size == 16'h4000)
-                                            high_bank_seen[chip_bank] <= 1'b1;
                                         chip_bytes_remaining <=
                                             final_image_size;
                                         if (chip_count == 0)

@@ -1,0 +1,128 @@
+diff --git a/c64_turbo_exact_lane.sv b/c64_turbo_exact_lane.sv
+--- a/c64_turbo_exact_lane.sv
++++ b/c64_turbo_exact_lane.sv
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ `timescale 1ns/1ps
+ module c64_turbo_exact_lane #(parameter EXTERNAL=0)(
+-     input wire [31:0] test_config, input wire allow_high,
++     input wire [31:0] test_config, input wire allow_high, inject_ram, inject_colour,
+      input wire clk,fastclk,reset_n,pause,memory_wait,ntsc,irq_n,nmi_n,
+      input wire [1:0] bios, input wire rom_we,loader_we,
+      input wire [13:0] rom_addr,input wire [7:0] rom_data,loader_data,
+@@ -96,14 +96,16 @@
+         .rom_q(rom_q), .char_q(char_q), .colour_q(colour_q),
+         .loader_we(loader_we || uci_ram_write), .loader_addr(uci_ram_write?uci_ram_address:loader_addr),
+         .loader_data(uci_ram_write?uci_ram_data:loader_data),
+-        .machine_ce(ram_ce), .machine_we(ram_we),
++        .machine_ce(inject_ram || ram_ce), .machine_we(inject_ram || ram_we),
+         .machine_store(1'b1),
+-        .machine_addr(ram_addr), .machine_data(ram_data),
++        .machine_addr(inject_ram ? 16'h31c0 : ram_addr),
++        .machine_data(inject_ram ? 8'h3c : ram_data),
+         .machine_q(ram_q),
+         .peek_request(uci_buffer_owned?uci_peek_request:1'b0), .machine_paused(1'b0),
+         .peek_addr(uci_buffer_owned?uci_peek_address:peek_address), .peek_valid(), .peek_data(),
+-        .native_colour_addr(ext_color_addr), .native_colour_we(ext_color_we),
+-        .native_colour_data(ext_color_do), .native_colour_q(ext_color_di),
++        .native_colour_addr(inject_colour ? 10'h0c0 : ext_color_addr),
++        .native_colour_we(inject_colour || ext_color_we),
++        .native_colour_data(inject_colour ? 4'h3 : ext_color_do), .native_colour_q(ext_color_di),
+         .rom_load_addr(rom_addr), .rom_load_data(rom_data),
+         .rom_load_basic_kernal(rom_we && !bios[0]), .rom_load_char(rom_we && bios[0])
+     );
+diff --git a/multitini_c64_cpu_island.sv b/multitini_c64_cpu_island.sv
+--- a/multitini_c64_cpu_island.sv
++++ b/multitini_c64_cpu_island.sv
+@@ -169,6 +169,7 @@
+         else if(nmi_used) diag_nmi_used<=1;
+     end
+     wire cpu_store_port;
++    wire [7:0] observe_cpu_di;
+     wire port_enable=exact_enable || completion_enable ||
+         (base && fetch_done_q && !FORWARD_PORT_WRITES &&
+          (high_mode ? (mem_opportunity && mem_available) : (legacy_edge && local_store_done)));
+@@ -177,7 +178,7 @@
+         assert (port_enable==cpu_enable) else $fatal(1,"6510 port write eligibility mismatch");
+     // synthesis translate_on
+     cpu_6510 #(.SEPARATE_PORT_ENABLE(1)) cpu_i (.port_enable(port_enable),
+-        .store_port(cpu_store_port),
++        .debug_read(observe_cpu_di), .store_port(cpu_store_port),
+         .clk(clk_cpu),.enable(cpu_enable),.bus_start(1'b0),.reset(reset_q),
+         .nmi_n(t65_nmi_n),.nmi_ack(nmi_ack),.irq_n(turbo_active?irq_q:b0_irq_n),
+         .rdy(turbo_active?1'b1:b0_rdy),.port_tick(advance && port_tick_toggle!=tick_seen && !reset_q),
+diff --git a/tb_c64_turbo_ordering.sv b/tb_c64_turbo_ordering.sv
+--- a/tb_c64_turbo_ordering.sv
++++ b/tb_c64_turbo_ordering.sv
+@@ -5,9 +5,12 @@
+ // external island, proxy, split memory and fast ports, at every speed policy.
+ module tb_c64_turbo_ordering;
+     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
+-    always #5 clk=~clk;
+-    // First CPU rising edge lies a quarter native cycle after a native edge.
+-    initial begin #1.25; fastclk=1; forever #2.5 fastclk=~fastclk; end
++    initial forever begin
++        for(integer sub=0;sub<4;sub++) begin
++            #(ntsc?3.8195:3.965);fastclk=1;clk=(sub<2);
++            #(ntsc?3.8195:3.965);fastclk=0;
++        end
++    end
+     reg [1:0]bios=0;
+     reg rom_we=0,loader_we=0;
+     reg[13:0]rom_addr=0;
+@@ -32,8 +35,11 @@
+     integer trace_file,failures=0,first_bad=-1;
+     reg comparing=0,started=0,finished=0,setup_ready=0;
+     reg [3:0] rate=0;reg badline=1;
++    integer trace_length[2];reg[1:0]trace_started=0,trace_finished=0;
++    `include "safety_checks.svh"
+     for(genvar g=0;g<2;g=g+1)begin: lane
+         c64_turbo_exact_lane #(.EXTERNAL(g)) dut(
++            .allow_high(allow_high), .inject_ram(inject_ram), .inject_colour(inject_colour),
+             .test_config(g ? (32'h410 | {28'd0,rate} | (badline?32'h40:0)) : 32'd0),
+             .clk(clk),.fastclk(fastclk),.reset_n(reset_n),.pause(pause),.memory_wait(memory_wait),
+             .ntsc(ntsc),.irq_n(irq_n),.nmi_n(nmi_n),.bios(bios),.rom_we(rom_we),.loader_we(loader_we),
+@@ -52,7 +58,6 @@
+     end
+ 
+     reg [24:0] bus_trace[2][2048];
+-    integer trace_length[2];reg[1:0]trace_started=0,trace_finished=0;
+     integer cases=0,total_cycles=0,fio_entries_seen=0;
+     task automatic record(input integer g,input reg enabled,input reg[15:0]address,input reg wr,input reg[7:0]d);
+         reg[7:0]sample;
+@@ -60,7 +65,7 @@
+             if(!wr&&address==16'h0800)trace_started[g]=1;
+             if(trace_started[g])begin
+                 sample=d;
+-                if(!wr&&address==16'hd800)sample=d&8'h0f;
++                if(!wr&&address[15:10]==6'h36)sample=d&8'h0f;
+                 if(trace_length[g]>=2048)$fatal(1,"bounded ordering trace");
+                 bus_trace[g][trace_length[g]]={address,wr,sample};trace_length[g]++;
+                 if(wr&&address==16'h2105&&d==8'ha5)trace_finished[g]=1;
+@@ -102,9 +107,9 @@
+         $fdisplay(trace_file,"ntsc,badline,index,sequence,native,accelerated");
+         for(integer standard=0;standard<2;standard++)begin
+             ntsc=standard;reset_n=0;pause=1;load_all();
+-            for(integer bad=0;bad<2;bad++)for(integer index=0;index<16;index++)begin
++            for(integer bad=0;bad<2;bad++)for(integer index=0;index<20;index++)begin
+                 integer timeout_ticks;
+-                comparing=0;reset_n=0;pause=1;badline=bad;rate=index;
++                comparing=0;reset_n=0;pause=1;badline=bad;start_safety_case(index);
+                 repeat(160)@(negedge clk);
+                 trace_length[0]=0;trace_length[1]=0;trace_started=0;trace_finished=0;
+                 comparing=1;reset_n=1;pause=0;timeout_ticks=0;
+@@ -126,12 +131,13 @@
+                 while(!paused[1]&&timeout_ticks<256)begin @(negedge clk);timeout_ticks++;end
+                 if(!paused[1])$fatal(1,"ordering pause deadline");
+                 repeat(5)@(negedge clk);
++                verify_safety_case();
+                 total_cycles+=trace_length[0];cases++;
+                 $display("ORDERING_SUMMARY ntsc=%0d badline=%0d index=%0d cycles=%0d",ntsc,badline,index,trace_length[0]);
+             end
+         end
+         $fclose(trace_file);
+-        if(cases!=64||fio_entries_seen<60)$fatal(1,"accelerated ordering coverage");
++        if(cases!=80||fio_entries_seen<60)$fatal(1,"accelerated ordering coverage");
+         $display("PASS: accelerated machine ordering cases=%0d cycles=%0d fio_writes=%0d",cases,total_cycles,fio_entries_seen);$finish;
+     end
+     initial begin #100000000;$fatal(1,"ordering global timeout");end

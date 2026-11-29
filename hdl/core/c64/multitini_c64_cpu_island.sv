@@ -66,6 +66,7 @@ module multitini_c64_cpu_island #(
     wire map_ok,local_cycle,local_write,port_write,colour_cycle;
     wire fio_cycle,forward_cycle,forward_ioonly,ff00_local,forward_ack,ram_store,colour_store;
     wire [2:0] read_source;
+    wire [5:0] read_select;
     wire halt_q=active_badline && !ba_q;
     wire grant_q,credit_q;
     wire all_done_q,fetch_done_q;
@@ -132,7 +133,7 @@ module multitini_c64_cpu_island #(
         .FORWARD_PORT_WRITES(FORWARD_PORT_WRITES),.FF00_SNOOP(FF00_SNOOP)
     ) map_i (
         .clk(clk_cpu),.reset(reset_q),.port_write_retired(cpu_enable && cpu_write && cpu_address[15:1]==0),
-        .port_pins(cpu_port),.addr(cpu_address),.write(cpu_write),.map_ok(map_ok),.read_source(read_source),
+        .port_pins(cpu_port),.addr(cpu_address),.write(cpu_write),.map_ok(map_ok),.read_source(read_source),.read_select(read_select),
         .local_cycle(local_cycle),.local_write(local_write),.port_write(port_write),.colour_cycle(colour_cycle),
         .fio_cycle(fio_cycle),.forward_cycle(forward_cycle),.forward_ioonly(forward_ioonly),
         .ff00_local(ff00_local),.forward_ack(forward_ack),
@@ -171,7 +172,7 @@ module multitini_c64_cpu_island #(
     assign fio_rd_sid=cpu_address[10];
     always @(negedge clk_cpu) begin
         if(!turbo_active || state!=RUN) di_select<=6'b100000;
-        else di_select<=6'b000001<<read_source;
+        else di_select<=read_select;
     end
 
     wire push=fio_ok && (cpu_write || sid_live || (vic_collision && io2_q!=0));

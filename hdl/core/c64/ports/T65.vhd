@@ -227,6 +227,7 @@ architecture rtl of T65 is
 
   -- ALU signals
   signal BusA               : std_logic_vector(7 downto 0);
+  signal BAIndex            : std_logic_vector(7 downto 0);
   signal BusA_r             : std_logic_vector(7 downto 0);
   signal BusB               : std_logic_vector(7 downto 0);
   signal BusB_r             : std_logic_vector(7 downto 0);
@@ -600,8 +601,13 @@ begin
             AD <= std_logic_vector(unsigned(AD) + 1);
             BAL <= std_logic_vector(unsigned(BAL) + 1);
           when "10" =>
-            -- BA Add
-            BAL <= std_logic_vector(resize(unsigned(BAL(7 downto 0)),9) + resize(unsigned(BusA),9));
+            -- The microcode only selects X or Y for an indexed base address.
+            -- Exclude the data-input and ALU paths from the address adder.
+            -- synthesis translate_off
+            assert Set_BusA_To = Set_BusA_To_X or Set_BusA_To = Set_BusA_To_Y
+              report "Indexed base address requires X or Y" severity failure;
+            -- synthesis translate_on
+            BAL <= std_logic_vector(resize(unsigned(BAL(7 downto 0)),9) + resize(unsigned(BAIndex),9));
           when "11" =>
             -- BA Adj
             if BAL(8) = '1' then
@@ -668,6 +674,8 @@ begin
   end process;
 
   Break <= (BreakAtNA and not BAL(8)) or (PCAdd and not PCAdder(8));
+
+  BAIndex <= Y(7 downto 0) when Set_BusA_To = Set_BusA_To_Y else X(7 downto 0);
 
   with Set_BusA_To select
     BusA <=

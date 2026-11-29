@@ -1,0 +1,27 @@
+diff --git a/hdl/core/c64/multitini_c64_cpu_island.sv b/hdl/core/c64/multitini_c64_cpu_island.sv
+--- a/hdl/core/c64/multitini_c64_cpu_island.sv
++++ b/hdl/core/c64/multitini_c64_cpu_island.sv
+@@ -141,10 +141,22 @@
+     // the second fast edge of that native phase. A changed phase means first.
+     // Register the NEXT retiring slot's grant before its BRAM falling edge.
+     assign fast_slot={ext_phase,subphase[1]};
++    // Stock rates consume grants on subphases 1 and 3, after the native
++    // phase has been sampled. Their next slots are the second half of this
++    // phase and the first half of the next phase. The 4x rate grants every
++    // slot. Move the phase increment ahead of the governor table lookup.
++    reg [4:0] following_phase_q = 1;
++    always @(posedge clk_cpu) following_phase_q <= ext_phase + 5'd1;
++    wire [5:0] governor_slot = sub_q[1] ? {following_phase_q, 1'b0} : {phase_q, 1'b1};
++    // synthesis translate_off
++    always @(posedge clk_cpu) if (!reset_q && advance && !high_mode)
++        assert (governor_slot == fast_slot + 6'd1)
++            else $fatal(1,"governor grant uses the wrong native phase");
++    // synthesis translate_on
+     multitini_c64_island_governor governor_i (
+         .clk(clk_cpu),.advance(advance),.reset(reset_q),.turbo(turbo_active),.policy_changed(policy_changed),
+         .rate_index(active_index),.c64u_top(active_c64u_top),
+-        .slot_next(fast_slot+{5'b0,(subphase==3 || subphase==1)}),.frame_run_next(ext_frame_run),
++        .slot_next(governor_slot),.frame_run_next(ext_frame_run),
+         .forward_wait(forward_wait),.completion_enable(completion_enable),
+         .grant_q(grant_q),.credit_q(credit_q)
+     );

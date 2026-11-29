@@ -1,0 +1,65 @@
+--- a/hdl/core/c64/multitini_c64_cpu_island.sv
++++ b/hdl/core/c64/multitini_c64_cpu_island.sv
+@@ -70,7 +70,17 @@
+     wire fio_cycle,forward_cycle,forward_ioonly,ff00_local,forward_ack,ram_store,colour_store;
+     wire [5:0] read_select;
+     wire [2:0] read_source;
+-    wire main_read = (|read_select[1:0]) && !cpu_write;
++    // RAM vs any overlay depends only on the top address nibble and the
++    // sampled LORAM/HIRAM pins. CHAREN selects the kind of D-page overlay.
++    reg [1:0] ram_bank;
++    (* KEEP = "TRUE" *) reg ram_page;
++    always @* case (cpu_address[15:12])
++        4'ha,4'hb: ram_page = !(&ram_bank);
++        4'hd:      ram_page = !(|ram_bank);
++        4'he,4'hf: ram_page = !ram_bank[1];
++        default:   ram_page = 1'b1;
++    endcase
++    wire main_read = ram_page && !cpu_write;
+     wire [7:0] cpu_di = turbo_active && state==RUN && main_read ? ram_low_q : original_di;
+     reg [1:0] sub_q=0;
+     wire [1:0] subphase=phase_q[0]==ext_phase[0] ? sub_q+2'd1 : 2'b0;
+@@ -80,6 +90,14 @@
+     wire legacy_edge = subphase[0];
+     assign high_mode=allow_high && turbo_active && active_index==15 && !active_c64u_top;
+     wire advance=high_mode || legacy_edge;
++    // Update on the exact same edges as the canonical page map.
++    always @(posedge clk_cpu) if(advance && !reset_q) ram_bank<=cpu_port[1:0];
++    // synthesis translate_off
++    always @(posedge clk_cpu) if(map_ok && !reset_q && !cpu_write) begin
++        assert (ram_page == (|read_select[1:0])) else $fatal(1,"RAM page decode disagrees with map");
++        assert (!ram_page || (local_cycle && !colour_cycle)) else $fatal(1,"RAM read must be local");
++    end
++    // synthesis translate_on
+     reg legacy_en=0;
+     always @(posedge clk_cpu) if(advance) legacy_en<=cpu_enable;
+     reg en_qqq=0,en_qqqq=0; always @(posedge clk_cpu) en_qqqq<=en_qqq;
+@@ -109,11 +127,14 @@
+     wire base=turbo_active && state==RUN && grant_q && run_q &&
+               !halt_q && map_ok && !ack_wait_q && !reset_q;
+     wire compat_local_ok=legacy_edge && (cpu_write ? (fetch_done_q && local_store_done) : !colour_cycle || read_gap_ok);
+-    wire local_ok=base && local_cycle && (!high_mode ? compat_local_ok :
+-        (cpu_write ? (fetch_done_q && mem_available && mem_opportunity) :
+-         main_read ? (mem_hit && mem_available) : (legacy_edge && read_gap_ok)));
++    // A RAM read is local under every fast-I/O/forwarding configuration.
++    // Qualify that transaction in parallel with the late cache tag result.
++    (* KEEP = "TRUE" *) wire ram_eligible = base && high_mode && main_read && mem_available;
++    wire high_other_local=cpu_write ? (fetch_done_q && mem_available && mem_opportunity) :
++                                      (!ram_page && legacy_edge && read_gap_ok);
++    wire other_local=base && local_cycle && (high_mode ? high_other_local : compat_local_ok);
+     assign raw_cpu_write=cpu_write;
+-    assign main_read_accepted=main_read && local_ok;
++    assign main_read_accepted=base && main_read && (high_mode ? (mem_hit && mem_available) : legacy_edge);
+     wire fio_ok=base && fio_cycle && legacy_edge && !busy_q &&
+         (cpu_write ? !full_q : (read_gap_ok && !wr_pend_q && dependency_ok && (!may_push||!full_q)));
+     wire fresh_forward_reply=state==FWD && b1_toggle!=b1_seen &&
+@@ -124,7 +145,8 @@
+     wire completion_enable=(high_mode || legacy_edge) && turbo_active && completion_ready &&
+         (credit_q||grant_q) && !halt_q && !ack_wait_q && run_q && !reset_q;
+     wire exact_enable=legacy_edge && !turbo_active && state==EXACT && b0_toggle!=b0_seen && !reset_q;
+-    assign cpu_enable=exact_enable || local_ok || fio_ok || completion_enable;
++    (* KEEP = "TRUE" *) wire other_enable=exact_enable || other_local || fio_ok || completion_enable;
++    assign cpu_enable=other_enable || (mem_hit && ram_eligible);
+     wire nmi_safe,unused_rearm,t65_nmi_n,nmi_used;
+     // Forced exact takes its normal boundary. The NMI helper carries any
+     // unfinished delivery across the first exact enables without extra turbo.

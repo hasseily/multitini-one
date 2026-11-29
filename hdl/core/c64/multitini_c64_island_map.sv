@@ -13,7 +13,8 @@ module multitini_c64_island_map #(
     output reg local_cycle, local_write, port_write, colour_cycle,
     output reg fio_cycle, forward_cycle, forward_ioonly, ff00_local,
     output reg forward_ack,
-    output wire ram_store, colour_store
+    output wire ram_store, colour_store,
+    output wire [5:0] read_select
 );
     localparam RAM=0, ROM=1, CHR=2, IO=3;
     reg [1:0] page[0:15];
@@ -21,6 +22,17 @@ module multitini_c64_island_map #(
     reg valid=0;
     integer p;
     assign map_ok = valid;
+
+    // On writes the 6510 feeds back its own output byte. Its read-data mux
+    // only needs the memory type and fast-I/O region for a read.
+    wire [1:0] read_page = page[addr[15:12]];
+    localparam [3:0] fast_regions = {1'b0, FAST_COLOUR_RAM != 0,
+                                    FAST_SID_IO != 0, FAST_VIC_IO != 0};
+    wire io2_read = fast_regions[addr[11:10]];
+    assign read_select = {read_page == IO && !io2_read,
+                          read_page == IO && io2_read,
+                          read_page == CHR, read_page == ROM,
+                          addr[15] && read_page == RAM, !addr[15]};
     // Store enables need only the mapped page and device subpage. Keep them
     // independent of the read-data/forward priority mux and low-address
     // port/FF00 tests, except when the corresponding build option needs one.

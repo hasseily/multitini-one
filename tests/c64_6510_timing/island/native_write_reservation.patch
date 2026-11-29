@@ -1,0 +1,52 @@
+diff --git a/hdl/core/c64/multitini_c64_adapter.sv b/hdl/core/c64/multitini_c64_adapter.sv
+--- a/hdl/core/c64/multitini_c64_adapter.sv
++++ b/hdl/core/c64/multitini_c64_adapter.sv
+@@ -574,8 +574,19 @@
+     logic raw_cpu_write, main_read_accepted;
+     always_ff @(posedge cpu_clk) if (ext_reset) allow_high <= cpu_config[19];
+ 
+-    multitini_c64_island_memory main_ram_i (
++    // systemWe can only select the external CPU write or the REU write.
++    // The native colour pulse is registered one native edge after that
++    // selection. Reserving both intervals keeps the PLA and cartridge
++    // decode on the native RAM port, away from fast CPU retirement.
++    wire native_bus_write = ext_cpu_we || reu_dma_write;
++    logic previous_native_bus_write = 1'b0;
++    always_ff @(posedge core_clk) previous_native_bus_write <= native_bus_write;
++    wire native_write_reservation = native_bus_write || previous_native_bus_write ||
++                                    prg_ram_wr || uci_ram_write;
++
++    multitini_c64_island_memory #(.USE_NATIVE_WRITE_RESERVATION(1'b1)) main_ram_i (
+         .clk_cpu(cpu_clk), .clk_native(core_clk),
++        .native_write_reservation(native_write_reservation),
+         .high_mode(high_mode), .mem_opportunity(mem_opportunity),
+         .mem_hit(mem_hit), .mem_available(mem_available), .cache_reset(ext_reset),
+         .raw_cpu_write(raw_cpu_write), .main_read_accepted(main_read_accepted),
+diff --git a/hdl/core/c64/multitini_c64_island_memory.sv b/hdl/core/c64/multitini_c64_island_memory.sv
+--- a/hdl/core/c64/multitini_c64_island_memory.sv
++++ b/hdl/core/c64/multitini_c64_island_memory.sv
+@@ -1,8 +1,9 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ // Draft for M0. Port edges are related; never reset guest memory contents.
+ `timescale 1ns/1ps
+-module multitini_c64_island_memory (
++module multitini_c64_island_memory #(parameter bit USE_NATIVE_WRITE_RESERVATION=1'b0) (
+     input wire clk_cpu, clk_native,
++    input wire native_write_reservation,
+     input wire cpu_ce, cpu_ram_we, cpu_colour_we,
+     input wire mem_opportunity, input wire high_mode,
+     input wire raw_cpu_write, main_read_accepted,
+@@ -57,7 +58,12 @@
+     reg fill=0;
+     reg [13:0] fill_word;
+     wire [5:0] idx=cpu_addr[7:2];
+-    assign mem_available = !native_we && !native_colour_we && !cache_reset;
++    // Standalone memory users supply the decoded transaction directly. The
++    // board adapter can reserve a conservative superset from registered
++    // native write sources before the cartridge and colour address decode.
++    wire native_busy = USE_NATIVE_WRITE_RESERVATION ? native_write_reservation :
++                                                     (native_we || native_colour_we);
++    assign mem_available = !native_busy && !cache_reset;
+     wire cache_hit = valid[idx] && tags[idx] == cpu_addr[15:8];
+     wire [31:0] backing_q;
+     assign mem_hit = cache_hit;

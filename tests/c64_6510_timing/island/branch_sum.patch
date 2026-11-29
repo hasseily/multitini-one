@@ -1,0 +1,61 @@
+--- a/hdl/core/c64/ports/T65.vhd
++++ b/hdl/core/c64/ports/T65.vhd
+@@ -204,7 +204,9 @@
+   signal ALU_Op_r           : T_ALU_Op;
+   signal Write_Data_r       : T_Write_Data;
+   signal Set_Addr_To_r      : T_Set_Addr_To;
+-  signal PCAdder            : unsigned(8 downto 0);
++  signal branch_sum         : unsigned(8 downto 0);
++  attribute keep : string;
++  attribute keep of branch_sum : signal is "true";
+   signal branch_origin_page : unsigned(7 downto 0);
+   signal branch_was_added   : std_logic;
+   signal pc_bus_addr        : unsigned(15 downto 0);
+@@ -475,14 +477,14 @@
+             when "10" =>
+               PC <= unsigned(DI & DL);
+             when "11" =>
+-              if PCAdder(8) = '1' then
++              if branch_sum(8) = '1' then
+                 if DL(7) = '0' then
+                   PC(15 downto 8) <= PC(15 downto 8) + 1;
+                 else
+                   PC(15 downto 8) <= PC(15 downto 8) - 1;
+                 end if;
+               end if;
+-              PC(7 downto 0) <= PCAdder(7 downto 0);
++              PC(7 downto 0) <= branch_sum(7 downto 0);
+             when others => null;
+           end case;
+         end if;
+@@ -490,8 +492,9 @@
+     end if;
+   end process;
+ 
+-  PCAdder <= resize(PC(7 downto 0),9) + resize(unsigned(DL(7) & DL),9) when PCAdd = '1'
+-         else "0" & PC(7 downto 0);
++  -- Relative-jump microcode selects this sum only while PCAdd is high.
++  -- Build it independently so opcode decoding runs in parallel with the carry chain.
++  branch_sum <= resize(PC(7 downto 0),9) + resize(unsigned(DL(7) & DL),9);
+ 
+   process (Res_n_i, Clk)
+     variable tmpP:std_logic_vector(7 downto 0);--Lets try to handle loading P at mcycle=0 and set/clk flags at same cycle
+@@ -674,7 +677,7 @@
+     end if;
+   end process;
+ 
+-  Break <= (BreakAtNA and not BAL(8)) or (PCAdd and not PCAdder(8));
++  Break <= (BreakAtNA and not BAL(8)) or (PCAdd and not branch_sum(8));
+ 
+   BAIndex <= Y(7 downto 0) when Set_BusA_To = Set_BusA_To_Y else X(7 downto 0);
+ 
+@@ -697,7 +700,8 @@
+   -- has the same origin and target page, including its next opcode fetch.
+   pc_bus_addr(15 downto 8) <= branch_origin_page when Mode = "00" and branch_was_added = '1'
+     else PC(15 downto 8);
+-  pc_bus_addr(7 downto 0) <= PC(7 downto 0) when Mode = "00" else PCAdder(7 downto 0);
++  pc_bus_addr(7 downto 0) <= branch_sum(7 downto 0) when Mode /= "00" and PCAdd = '1'
++    else PC(7 downto 0);
+ 
+   with Set_Addr_To_r select
+     A <=

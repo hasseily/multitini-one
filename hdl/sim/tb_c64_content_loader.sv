@@ -208,6 +208,42 @@ module tb_c64_content_loader;
         end
     endfunction
 
+    task automatic check_split_bank_zero(input logic [7:0] mapper,
+                                         input integer first_size);
+        integer second_header, total, before_banks, before_bytes;
+        logic [7:0] value;
+        second_header = 64 + 16 + first_size;
+        total = second_header + 16 + 8192;
+        clear_error = 1;
+        @(negedge clk);
+        clear_error = 0;
+        before_banks = bank_write_count;
+        before_bytes = cart_write_count;
+        for (integer offset = 0; offset < total; offset++) begin
+            if (offset < second_header)
+                value = rom_batch_byte(offset, mapper, first_size, 0);
+            else if (offset == second_header + 12)
+                value = 8'ha0;
+            else
+                value = rom_batch_byte(64 + offset - second_header, mapper, 8192, 0);
+            send_byte(MT_LOAD_C64_CRT, offset, total, value);
+            if (offset == second_header + 15)
+                check(error == (first_size == 16384),
+                      "bank-zero overlap detected at second CHIP header");
+        end
+        wait (!active);
+        @(negedge clk);
+        if (first_size == 16384) begin
+            check(error && !cart_loaded && bank_write_count == before_banks + 1 &&
+                  cart_write_count == before_bytes + first_size,
+                  "overlapping ROMH rejected before table or payload writes");
+        end else begin
+            check(!error && cart_loaded && bank_write_count == before_banks + 2 &&
+                  cart_write_count == before_bytes + first_size + 8192,
+                  "distinct ROML and ROMH in bank zero committed");
+        end
+    endtask
+
     task automatic rom_batch;
         integer id, size, banks, actual_banks, total, before_bytes, before_banks, before_words;
         for (integer profile=0;profile<8;profile++) begin
@@ -470,6 +506,12 @@ module tb_c64_content_loader;
         send_byte(MT_LOAD_C64_CRT,0,4198464,"C");
         check(error&&!cart_loaded,"TMB 4 MiB transfer is rejected at admission");
 
+        check_split_bank_zero(MT_CRT_NORMAL, 16384);
+        check_split_bank_zero(MT_CRT_NORMAL, 8192);
+        check_split_bank_zero(MT_CRT_SIMONS_BASIC, 16384);
+        check_split_bank_zero(MT_CRT_SIMONS_BASIC, 8192);
+        check_split_bank_zero(MT_CRT_FINAL_CARTRIDGE_1_2, 16384);
+        check_split_bank_zero(MT_CRT_FINAL_CARTRIDGE_1_2, 8192);
         rom_batch();
 
         $display("PASS: C64 PRG and CRT content loader");

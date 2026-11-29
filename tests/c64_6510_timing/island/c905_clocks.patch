@@ -1,0 +1,32 @@
+diff --git a/scripts/create_project.tcl b/scripts/create_project.tcl
+--- a/scripts/create_project.tcl
++++ b/scripts/create_project.tcl
+@@ -549,7 +549,6 @@
+     # model, and redefining its waveform fails TIMING-1. Use the reviewed
+     # ps-exact fallback (-102 ppm); NTSC uses the exact primary plan.
+     set c64_clock_mhz [expr {$c64_ntsc_mode ? 32.727273 : 31.524725}]
+-    if {$c64_ntsc_mode} {error "C903 is the PAL-only diagnostic clock plan"}
+ }
+ set_property -dict [list \
+     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ [expr {$machine eq "C64" ? 4*$c64_clock_mhz : $c64_clock_mhz}] \
+@@ -561,7 +560,7 @@
+     set_property -dict [list CONFIG.NUM_OUT_CLKS {2} CONFIG.CLKOUT2_USED {true} \
+         CONFIG.CLKOUT2_REQUESTED_OUT_FREQ $c64_clock_mhz \
+         CONFIG.CLKOUT2_REQUESTED_PHASE {0.000}] $c64_wiz
+-    if {$c64_ntsc_mode} {set c64_mmcm_plan {5 24.0 22.0 11}} \
++    if {$c64_ntsc_mode} {set c64_mmcm_plan {5 24.0 5.5 22}} \
+     else {set c64_mmcm_plan {7 38.25 6.5 26}}
+     lassign $c64_mmcm_plan c64_d c64_m c64_o0 c64_o1
+     set_property -dict [list CONFIG.OVERRIDE_MMCM {true} \
+diff --git a/scripts/build_and_export_xsa.tcl b/scripts/build_and_export_xsa.tcl
+--- a/scripts/build_and_export_xsa.tcl
++++ b/scripts/build_and_export_xsa.tcl
+@@ -294,7 +294,7 @@
+         {REF_NAME == MMCME2_ADV && NAME =~ *clk_wiz_c64*}]
+     require_one_object "C64 related clock MMCM" $c64_mmcm
+     if {[string match {*C64_NTSC_MODE=1'b1*} $build_generics]} {
+-        set c64_clock_plan {CLKFBOUT_MULT_F 24 DIVCLK_DIVIDE 5 CLKOUT0_DIVIDE_F 22 CLKOUT1_DIVIDE 11}
++        set c64_clock_plan {CLKFBOUT_MULT_F 24 DIVCLK_DIVIDE 5 CLKOUT0_DIVIDE_F 5.5 CLKOUT1_DIVIDE 22}
+     } else {
+         set c64_clock_plan {CLKFBOUT_MULT_F 38.25 DIVCLK_DIVIDE 7 CLKOUT0_DIVIDE_F 6.5 CLKOUT1_DIVIDE 26}
+     }

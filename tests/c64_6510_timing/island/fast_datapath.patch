@@ -1,0 +1,130 @@
+diff --git a/hdl/core/c64/ports/T65.vhd b/hdl/core/c64/ports/T65.vhd
+--- a/hdl/core/c64/ports/T65.vhd
++++ b/hdl/core/c64/ports/T65.vhd
+@@ -205,7 +205,8 @@
+   signal Write_Data_r       : T_Write_Data;
+   signal Set_Addr_To_r      : T_Set_Addr_To;
+   signal PCAdder            : unsigned(8 downto 0);
+-  signal branch_dummy_addr  : unsigned(15 downto 0);
++  signal branch_origin_page : unsigned(7 downto 0);
++  signal branch_was_added   : std_logic;
+   signal pc_bus_addr        : unsigned(15 downto 0);
+ 
+   signal RstCycle           : std_logic;
+@@ -379,7 +380,8 @@
+   begin
+     if Res_n_i = '0' then
+       PC <= (others => '0');  -- Program Counter
+-      branch_dummy_addr <= (others => '0');
++      branch_origin_page <= (others => '0');
++      branch_was_added <= '0';
+       instruction_reg <= "00000000";
+       S <= (others => '0');       -- Dummy
+       PBR <= (others => '0');
+@@ -465,9 +467,8 @@
+           --
+           -- jump control logic
+           --
+-          if PCAdd = '1' then
+-            branch_dummy_addr <= PC(15 downto 8) & PCAdder(7 downto 0);
+-          end if;
++          branch_origin_page <= PC(15 downto 8);
++          branch_was_added <= PCAdd;
+           case Jump is
+             when "01" =>
+               PC <= PC + 1;
+@@ -691,13 +692,12 @@
+       ABC(7 downto 0) and X(7 downto 0)     when Set_BusA_To_AAX,--SAX, SHA
+       (others => '-')                       when Set_BusA_To_DONTCARE;--Can probably remove this
+ 
+-  -- The branch adder is available before the architectural PC changes, but
+-  -- that value must not leak onto the first dummy read. For a page crossing
+-  -- the following dummy read still uses the old high byte. A stalled cycle
+-  -- holds these addresses because the saved value changes only on Enable.
+-  pc_bus_addr <= branch_dummy_addr when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "011"
+-    else PC when Mode = "00"
+-    else PC(15 downto 8) & PCAdder(7 downto 0);
++  -- A relative branch already installs the target low byte in PC on T2.
++  -- A crossing T3 still drives the origin page. A non-crossing branch
++  -- has the same origin and target page, including its next opcode fetch.
++  pc_bus_addr(15 downto 8) <= branch_origin_page when Mode = "00" and branch_was_added = '1'
++    else PC(15 downto 8);
++  pc_bus_addr(7 downto 0) <= PC(7 downto 0) when Mode = "00" else PCAdder(7 downto 0);
+ 
+   with Set_Addr_To_r select
+     A <=
+diff --git a/hdl/core/c64/multitini_c64_cpu_island.sv b/hdl/core/c64/multitini_c64_cpu_island.sv
+--- a/hdl/core/c64/multitini_c64_cpu_island.sv
++++ b/hdl/core/c64/multitini_c64_cpu_island.sv
+@@ -94,7 +94,6 @@
+     assign all_done_q=all_done_reg;
+     assign fetch_done_q=fetch_done_reg;
+     reg [21:0] entries[0:FIO_DEPTH-1];
+-    reg [21:0] entries_next[0:FIO_DEPTH-1];
+     genvar g;
+     generate for(g=0;g<FIO_DEPTH;g=g+1) begin: fio_flat
+         assign fio_entries[g*22+:22]=entries[g];
+@@ -215,26 +214,25 @@
+         (cpu_address[5:0]==6'h19 || cpu_address[5:0]==6'h1a);
+     wire [21:0] push_entry={cpu_address[10],push_kind,fetch_affecting,cpu_address[9:0],cpu_write?cpu_wdata:io2_q};
+     wire [PTR_W-1:0] wp_next=fio_wp+push;
+-    wire [PTR_W-1:0] pending_count=wp_next-fio_done;
+-    reg next_wr,next_m2m,next_m2d,next_latch,next_fetch;
+-    integer s,j;
+-    reg [PTR_W-1:0] walk;
+-    always @* begin
+-        for(s=0;s<FIO_DEPTH;s=s+1) entries_next[s]=entries[s];
+-        if(push) entries_next[(FIO_DEPTH==1)?0:fio_wp[SLOT_W-1:0]]=push_entry;
+-        next_wr=0;next_m2m=0;next_m2d=0;next_latch=0;next_fetch=0;
+-        for(j=0;j<FIO_DEPTH;j=j+1) begin
+-            walk=fio_done+j;
+-            if(j<pending_count) begin
+-                s=(FIO_DEPTH==1)?0:walk[SLOT_W-1:0];
+-                next_wr=next_wr || entries_next[s][20:19]==WR;
+-                next_m2m=next_m2m || entries_next[s][20:19]==CLR_M2M;
+-                next_m2d=next_m2d || entries_next[s][20:19]==CLR_M2D;
+-                next_latch=next_latch || entries_next[s][20:19]==LATCH;
+-                next_fetch=next_fetch || entries_next[s][18];
+-            end
++    // Existing entries and a new push are independent contributors. Only
++    // resident physical slots participate in the pending dependency masks.
++    wire [PTR_W-1:0] old_count=fio_wp-fio_done;
++    wire [FIO_DEPTH-1:0] has_wr,has_m2m,has_m2d,has_latch,has_fetch;
++    generate for(g=0;g<FIO_DEPTH;g=g+1) begin : pending_slot
++        wire occupied;
++        if(FIO_DEPTH==1) assign occupied=fio_wp!=fio_done;
++        else begin
++            wire after_read=fio_done[SLOT_W-1:0]<=g;
++            wire before_write=fio_wp[SLOT_W-1:0]>g;
++            wire wraps=fio_done[PTR_W-1]!=fio_wp[PTR_W-1];
++            assign occupied=wraps ? (after_read || before_write) : (after_read && before_write);
+         end
+-    end
++        assign has_wr[g]=occupied && entries[g][20:19]==WR;
++        assign has_m2m[g]=occupied && entries[g][20:19]==CLR_M2M;
++        assign has_m2d[g]=occupied && entries[g][20:19]==CLR_M2D;
++        assign has_latch[g]=occupied && entries[g][20:19]==LATCH;
++        assign has_fetch[g]=occupied && entries[g][18];
++    end endgenerate
+     integer q;
+     always @(posedge clk_cpu) begin
+         phase_q<=ext_phase; en_q<=cpu_enable; en_qq<=en_q;
+@@ -260,10 +258,14 @@
+             for(q=0;q<FIO_DEPTH;q=q+1) entries[q]<=0;
+         end else begin
+             fio_wp<=wp_next;
+-            for(q=0;q<FIO_DEPTH;q=q+1) entries[q]<=entries_next[q];
+-            all_done_reg<=(fio_done==wp_next);fetch_done_reg<=!next_fetch;
+-            wr_pend_q<=next_wr;clr_m2m_pend_q<=next_m2m;clr_m2d_pend_q<=next_m2d;
+-            latch_pend_q<=next_latch;full_q<=(pending_count>=FIO_DEPTH);
++            if(push) entries[(FIO_DEPTH==1)?0:fio_wp[SLOT_W-1:0]]<=push_entry;
++            all_done_reg<=fio_done==fio_wp && !push;
++            fetch_done_reg<=!(|has_fetch) && !(push && fetch_affecting);
++            wr_pend_q<=(|has_wr) || (push && push_kind==WR);
++            clr_m2m_pend_q<=(|has_m2m) || (push && push_kind==CLR_M2M);
++            clr_m2d_pend_q<=(|has_m2d) || (push && push_kind==CLR_M2D);
++            latch_pend_q<=(|has_latch) || (push && push_kind==LATCH);
++            full_q<=old_count>=FIO_DEPTH || (push && old_count==FIO_DEPTH-1);
+             ack_wait_q<=ack_push || (ack_wait_q && fio_done!=ack_end);
+             if(ack_push) ack_end<=wp_next;
+             if(exact_enable) b0_seen<=b0_toggle;

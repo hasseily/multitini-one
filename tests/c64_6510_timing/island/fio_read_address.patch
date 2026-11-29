@@ -1,0 +1,28 @@
+diff --git a/hdl/core/c64/multitini_c64_cpu_island.sv b/hdl/core/c64/multitini_c64_cpu_island.sv
+--- a/hdl/core/c64/multitini_c64_cpu_island.sv
++++ b/hdl/core/c64/multitini_c64_cpu_island.sv
+@@ -199,8 +199,22 @@
+     // NMOS stores and avoids the unused PC read-address cone in this mux.
+     // Writes to $0000/$0001 still place the last VIC byte in underlying RAM.
+     assign cpu_mem_wdata=cpu_store_port?last_vic_q:cpu_wdata;
+-    assign fio_rd_addr=cpu_address[9:0];
+-    assign fio_rd_sid=cpu_address[10];
++    // The read gap holds the CPU address while the native register value is
++    // sampled. Register only the address so raster, SID and collision data
++    // are still sampled on the original edge.
++    reg [10:0] fio_address_q = 0;
++    always @(posedge clk_cpu) fio_address_q <= cpu_address[10:0];
++    assign fio_rd_addr = fio_address_q[9:0];
++    assign fio_rd_sid = fio_address_q[10];
++    // synthesis translate_off
++    reg [10:0] sampled_fio_address;
++    always @(posedge clk_cpu) begin
++        if (advance) sampled_fio_address <= fio_address_q;
++        if (!reset_q && fio_ok && !cpu_write)
++            assert (sampled_fio_address === cpu_address[10:0])
++                else $fatal(1,"retired FIO read used a different register address");
++    end
++    // synthesis translate_on
+     always @(posedge clk_cpu) if(mem_opportunity) begin
+         if(!turbo_active || state!=RUN) di_select<=6'b100000;
+         else di_select<=read_select;

@@ -1,0 +1,59 @@
+--- a/multitini_c64_island_memory.sv
++++ b/multitini_c64_island_memory.sv
+@@ -59,43 +59,33 @@
+     wire [5:0] idx=cpu_addr[7:2];
+     assign mem_available = !native_we && !native_colour_we && !cache_reset;
+     wire cache_hit = valid[idx] && tags[idx] == cpu_addr[15:8];
+-    reg look_pending=0, look_valid=0;
+-    reg [13:0] read_ahead_word, look_word;
+-    reg [31:0] look_data;
+     wire [31:0] backing_q;
+-    wire look_hit=look_valid && look_word == cpu_addr[15:2];
+-    assign mem_hit=cache_hit || look_hit;
+-    assign ram_low_q=!high_mode ? backing_q[cpu_addr[1:0]*8+:8] : look_hit ? look_data[cpu_addr[1:0]*8+:8] : cached_words[cpu_addr[1:0]*8+:8];
++    assign mem_hit = cache_hit;
++    assign ram_low_q = high_mode ? cached_words[cpu_addr[1:0]*8+:8] : backing_q[cpu_addr[1:0]*8+:8];
+     assign ram_high_q=ram_low_q;
+     // Speculative backing reads here only ever touch RAM. The island qualifies
+     // CPU retirement independently by its live memory and I/O mapping.
+     wire [5:0] write_index=fill?fill_word[5:0]:idx;
+     wire [13:0] following={cpu_addr[15:8],cpu_addr[7:2]+6'd1};
+-    reg pf_req=0;
++    reg pf_req=0, pf_recent=0;
+     reg [13:0] pf_addr;
+     wire launch=high_mode && pf_req && mem_opportunity && !raw_cpu_write && mem_available;
+     wire request_fill=high_mode && cpu_ce && mem_opportunity && !launch && !mem_hit && !cpu_ram_we && mem_available && !fill;
+     wire [13:0] backing_addr=launch ? pf_addr : cpu_addr[15:2];
+     always @(posedge clk_cpu) begin
+-        if(!high_mode || !mem_available) pf_req<=0;
+-        else if(main_read_accepted && cpu_addr[1] && !(&cpu_addr[7:2]) &&
+-            !(look_valid && look_word==following) &&
+-            !(pf_req && pf_addr==following)) begin
+-            pf_req<=1;pf_addr<=following;
++        if(!high_mode || !mem_available) begin
++            pf_req<=0;
++            pf_recent<=0;
++        end else if(main_read_accepted && cpu_addr[1] && !(&cpu_addr[7:2]) &&
++                !(pf_recent && pf_addr==following)) begin
++            pf_req<=1;
++            pf_recent<=1;
++            pf_addr<=following;
+         end else if(launch) pf_req<=0;
+     end
+     always @(posedge clk_cpu) begin
+-        look_pending<=launch;
+-        if(launch) read_ahead_word<=pf_addr;
+-        if(!mem_available || (cpu_ram_we && (cpu_addr[15:2]==look_word || cpu_addr[15:2]==read_ahead_word)))
+-            look_valid<=0;
+-        else if(look_pending) begin
+-            look_word<=read_ahead_word;look_data<=backing_q;look_valid<=1;
+-        end
+-    end
+-    always @(posedge clk_cpu) begin
+-        fill <= request_fill;
+-        if(request_fill) fill_word<=cpu_addr[15:2];
++        fill <= request_fill || launch;
++        if(request_fill || launch) fill_word<=backing_addr;
+         if(!mem_available) valid<=0;
+         else if(fill) begin
+             tags[fill_word[5:0]]<=fill_word[13:6];

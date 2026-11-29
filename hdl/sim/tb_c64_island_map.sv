@@ -10,7 +10,28 @@ module tb_island_map;
     wire fio_cycle,forward_cycle,forward_ioonly,ff00_local,forward_ack;
     wire ram_store,colour_store;
     wire [2:0] read_source;
+    wire [5:0] read_select;
     multitini_c64_island_map dut(.*);
+
+    // Compare the one-hot bus mux with the original encoded path at every
+    // readable address, including each possible fast/forwarded I/O split.
+    wire [31:0] selectors_match;
+    for (genvar config_bits=0; config_bits<32; config_bits++) begin : profiles
+        wire [2:0] encoded;
+        wire [5:0] direct;
+        multitini_c64_island_map #(
+            .FAST_VIC_IO((config_bits >> 0) & 1),
+            .FAST_SID_IO((config_bits >> 1) & 1),
+            .FAST_COLOUR_RAM((config_bits >> 2) & 1),
+            .FORWARD_PORT_WRITES((config_bits >> 3) & 1),
+            .FF00_SNOOP((config_bits >> 4) & 1)
+        ) mapper (
+            .clk(clk), .reset(reset), .port_write_retired(port_write_retired),
+            .port_pins(port_pins), .addr(addr), .write(write),
+            .read_source(encoded), .read_select(direct)
+        );
+        assign selectors_match[config_bits] = $onehot(direct) && direct == (6'b1 << encoded);
+    end
     integer checks=0;
     reg l,f,io,col,pw,ff,fw,ack;
     reg [2:0] src;
@@ -47,6 +68,9 @@ module tb_island_map;
                       {l,fw,pw,col,f,io,io,ff,ack,src},"no-cartridge memory classes");
                 check(ram_store === ((fw && !col) || ff) &&
                       colour_store === (fw && col),"independent store decode matches bus classes");
+                if (!w)
+                    check(selectors_match === 32'hffffffff && read_select === (6'b1 << src),
+                          "one-hot read selector agrees across all mapper options");
             end
         end
         $display("MAP PASS checks=%0d",checks);$finish;

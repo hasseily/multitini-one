@@ -1,0 +1,349 @@
+diff --git a/hdl/board/multitini_c64_turbo_timing.xdc b/hdl/board/multitini_c64_turbo_timing.xdc
+--- a/hdl/board/multitini_c64_turbo_timing.xdc
++++ b/hdl/board/multitini_c64_turbo_timing.xdc
+@@ -1,5 +1,7 @@
+ # SPDX-License-Identifier: GPL-3.0-only
+ # C64-only, implementation-only. The -2 MMCM output duty precision includes
+ # the global buffer (DS187 Table 72). Add it only on half-period CPU paths.
+-set_clock_uncertainty -setup 0.200 -rise_from [get_clocks clk_out2_zynq_ps_bd_clk_wiz_c64_0] -fall_to [get_clocks clk_out2_zynq_ps_bd_clk_wiz_c64_0]
+-set_clock_uncertainty -setup 0.200 -fall_from [get_clocks clk_out2_zynq_ps_bd_clk_wiz_c64_0] -rise_to [get_clocks clk_out2_zynq_ps_bd_clk_wiz_c64_0]
++set_clock_uncertainty -setup 0.200 -rise_from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0] -fall_to [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0]
++set_clock_uncertainty -setup 0.200 -fall_from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0] -rise_to [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0]
++# C903 also reserves 0.200 ns on its positive-edge CPU and RAM paths.
++set_clock_uncertainty -setup 0.200 -rise_from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0] -rise_to [get_clocks clk_out1_zynq_ps_bd_clk_wiz_c64_0]
+diff --git a/hdl/board/multitini_one_top.sv b/hdl/board/multitini_one_top.sv
+--- a/hdl/board/multitini_one_top.sv
++++ b/hdl/board/multitini_one_top.sv
+@@ -1377,7 +1377,11 @@
+                 .dst_clk(c64_clk), .dst_resetn(c64_aresetn),
+                 .destination_running(c64_running_host),
+                 .snapshot({cart_erase_request,peripheral_control,uci_ram_request,uci_control,iec9_control_snapshot,cpu_config,expansion_config,debug_enable,peek_request,reu_host_request}));
+-            multitini_word_mailbox #(.WIDTH(356)) status_i (
++            // The low six cpu_status bits come from the fast island. Stage only
++            // their change detection; each submitted payload still comes from
++            // one native edge, including IDs, pause acknowledgement and speed.
++            multitini_word_mailbox #(.WIDTH(356),
++                .SAMPLE_FOR_CHANGE({190'b0, 6'h3f, 160'b0})) status_i (
+                 .src_clk(c64_clk), .src_resetn(c64_aresetn),
+                 .value({drive_status,cart_erase_status,uci_status,uci_status2,iec9_status_value,cpu_status,ua_status,ua_fetches,reu_misses,peek_status,reu_host_status}),
+                 .dst_clk(control_clk), .dst_resetn(control_aresetn),
+diff --git a/hdl/common/multitini_word_mailbox.sv b/hdl/common/multitini_word_mailbox.sv
+--- a/hdl/common/multitini_word_mailbox.sv
++++ b/hdl/common/multitini_word_mailbox.sv
+@@ -5,7 +5,8 @@
+ // until acknowledged. A destination reset causes a fresh snapshot to be sent.
+ module multitini_word_mailbox #(
+     parameter integer WIDTH = 32,
+-    parameter logic [WIDTH-1:0] RESET_VALUE = '0
++    parameter logic [WIDTH-1:0] RESET_VALUE = '0,
++    parameter logic [WIDTH-1:0] SAMPLE_FOR_CHANGE = '0
+ ) (
+     input logic src_clk, src_resetn,
+     input logic [WIDTH-1:0] value,
+@@ -15,7 +16,17 @@
+ );
+     logic [WIDTH-1:0] sent, destination;
+     logic ready, valid, force_send;
+-    wire changed = (force_send || value != sent) && destination_running;
++    wire [WIDTH-1:0] comparison;
++    for (genvar bit_index=0; bit_index<WIDTH; bit_index++) begin : g_compare
++        if (SAMPLE_FOR_CHANGE[bit_index]) begin : g_sample
++            logic sampled = RESET_VALUE[bit_index];
++            always_ff @(posedge src_clk) sampled <= value[bit_index];
++            assign comparison[bit_index] = sampled;
++        end else begin : g_live
++            assign comparison[bit_index] = value[bit_index];
++        end
++    end
++    wire changed = (force_send || comparison != sent) && destination_running;
+     cdc_bit_sync destination_reset_sync (
+         .clk(src_clk), .resetn(src_resetn), .din(dst_resetn),
+         .dout(destination_running)
+diff --git a/hdl/core/c64/multitini_c64_adapter.sv b/hdl/core/c64/multitini_c64_adapter.sv
+--- a/hdl/core/c64/multitini_c64_adapter.sv
++++ b/hdl/core/c64/multitini_c64_adapter.sv
+@@ -566,8 +566,19 @@
+             core_enable <= 1'b1;
+     end
+ 
++    // C903 only. Sample the existing diagnostic arm while the guest is held
++    // in reset. Changing the diagnostic register during a live transaction
++    // cannot switch the CPU's memory response or retirement schedule.
++    logic allow_high = 1'b0;
++    logic high_mode, mem_opportunity, mem_hit, mem_available;
++    logic raw_cpu_write, main_read_accepted;
++    always_ff @(posedge cpu_clk) if (ext_reset) allow_high <= cpu_config[19];
++
+     multitini_c64_island_memory main_ram_i (
+         .clk_cpu(cpu_clk), .clk_native(core_clk),
++        .high_mode(high_mode), .mem_opportunity(mem_opportunity),
++        .mem_hit(mem_hit), .mem_available(mem_available), .cache_reset(ext_reset),
++        .raw_cpu_write(raw_cpu_write), .main_read_accepted(main_read_accepted),
+         .cpu_ce(cpu_mem_ce), .cpu_ram_we(cpu_mem_ram_we),
+         .cpu_colour_we(cpu_mem_colour_we), .cpu_addr(cpu_mem_addr),
+         .cpu_wdata(cpu_mem_wdata), .ram_low_q(ram_low_q), .ram_high_q(ram_high_q),
+@@ -590,6 +601,9 @@
+     assign island_fio_data = !fio_rd_sid && fast_rd_override ? fast_rd_data : fio_rd_data;
+     multitini_c64_cpu_island #(.FIO_DEPTH(FIO_DEPTH)) cpu_island_i (
+         .clk_cpu(cpu_clk), .c64_aresetn(!reset), .ext_reset(ext_reset),
++        .allow_high(allow_high), .high_mode(high_mode), .mem_opportunity(mem_opportunity),
++        .mem_hit(mem_hit), .mem_available(mem_available),
++        .raw_cpu_write(raw_cpu_write), .main_read_accepted(main_read_accepted),
+         .ext_phase(ext_phase), .ext_frame_run(ext_frame_run),
+         .ext_irq_n(ext_irq_n), .ext_nmi_n(ext_nmi_n), .ext_rdy(ext_rdy),
+         .ext_dma_hold(ext_dma_hold), .pause_request(prg_install_pause || pause_request || extension_pause),
+diff --git a/scripts/build_and_export_xsa.tcl b/scripts/build_and_export_xsa.tcl
+--- a/scripts/build_and_export_xsa.tcl
++++ b/scripts/build_and_export_xsa.tcl
+@@ -282,8 +282,10 @@
+ 
+ if {$image_kind eq "C64"} {
+     require_c64_local_ram implementation
+-    set native_clock [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_c64*}]
+-    set cpu_clock [get_clocks -quiet -filter {NAME =~ *clk_out2*zynq_ps_bd_clk_wiz_c64*}]
++    set native_clock [get_clocks -quiet -filter {NAME =~ *clk_out2*zynq_ps_bd_clk_wiz_c64*}]
++    set cpu_clock [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_c64*}]
++    source [file join $script_dir report_c903.tcl]
++    report_c903 $report_dir $cpu_clock $native_clock
+     set c64_setup_paths [check_c64_turbo_timing implementation $cpu_clock $native_clock \
+         [dict get $c64_timing_policy minimum_setup_ns] 1 0.200 \
+         [dict get $c64_timing_policy minimum_exclusive]]
+@@ -294,7 +296,7 @@
+     if {[string match {*C64_NTSC_MODE=1'b1*} $build_generics]} {
+         set c64_clock_plan {CLKFBOUT_MULT_F 24 DIVCLK_DIVIDE 5 CLKOUT0_DIVIDE_F 22 CLKOUT1_DIVIDE 11}
+     } else {
+-        set c64_clock_plan {CLKFBOUT_MULT_F 38.25 DIVCLK_DIVIDE 7 CLKOUT0_DIVIDE_F 26 CLKOUT1_DIVIDE 13}
++        set c64_clock_plan {CLKFBOUT_MULT_F 38.25 DIVCLK_DIVIDE 7 CLKOUT0_DIVIDE_F 6.5 CLKOUT1_DIVIDE 26}
+     }
+     foreach {property expected} [concat $c64_clock_plan {CLKOUT0_PHASE 0 CLKOUT1_PHASE 0 CLKOUT0_DUTY_CYCLE 0.5 CLKOUT1_DUTY_CYCLE 0.5}] {
+         if {abs([get_property $property $c64_mmcm] - $expected) > 0.000001} {
+diff --git a/scripts/c64_placement_margin.tcl b/scripts/c64_placement_margin.tcl
+--- a/scripts/c64_placement_margin.tcl
++++ b/scripts/c64_placement_margin.tcl
+@@ -10,7 +10,7 @@
+     proc clocks {} {
+         set fabric [get_clocks -quiet clk_fpga_0]
+         set pixel [get_clocks -quiet -filter {NAME =~ *clk_out1*zynq_ps_bd_clk_wiz_video*}]
+-        set fast [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
++        set fast [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
+         if {[llength $fabric] != 1 || [llength $pixel] != 1 || [llength $fast] != 1} {
+             error "Expected exactly one fabric, pixel and C64 CPU clock."
+         }
+@@ -33,7 +33,7 @@
+                 error "$clock setup uncertainty must be $expected ns, got $actual ns."
+             }
+         }
+-        foreach edges {{rise fall} {fall rise}} {
++        foreach edges {{rise rise}} {
+             lassign $edges launch capture
+             set actual [uncertainty -${launch}_from $fast -${capture}_to $fast]
+             if {abs($actual - $cpu_expected) > 0.0005} {
+@@ -44,8 +44,7 @@
+     proc set_values {pixel_value cpu_value} {
+         lassign [clocks] fabric pixel fast
+         set_clock_uncertainty -setup $pixel_value $pixel
+-        set_clock_uncertainty -setup $cpu_value -rise_from $fast -fall_to $fast
+-        set_clock_uncertainty -setup $cpu_value -fall_from $fast -rise_to $fast
++        set_clock_uncertainty -setup $cpu_value -rise_from $fast -rise_to $fast
+     }
+     proc apply {} {
+         require 0.200 0.000 0.200
+diff --git a/scripts/check_c64_turbo_synthesis.tcl b/scripts/check_c64_turbo_synthesis.tcl
+--- a/scripts/check_c64_turbo_synthesis.tcl
++++ b/scripts/check_c64_turbo_synthesis.tcl
+@@ -19,11 +19,12 @@
+     set storage [get_cells -quiet -hier -filter {NAME =~ *main_ram_i/*}]
+     set blocks [filter $storage {REF_NAME =~ RAMB*}]
+     set distributed [filter $storage {REF_NAME =~ RAMD* || REF_NAME =~ RAMS* || REF_NAME =~ RAM32* || REF_NAME =~ RAM64* || REF_NAME =~ RAM128* || REF_NAME =~ RAM256*}]
+-    set main [filter $blocks {NAME =~ *main_low* || NAME =~ *main_high*}]
++    set main [filter $blocks {NAME =~ *ram_lanes* && NAME =~ *bytes*}]
+     set rom [filter $blocks {NAME =~ *basic_kernal* || NAME =~ *character*}]
+     set colour [filter $blocks {NAME =~ *colour*}]
+     c64_turbo_require {[llength $main]==16 && [llength [filter $main {REF_NAME =~ RAMB36*}]]==16} "$stage main RAM must use exactly16 RAMB36"
+-    c64_turbo_require {[llength $distributed]==0} "$stage island memory contains distributed RAM"
++    set cache_lutram [filter $distributed {NAME =~ *cached* || NAME =~ *tags*}]
++    c64_turbo_require {[llength $cache_lutram] > 0 && [llength $cache_lutram] == [llength $distributed]} "$stage island distributed RAM must belong to the data cache and tags"
+     if {$strict_rom} {
+         c64_turbo_require {[llength $rom]==5 && [llength [filter $rom {REF_NAME =~ RAMB36*}]]==5} "$stage live ROM copies must use exactly5 RAMB36"
+         c64_turbo_require {[llength $colour]==1 && [llength [filter $colour {REF_NAME =~ RAMB18*}]]==1} "$stage colour RAM must use one RAMB18"
+@@ -43,7 +44,7 @@
+             }
+         }
+     }
+-    puts "C64_ISLAND_MEMORY_PASS stage=$stage main36=[llength $main] rom36=[llength $rom] colour18=[llength $colour] lutram=0"
++    puts "C64_ISLAND_MEMORY_PASS stage=$stage main36=[llength $main] rom36=[llength $rom] colour18=[llength $colour] cache_lutram=[llength $distributed]"
+ }
+ 
+ proc check_c64_turbo_timing {stage cpu_clock native_clock {minimum_slack 0.100} {island_cycle 1} {duty_user_minimum 0.200} {minimum_exclusive false}} {
+@@ -52,7 +53,9 @@
+     c64_turbo_require {[llength $fast]==1 && [llength $native]==1} "$stage missing or ambiguous clock pair"
+     set fp [get_property PERIOD $fast]
+     set np [get_property PERIOD $native]
+-    c64_turbo_require {round(1000*$np)==2*round(1000*$fp)} "$stage native/CPU clock periods are not exactly2:1 at1ps"
++    # Each printed period has a 1 ps resolution. Check the exact physical
++    # ratio separately from the MMCM primitive parameters in the exporter.
++    c64_turbo_require {abs($np-4.0*$fp)<=0.0025} "$stage native/CPU clock period ratio differs from 4:1"
+     set master [get_property MASTER_CLOCK $fast]
+     c64_turbo_require {$master ne "" && $master eq [get_property MASTER_CLOCK $native]} "$stage clocks do not share a generated-clock master"
+     set blocks [get_cells -quiet -hier -filter {NAME =~ *main_ram_i/* && REF_NAME =~ RAMB*}]
+@@ -64,7 +67,7 @@
+             set clocks [get_clocks -quiet -of_objects [get_pins $cell/$clock_pin]]
+             if {[lsearch -exact $clocks $fast]>=0} {
+                 incr fast_ports
+-                c64_turbo_require {[c64_turbo_pin_inverted $cell $clock_pin]==($island_cycle==1)} "$stage $cell CPU memory clock has wrong polarity"
++                c64_turbo_require {![c64_turbo_pin_inverted $cell $clock_pin]} "$stage $cell CPU memory clock has wrong polarity"
+                 set fast_address_pins [concat $fast_address_pins [get_pins -quiet $cell/${address_pin}*]]
+             } elseif {[lsearch -exact $clocks $native]>=0} {
+                 c64_turbo_require {![c64_turbo_pin_inverted $cell $clock_pin]} "$stage $cell native memory clock is inverted"
+@@ -83,6 +86,7 @@
+         c64_turbo_require {($minimum_exclusive && $slack>$minimum_slack) ||
+             (!$minimum_exclusive && $slack>=$minimum_slack)} \
+             "$stage island setup slack $slack fails minimum $minimum_slack (exclusive=$minimum_exclusive) on $pair"
++        c64_turbo_require {[get_property EXCEPTION $path] eq ""} "$stage $pair has an exception"
+         if {$source ne $destination} {
+             set requirement [get_property REQUIREMENT $path]
+             c64_turbo_require {abs($requirement-$fp)<0.001} "$stage cross-clock requirement $requirement is not one fast period $fp"
+@@ -93,13 +97,13 @@
+     }
+     if {$island_cycle==1} {
+         set half [get_timing_paths -from $fast -to $fast_address_pins -max_paths 1]
+-        c64_turbo_require {[llength $half]==1} "$stage missing CPU-to-BRAM half-period path"
++        c64_turbo_require {[llength $half]==1} "$stage missing CPU-to-BRAM rising-edge path"
+         set requirement [get_property REQUIREMENT $half]
+-        c64_turbo_require {abs($requirement-$fp/2.0)<0.002} "$stage CPU memory path lost its half-period requirement"
++        c64_turbo_require {abs($requirement-$fp)<0.002} "$stage CPU memory path lost its one-period requirement"
+         set uncertainty [get_property UNCERTAINTY $half]
+         set user_uncertainty [get_property USER_UNCERTAINTY $half]
+         c64_turbo_require {$user_uncertainty>=$duty_user_minimum-0.0001} "$stage memory probe lost the explicit duty uncertainty term"
+-        puts "C64_ISLAND_HALF_PERIOD_PASS stage=$stage requirement_ns=$requirement reported_uncertainty_ns=$uncertainty user_uncertainty_ns=$user_uncertainty"
++        puts "C64_ISLAND_QUARTER_SLOT_PASS stage=$stage requirement_ns=$requirement reported_uncertainty_ns=$uncertainty user_uncertainty_ns=$user_uncertainty"
+     }
+     puts "C64_CLOCK_PAIR_PASS stage=$stage fast=$fast native=$native period_ps=[expr {round($fp*1000)}]"
+     return $setup_paths
+diff --git a/scripts/create_project.tcl b/scripts/create_project.tcl
+--- a/scripts/create_project.tcl
++++ b/scripts/create_project.tcl
+@@ -549,19 +549,20 @@
+     # model, and redefining its waveform fails TIMING-1. Use the reviewed
+     # ps-exact fallback (-102 ppm); NTSC uses the exact primary plan.
+     set c64_clock_mhz [expr {$c64_ntsc_mode ? 32.727273 : 31.524725}]
++    if {$c64_ntsc_mode} {error "C903 is the PAL-only diagnostic clock plan"}
+ }
+ set_property -dict [list \
+-    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ $c64_clock_mhz \
++    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ [expr {$machine eq "C64" ? 4*$c64_clock_mhz : $c64_clock_mhz}] \
+     CONFIG.PRIM_IN_FREQ {150.000} \
+     CONFIG.PRIM_SOURCE {No_buffer} \
+     CONFIG.RESET_PORT {resetn} \
+     CONFIG.RESET_TYPE {ACTIVE_LOW}] $c64_wiz
+ if {$machine eq "C64"} {
+     set_property -dict [list CONFIG.NUM_OUT_CLKS {2} CONFIG.CLKOUT2_USED {true} \
+-        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ [expr {2*$c64_clock_mhz}] \
++        CONFIG.CLKOUT2_REQUESTED_OUT_FREQ $c64_clock_mhz \
+         CONFIG.CLKOUT2_REQUESTED_PHASE {0.000}] $c64_wiz
+     if {$c64_ntsc_mode} {set c64_mmcm_plan {5 24.0 22.0 11}} \
+-    else {set c64_mmcm_plan {7 38.25 26.0 13}}
++    else {set c64_mmcm_plan {7 38.25 6.5 26}}
+     lassign $c64_mmcm_plan c64_d c64_m c64_o0 c64_o1
+     set_property -dict [list CONFIG.OVERRIDE_MMCM {true} \
+         CONFIG.MMCM_DIVCLK_DIVIDE $c64_d CONFIG.MMCM_CLKFBOUT_MULT_F $c64_m \
+@@ -625,11 +626,11 @@
+     [get_bd_pins $ps/M_AXI_GP0_ACLK] [get_bd_pins $ps/S_AXI_HP0_ACLK] \
+     [get_bd_pins $ps/S_AXI_HP1_ACLK]
+ if {$machine eq "C64"} {
+-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] [get_bd_pins $ps/S_AXI_HP3_ACLK]
++    connect_bd_net [get_bd_pins $c64_wiz/clk_out2] [get_bd_pins $ps/S_AXI_HP3_ACLK]
+ } else {
+     connect_bd_net [get_bd_pins $ps/FCLK_CLK0] [get_bd_pins $ps/S_AXI_HP3_ACLK]
+ }
+-if {$machine eq "C64" || $amiga_ap68040} {
++if {$amiga_ap68040} {
+     connect_bd_net [get_bd_pins $c64_wiz/clk_out2] $c64_cpu_clk
+ } else {
+     connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_cpu_clk
+@@ -660,7 +661,8 @@
+     [get_bd_pins $video_reset/dcm_locked]
+ connect_bd_net [get_bd_pins $video_reset/peripheral_aresetn] $video_aresetn
+ 
+-connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_clk \
++set machine_native_output [expr {$machine eq "C64" ? "clk_out2" : "clk_out1"}]
++connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_clk \
+     [get_bd_pins $c64_reset/slowest_sync_clk]
+ # HP2's ACLK is FCLK0 for the Genesis, NES, Spectrum and Atari source rings, and in
+ # every image without an HP2 client. C64 REU and IIgs CPU RAM clock HP2 from the
+@@ -670,14 +672,14 @@
+ # only once PCAP starts. No PS7 setting changes, so ps7_init.c must stay
+ # identical; packaging verifies its hash against the firmware's FSBL.
+ if {$machine in {C64 APPLE_IIGS AMIGA}} {
+-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] [get_bd_pins $ps/S_AXI_HP2_ACLK]
++    connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] [get_bd_pins $ps/S_AXI_HP2_ACLK]
+ } else {
+     connect_bd_net [get_bd_pins $ps/FCLK_CLK0] [get_bd_pins $ps/S_AXI_HP2_ACLK]
+ }
+ if {$machine eq "VECTREX"} {
+     connect_bd_net [get_bd_pins $c64_wiz/clk_out2] $c64_capture_clk
+ } else {
+-    connect_bd_net [get_bd_pins $c64_wiz/clk_out1] $c64_capture_clk
++    connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_capture_clk
+ }
+ connect_bd_net [get_bd_pins $c64_wiz/locked] \
+     [get_bd_pins $c64_reset/dcm_locked]
+diff --git a/scripts/optimize_c64_cpu_margin.tcl b/scripts/optimize_c64_cpu_margin.tcl
+--- a/scripts/optimize_c64_cpu_margin.tcl
++++ b/scripts/optimize_c64_cpu_margin.tcl
+@@ -8,8 +8,8 @@
+         if {![string is double -strict $value]} {error "Nonnumeric clock uncertainty"}
+         return $value
+     }
+-    proc require_halves {fast expected} {
+-        foreach edges {{rise fall} {fall rise}} {
++    proc require_cpu {fast expected} {
++        foreach edges {{rise rise}} {
+             lassign $edges launch capture
+             set path [get_timing_paths -quiet -${launch}_from $fast -${capture}_to $fast -delay_type max -max_paths 1]
+             if {[llength $path]!=1 || abs([uncertainty $path]-$expected)>0.00001} {
+@@ -35,9 +35,9 @@
+     proc other_uncertainties {fast native} {
+         set result {}
+         foreach type {max min} {
+-            foreach edges {{rise rise} {rise fall} {fall rise}} {
++            foreach edges {{rise rise}} {
+                 lassign $edges launch capture
+-                if {$type eq "max" && $launch ne $capture} {continue}
++                if {$type eq "max"} {continue}
+                 set path [get_timing_paths -quiet -${launch}_from $fast -${capture}_to $fast -delay_type $type -max_paths 1]
+                 if {[llength $path]!=1} {error "Missing unchanged CPU $edges $type relation"}
+                 dict set result "cpu-$launch-$capture-$type" [uncertainty $path]
+@@ -56,25 +56,23 @@
+         }
+         return $result
+     }
+-    set fast [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
+-    set native [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
++    set fast [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_c64_0]
++    set native [get_clocks -quiet clk_out2_zynq_ps_bd_clk_wiz_c64_0]
+     if {[llength $fast]!=1 || [llength $native]!=1} {error "Missing exact C64 related clock pair"}
+-    require_halves $fast 0.200
++    require_cpu $fast 0.200
+     set original_identity [clock_identity]
+     set original_other [other_uncertainties $fast $native]
+     set failed [catch {
+-        set_clock_uncertainty -setup 0.300 -rise_from $fast -fall_to $fast
+-        set_clock_uncertainty -setup 0.300 -fall_from $fast -rise_to $fast
+-        require_halves $fast 0.300
++        set_clock_uncertainty -setup 0.300 -rise_from $fast -rise_to $fast
++        require_cpu $fast 0.300
+         if {[clock_identity] ne $original_identity || [other_uncertainties $fast $native] ne $original_other} {
+             error "C64 margin changed a non-target clock relation"
+         }
+         phys_opt_design -directive AggressiveExplore
+     } failure options]
+     # Restore even if an optimizer or validation error is raised.
+-    set_clock_uncertainty -setup 0.200 -rise_from $fast -fall_to $fast
+-    set_clock_uncertainty -setup 0.200 -fall_from $fast -rise_to $fast
+-    require_halves $fast 0.200
++    set_clock_uncertainty -setup 0.200 -rise_from $fast -rise_to $fast
++    require_cpu $fast 0.200
+     if {[clock_identity] ne $original_identity || [other_uncertainties $fast $native] ne $original_other} {
+         error "C64 clock or non-target uncertainty changed during physical optimization"
+     }

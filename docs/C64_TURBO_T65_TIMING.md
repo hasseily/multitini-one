@@ -1,5 +1,242 @@
 # C64 turbo evidence: T65 against block RAM, out-of-context timing
 
+## November 28 follow-up
+
+At the existing PAL clock, three matched out-of-context routes included
+the production 6510, governor, mapper and shared memory. The original CPU
+setup margin was +0.585 ns. Selecting X or Y directly in the indexed-address
+adder improved the falling-to-rising BRAM data path by 0.683 ns. The overall
+CPU margin rose to +0.669 ns as the rising-to-falling read selector became
+critical. Decoding that selector directly from the mapped memory type and
+fast-I/O region brought CPU setup margin to +1.252 ns and CPU hold margin
+to +0.193 ns. Total LUT use in the three routes was 986, 965 and 963.
+The full machine adds the native devices and shared FPGA shell.
+
+The full C64 images with the loader, X/Y adder and one-hot read-selector
+changes passed the default routing policy at the existing CPU clocks.
+The comparison below uses the M0.8.3 release capture `4D00C714` and
+the new source capture `4D00C902`.
+
+| Standard | CPU clock | Release LUTs | New LUTs | Release CPU setup | New CPU setup | New overall setup / hold |
+|---|---:|---:|---:|---:|---:|---:|
+| PAL | 63.05 MHz | 42,697 | 41,763 | +0.187 ns | +0.759 ns | +0.177 / +0.056 ns |
+| NTSC | 65.45 MHz | 42,479 | 42,047 | +0.275 ns | +0.402 ns | +0.177 / +0.045 ns |
+
+The release and current full-image source captures also contain different
+shared-shell revisions. In a matched, isolated cartridge-loader route,
+removing the two bank-history maps reduced usage from 1,194 to 657 LUTs
+and from 786 to 402 flip-flops. Packet validation still rejects overlaps,
+including a second bank-zero packet after a first 16 KiB packet.
+
+The original experiment below used a half-cycle RAM round trip. A later
+experiment connected the production 6510 to 64 KiB of byte-writable RAM
+on the rising clock edge. Its 256-byte write-through cache routed at
+7.929 ns on the XC7Z020-2, with +0.162 ns setup and +0.165 ns hold.
+The circuit used 917 LUTs and 16 RAMB36 blocks. The CPU can advance on
+each cache hit. A miss holds its current bus cycle while the RAM supplies
+the word.
+
+At that clock, the simulated retired bus cycles and elapsed clocks give
+125.06 million 6510 cycles/s for CRC-8, 123.51 million for a prime sieve
+and 96.55 million for a page-crossing copy. The harness covers the CPU
+and private memory. The released C64's governor, memory map, VIC, SID,
+DMA and native memory port require separate integration and timing tests.
+The [timing study](../tests/c64_6510_timing/README.md) includes the HDL,
+the differential workload, and commands to reproduce simulation and routing.
+
+### C64 adapter at four times the native FPGA clock
+
+The experimental PAL clock plan takes 150 MHz into an MMCM with a divide
+of 7 and a multiplier of 38.25. Output divides of 6.5 and 26 supply the
+6510 at 126.10 MHz and the machine at 31.52 MHz. The native VIC, SID, CIA
+and external I/O retain their original cadence. The CPU can take a cache hit
+on any fast edge. Stores wait for a safe shared-memory slot. On a local store
+the island records the actual write before it can retire the instruction's
+bus cycle. A write to `$FF00` also waits for its native snoop.
+
+The full diagnostic adapter loaded a guest program and ran the same INX/store
+loop at two speeds in XSim. In 32,768 fast clocks the normal 64× row delivered
+16,384 6510 cycles. The experimental row delivered 32,399. At the PAL clock
+these are **63.05 and 124.68 million 6510 cycles/s**. The test checked the
+alternating guest store values and verified that changing the diagnostic
+arm during execution took effect only after reset.
+
+The machine rate fixture checks all 320 existing PAL and NTSC measurements
+against a stock run. All matched in guest cycles, elapsed time and forwarded
+I/O spacing. With the display and sprites disabled, the experimental PAL row
+delivered 104.81 million cycles/s for repeated RAM reads, 106.19 million
+for alternating RAM loads and stores, and 123.78 million for indirect-indexed
+reads. Main-RAM read-modify-write delivered 87.72 million. The forwarded
+`$DE80` loop still performed one native access per phi2 and delivered
+3.89 million classic bus cycles/s. These are simulated workload rates.
+
+The longer PAL workload exposed a cost of keeping each prefetched word in
+a separate buffer. Looped code could fetch that word repeatedly after the
+next prefetch displaced it. Installing each response in the same 256-byte
+cache as a demand read preserves it until eviction. Both implementations
+produced CRC `$94`, a count of 31 primes and the same classic bus-cycle
+counts. The following rates use the actual C64 machine fixture with the
+screen disabled, measured between opcode fetches in millions of 6510 cycles/s.
+
+| PAL workload | Existing 64× | Separate read-ahead word | Read-ahead installed in cache |
+|---|---:|---:|---:|
+| Sequential immediate loads | 63.05 | 84.07 | 84.07 |
+| Register and branch loop | 63.05 | 125.71 | 125.90 |
+| Page-crossing indexed copy | 63.05 | 78.42 | 78.24 |
+| CRC-8 | 63.05 | 96.04 | 125.36 |
+| Prime sieve | 63.05 | 111.43 | 116.75 |
+
+With the VIC display and sprites enabled, CRC-8 encountered 5,504 fast
+clocks with BA low. The cache-fill variant delivered 102.11 million cycles/s
+PAL and 106.01 million NTSC during that interval. The bench synchronizes
+the workload to the raster and verifies the CRC and prime count after each run.
+
+The following routes include the two MMCM outputs, 6510, governor, mapper,
+64 KiB main RAM, ROM and colour RAM. Native-device pins terminate in registers
+in this harness. Each case uses 21 RAMB36 blocks and one RAMB18. LUT and
+flip-flop totals include the harness registers. All four routes have zero
+setup and hold violations with the nominal 0.200 ns CPU setup uncertainty.
+
+| CPU island | Clock | LUTs | Flip-flops | Setup slack | Hold slack |
+|---|---:|---:|---:|---:|---:|
+| PAL, separate word | 126.10 MHz | 1,363 | 945 | +0.167 ns | +0.055 ns |
+| PAL, prefetch into cache | 126.10 MHz | 1,349 | 884 | +0.191 ns | +0.090 ns |
+| NTSC, separate word | 130.91 MHz | 1,401 | 945 | +0.163 ns | +0.073 ns |
+| NTSC, prefetch into cache | 130.91 MHz | 1,367 | 884 | +0.162 ns | +0.074 ns |
+
+### Full PAL diagnostic
+
+Both experimental full-board images missed the 126.10 MHz target during
+placement. The CPU-only harness registers its native inputs. In the actual
+machine, the decision that permits a fast memory access includes the loader,
+cartridge and REU write decode. In the `4D00C903` post-optimization timing
+report, the native-to-CPU path had 23 logic levels and −6.491 ns of setup
+slack at the 7.929 ns requirement.
+
+The `4D00C904` placed checkpoint measured −4.532 ns from native reset through
+write arbitration to the fast RAM write enable. Within the CPU clock domain,
+the microcycle-to-VIC/SID read path measured −2.165 ns. The worst path from
+the CPU back to the native domain had +1.446 ns. Both diagnostic builds were
+stopped before final routing.
+
+### C905 timing changes and simulation
+
+The fast CPU now takes its write reservation from the CPU proxy, REU and
+loader write requests. The cartridge and colour decoders still qualify
+the native memory write. The CPU samples the fast VIC/SID read address
+inside the existing read gap, preserving the original device sampling
+edge. The 6510 reuses the PC low byte for a branch dummy read, and the
+fast I/O queue computes the incoming entry's dependencies separately from
+the occupied entries. The governor uses a registered native phase for
+its stock-rate grant lookup.
+
+Both standards used the same 144 implementation inputs, fingerprint
+`dc285ff371d470e5b8ea139ebc64d58af72b72be2541d69e72d69d415c48794e`.
+Simulation matched 68,320 retired cycles in 80 ordering cases. All 340 rate
+measurements and 40 VIC-on/off workload intervals matched C904 exactly,
+including wait clocks. With the VIC active, CRC-8 still delivered 102.11
+million 6510 cycles/s PAL and 106.01 million NTSC.
+
+The routed C905 NTSC CPU met the default +0.100 ns floor in all three
+groups at 130.91 MHz. The full image missed video setup by 0.210 ns on
+the framebuffer line-buffer address. The PAL CPU missed setup by 0.009 ns.
+The table uses the final routed checkpoints with nominal constraints.
+
+| C905 board | LUTs | Flip-flops | CPU to CPU | Native to CPU | CPU to native | Video setup | Worst hold |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PAL, 126.10 MHz | 42,367 | 36,246 | −0.009 ns | +0.009 ns | +1.081 ns | +0.230 ns | +0.030 ns |
+| NTSC, 130.91 MHz | 42,123 | 36,246 | +0.157 ns | +0.107 ns | +0.965 ns | −0.210 ns | +0.029 ns |
+
+### C906 full-board result
+
+Both full C64 boards closed timing at four times the native clock. The
+required setup floor for the CPU domain and its two crossings is
+**+0.050 ns inclusive**. Both original runs also cleared the +0.100 ns
+floor in effect when they launched. The table uses the final routed device
+with the nominal CPU setup uncertainty of 0.200 ns.
+
+| Board | 6510 clock | CPU to CPU | Native to CPU | CPU to native | Whole-board setup | Whole-board hold | Total LUTs | Flip-flops |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PAL | 126.10 MHz | +0.116 ns | +0.125 ns | +2.172 ns | +0.116 ns | +0.050 ns | 42,308 | 36,047 |
+| NTSC | 130.91 MHz | +0.270 ns | +0.336 ns | +1.296 ns | +0.177 ns | +0.045 ns | 42,373 | 36,051 |
+
+Compared with the starting production boards, C906 uses 389 fewer LUTs
+on PAL and 106 fewer on NTSC. The four-clock designs use 545 and 326
+more LUTs than the optimized normal-speed C902 builds. Each C906 board
+uses 118 RAMB36s, 23 RAMB18s and 189 DSP blocks.
+
+The CPU decodes main RAM and I/O directly from the sampled bank state,
+allows the branch carry to calculate in parallel with opcode decode, and
+selects the SID register within each chip before choosing the chip. The
+framebuffer reader places each C64 line in a 128-word bank, wiring the
+bank bits directly to its existing block RAM. The shared scanout test
+checked 80,318 pixels, including every visible row boundary in its cases.
+
+The 340 speed rows, 68,320 retired bus cycles and 40 workload intervals
+matched C905 exactly. The full-adapter tests covered 2,048 REU bytes and
+all 1,920 native RAM and colour writes across both standards. With the
+VIC active, the guest CRC loop delivered 102.11 million cycles/s on PAL
+and 106.01 million on NTSC in simulation.
+
+On November 29, the board operator reported **124.14 million 6510-equivalent
+cycles/s** on the PAL RAM loop at the 126.1 MHz setting, with badline timing
+and disk auto-slow both off. The [benchmark](../tests/c64_6510_timing/board/README.md)
+timed register loops over 128 native VIC frames. The tested PRG had SHA-256
+`89df07443026912dc329438676b01289aa91bf3792e293e8b5226c33899c7f17`.
+An earlier run completed 917 blocks and displayed 0.91 MHz. The menu then
+reported an active rate of 1 MHz. Both options changed between runs, so
+the individual effects were not measured. NTSC board measurement is pending.
+
+### Disk auto-slow after a load
+
+On the same PAL C906 card, the IEC guard reported a held serial line after
+loading `ram-speed.prg`. Disk auto-slow was on, Manual speed was at index 15,
+and badline timing was disabled in both runs. Changing only CPU configuration
+bit 11 isolated the cause.
+
+| Idle release | CPU config | Settled guard status | Completed blocks | Displayed MHz |
+|---|---|---|---:|---:|
+| Off | `0018151f` | IEC held, fast off, index 0 | 917 | 0.91 |
+| On | `00181d1f` | Clear, fast on, index 15 | 123,764 | 124.14 |
+
+During the second direct PRG load, UART status returned to index 0 and
+reported IEC held. After the load it returned to index 15 automatically.
+The counts came from the benchmark's guest RAM and cover 128 PAL frames.
+This board test used the installed C906 firmware's diagnostic control.
+
+The original guard restarted its 500 ms timer on every native clock while
+any monitored line was low. The stock KERNAL can park IEC CLK low at BASIC.
+The fast drive ROM can also leave its parallel strobe low after a successful
+native load. Both idle patterns occurred in PAL and NTSC ROM simulation.
+The physical guard status identifies a held serial line but does not
+identify the individual wire.
+
+ARM test firmware `M0.8.3-devC907` enables the existing idle-release
+capability whenever disk auto-slow is on. If every line is released, the
+ordinary 500 ms holdoff applies. If a line stays low without any serial or
+parallel transitions for two seconds, turbo resumes. The next transition
+immediately re-arms the guard. The C906 FPGA images already implement both
+timers.
+
+The source reconstruction, build and regression commands are in the
+[timing test kit](../tests/c64_6510_timing/README.md).
+The 144-input fingerprint of the routed builds was
+`c95b08a4e750ee34421d99b247987304d09f13550c4be7308bbee023804f5e4b`.
+The recipe for the +0.050 ns policy changes only the signoff policy and
+its capture script, giving
+`472fbabb7030c9f06f2767d71ec6439b52052ef19a297a50e7a5d728a2f51f62`.
+
+Vivado exported both XSAs. The embedded bitstreams matched the implemented
+files byte for byte. The fast mode samples CPU configuration bit 19 during
+guest reset and applies to turbo index 15 with the C64U top-speed flag clear.
+
+| C906 artifact | PAL SHA-256 | NTSC SHA-256 |
+|---|---|---|
+| XSA | `e79657211dfd56595f4913efbd8a93b04a828d503bd0762998fcb6b67e9b72b7` | `6a6e654a4af0d9b84c46490ca415ce1247c686b205832a17d268400e9274bbc8` |
+| Bitstream | `47d8626b97825699fdb11942a23dd5ed653ae1d3051bd1cda81e35864916866d` | `8f39dbd2c2392b56ff3da50e747b6476aee60fb41a25aa484ae04393a9277344` |
+
+## Original October 23 experiment
+
 Investigation report written on 2026-10-23 for the design in [C64_TURBO_DESIGN.md](C64_TURBO_DESIGN.md), against commit 5341812 (branch c64-turbo). It is design-stage evidence: no repository file was changed and nothing here is board-tested. Paths to throwaway session files were removed; those files are not kept.
 
 Original title: T65 one-bus-cycle-per-clock vs block RAM: OOC timing experiment on xc7z020clg484-2 (Vivado 2025.2)

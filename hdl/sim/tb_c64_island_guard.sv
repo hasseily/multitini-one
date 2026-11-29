@@ -38,6 +38,53 @@ module tb_island_guard;
         #1;
     endtask
 
+    // BASIC can park host CLK low. The parallel drive ROM can instead
+    // finish a load with its strobe low. Both may sit there until the next
+    // command. Drive the other endpoint during that next transaction.
+    task automatic load_after_park(input logic parallel);
+        @(negedge clk);
+        holdoff_select = 0;
+        static_hold_release = 0;
+        c64_iec_data = 1;
+        c64_par_stb = 1;
+        c64_iec_clk = parallel;
+        drive_par_stb = !parallel;
+        repeat (16) step();
+        check_value(!turbo_active && block_cause == (parallel ? 2 : 1),
+                    "legacy guard remains blocked with drive idle");
+
+        @(negedge clk);
+        static_hold_release = 1;
+        step();
+        check_value(turbo_active && block_cause == 0, "parked bus returns to turbo");
+        // ATN falling begins the next transfer. No turbo opportunity is
+        // allowed on this edge, even though the idle counter was saturated.
+        @(negedge clk);
+        c64_iec_atn = 0;
+        #1;
+        check_value(!turbo_active, "next load trips the guard before the next clock");
+        step();
+        repeat (5) begin
+            repeat (8) begin
+                step();
+                check_value(!turbo_active, "active transfer stays at native speed");
+            end
+            @(negedge clk);
+            drive_iec_data = !drive_iec_data;
+            step();
+        end
+        @(negedge clk);
+        c64_iec_atn = 1;
+        drive_iec_data = 1;
+        step();
+        repeat (12) begin
+            check_value(!turbo_active, "second parked interval observes the full timeout");
+            step();
+        end
+        step();
+        check_value(turbo_active && block_cause == 0, "turbo resumes after second load");
+    endtask
+
     initial begin
         repeat (2) step();
         reset = 1'b0;
@@ -131,6 +178,8 @@ module tb_island_guard;
         repeat(13)step();check_value(turbo_active,"static IEC release masks both paths");
         @(negedge clk);static_hold_release=0;#1;
         check_value(!turbo_active && block_cause==1,"disabling experiment restores held gate");
+        load_after_park(0);
+        load_after_park(1);
         $display("GUARD PASS checks=%0d",checks);
         $finish;
     end

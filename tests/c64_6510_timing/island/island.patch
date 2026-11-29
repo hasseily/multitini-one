@@ -1,0 +1,579 @@
+--- a/T65.vhd
++++ b/T65.vhd
+@@ -695,8 +695,8 @@
+   -- that value must not leak onto the first dummy read. For a page crossing
+   -- the following dummy read still uses the old high byte. A stalled cycle
+   -- holds these addresses because the saved value changes only on Enable.
+-  pc_bus_addr <= PC when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "010"
+-    else branch_dummy_addr when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "011"
++  pc_bus_addr <= branch_dummy_addr when Mode = "00" and IR(4 downto 0) = "10000" and MCycle = "011"
++    else PC when Mode = "00"
+     else PC(15 downto 8) & PCAdder(7 downto 0);
+ 
+   with Set_Addr_To_r select
+--- a/cpu_6510.vhd
++++ b/cpu_6510.vhd
+@@ -32,6 +32,7 @@
+ entity cpu_6510 is
+ 	generic (
+ 		SEPARATE_BUS_START : boolean := false;
++        SEPARATE_PORT_ENABLE : boolean := false;
+ 		PULLUP        : unsigned(7 downto 0) := x"17";
+ 		FLOATING      : unsigned(7 downto 0) := x"C8";
+ 		FALLOFF_MASK  : unsigned(7 downto 0) := x"C0";
+@@ -39,6 +40,7 @@
+ 	);
+ 	port (
+         store_port : out std_logic;
++        port_enable : in std_logic := '0';
+ 		clk     : in  std_logic;
+ 		enable  : in  std_logic;
+ 		bus_start : in std_logic := '0';
+@@ -70,6 +72,7 @@
+ 	signal portRead : unsigned(7 downto 0);
+ 
+ 	signal accessIO : std_logic;
++    signal store_port_q, port_ce : std_logic;
+ begin
+ 
+ 	cpu: entity work.T65
+@@ -89,7 +92,7 @@
+ 		A       => localA,
+ 		DI      => localDi,
+ 		DO      => localDo,
+-        Store_Port => store_port,
++        Store_Port => store_port_q,
+ 		NMI_ack => nmi_ack
+ 	);
+ 
+@@ -97,14 +100,16 @@
+ 	localDi <= localDo when localWe = '0' else std_logic_vector(di)
+ 		when accessIO = '0' else std_logic_vector(portRead);
+ 
+-	io_port: entity work.multitini_c64_6510_port
++	store_port <= store_port_q;
++    port_ce <= port_enable when SEPARATE_PORT_ENABLE else enable;
++    io_port: entity work.multitini_c64_6510_port
+ 	generic map (
+ 		PULLUP => PULLUP, FLOATING => FLOATING,
+ 		FALLOFF_MASK => FALLOFF_MASK, FALLOFF_TICKS => FALLOFF_TICKS
+ 	)
+ 	port map (
+ 		clk => clk, reset => reset,
+-		write_enable => accessIO and not localWe and enable,
++		write_enable => store_port_q and not localWe and port_ce,
+ 		register_select => localA(0), write_data => unsigned(localDo),
+ 		external_input => diIO, decay_tick => port_tick,
+ 		read_data => portRead, output_pins => doIO
+--- a/multitini_c64_cpu_island.sv
++++ b/multitini_c64_cpu_island.sv
+@@ -27,6 +27,9 @@
+     output wire [7:0] cpu_mem_wdata,
+     input wire [7:0] ram_low_q,ram_high_q,rom_q,char_q,
+     input wire [3:0] colour_q,
++    input wire mem_hit, mem_available,
++    output wire mem_opportunity, output wire high_mode, input wire allow_high,
++    output wire raw_cpu_write, main_read_accepted,
+     output wire [9:0] fio_rd_addr,
+     output wire fio_rd_sid,
+     input wire [7:0] fio_rd_data,
+@@ -54,10 +57,10 @@
+     reg [7:0] last_vic_q=0,port_input_q=8'h17;
+     reg tick_seen=0,irq_marker_q=0,irq_marker_seen=0;
+     reg b0_seen=0,b1_seen=0,en_q=0,en_qq=0;
+-    reg forward_is_ack=0,ff00_stored=0;
++    reg forward_is_ack=0,local_store_done=0;
+     reg [7:0] io2_q=0;
+     reg [5:0] di_select=6'b100000;
+-    wire [7:0] cpu_di=({8{di_select[0]}}&ram_low_q) |
++    wire [7:0] original_di=({8{di_select[0]}}&ram_low_q) |
+                      ({8{di_select[1]}}&ram_high_q) |
+                      ({8{di_select[2]}}&rom_q) |
+                      ({8{di_select[3]}}&char_q) |
+@@ -65,8 +68,22 @@
+                      ({8{di_select[5]}}&b0_data);
+     wire map_ok,local_cycle,local_write,port_write,colour_cycle;
+     wire fio_cycle,forward_cycle,forward_ioonly,ff00_local,forward_ack,ram_store,colour_store;
++    wire [5:0] read_select;
+     wire [2:0] read_source;
+-    wire [5:0] read_select;
++    wire main_read = (|read_select[1:0]) && !cpu_write;
++    wire [7:0] cpu_di = turbo_active && state==RUN && main_read ? ram_low_q : original_di;
++    reg [1:0] sub_q=0;
++    wire [1:0] subphase=phase_q[0]==ext_phase[0] ? sub_q+2'd1 : 2'b0;
++    always @(posedge clk_cpu) sub_q <= subphase;
++    // Subphases 0 and 2 are 1/4 and 3/4 of a native period past its rising edge.
++    assign mem_opportunity = !subphase[0];
++    wire legacy_edge = subphase[0];
++    assign high_mode=allow_high && turbo_active && active_index==15 && !active_c64u_top;
++    wire advance=high_mode || legacy_edge;
++    reg legacy_en=0;
++    always @(posedge clk_cpu) if(advance) legacy_en<=cpu_enable;
++    reg en_qqq=0,en_qqqq=0; always @(posedge clk_cpu) en_qqqq<=en_qqq;
++    always @(posedge clk_cpu) en_qqq <= en_qq;
+     wire halt_q=active_badline && !ba_q;
+     wire grant_q,credit_q;
+     wire all_done_q,fetch_done_q;
+@@ -89,21 +106,25 @@
+     wire dependency_ok=(!cpu_address[10] && cpu_address[5:0]==6'h1e) ? !clr_m2m_pend_q :
+                        (!cpu_address[10] && cpu_address[5:0]==6'h1f) ? !clr_m2d_pend_q :
+                        (cpu_address[10] && !sid_live) ? !latch_pend_q : 1'b1;
+-    wire read_gap_ok=!en_q && ((VIC_READ_GAP==2)||!en_qq);
++    wire read_gap_ok=!en_q && !en_qq && !en_qqq && (VIC_READ_GAP==2 || !en_qqqq);
+     wire base=turbo_active && state==RUN && grant_q && run_q &&
+               !halt_q && map_ok && !ack_wait_q && !reset_q;
+-    wire local_ok=base && local_cycle &&
+-        (cpu_write ? fetch_done_q : (!colour_cycle || read_gap_ok));
+-    wire fio_ok=base && fio_cycle && !busy_q &&
++    wire compat_local_ok=legacy_edge && (cpu_write ? (fetch_done_q && local_store_done) : !colour_cycle || read_gap_ok);
++    wire local_ok=base && local_cycle && (!high_mode ? compat_local_ok :
++        (cpu_write ? (fetch_done_q && mem_available && mem_opportunity) :
++         main_read ? (mem_hit && mem_available) : (legacy_edge && read_gap_ok)));
++    assign raw_cpu_write=cpu_write;
++    assign main_read_accepted=main_read && local_ok;
++    wire fio_ok=base && fio_cycle && legacy_edge && !busy_q &&
+         (cpu_write ? !full_q : (read_gap_ok && !wr_pend_q && dependency_ok && (!may_push||!full_q)));
+     wire fresh_forward_reply=state==FWD && b1_toggle!=b1_seen &&
+         b0_seq==isl_x_req_seq && !b0_exact;
+     wire completion_ready=((fresh_forward_reply && !b1_dma_hold && !forward_is_ack) || state==COMPLETE ||
+         (state==ACKWAIT && irq_marker_q!=irq_marker_seen) ||
+         (state==DMAWAIT && !dma_q && (!forward_is_ack || irq_marker_q!=irq_marker_seen)));
+-    wire completion_enable=turbo_active && completion_ready &&
++    wire completion_enable=(high_mode || legacy_edge) && turbo_active && completion_ready &&
+         (credit_q||grant_q) && !halt_q && !ack_wait_q && run_q && !reset_q;
+-    wire exact_enable=!turbo_active && state==EXACT && b0_toggle!=b0_seen && !reset_q;
++    wire exact_enable=legacy_edge && !turbo_active && state==EXACT && b0_toggle!=b0_seen && !reset_q;
+     assign cpu_enable=exact_enable || local_ok || fio_ok || completion_enable;
+     wire nmi_safe,unused_rearm,t65_nmi_n,nmi_used;
+     // Forced exact takes its normal boundary. The NMI helper carries any
+@@ -113,18 +134,17 @@
+         active_badline!=b1_badline || active_c64u_top!=b1_c64u_top);
+     wire forward_wait=turbo_active && ((state==RUN && forward_cycle) ||
+                                       state==FWD || state==COMPLETE || state==ACKWAIT || state==DMAWAIT);
+-    wire ff00_write=base && ff00_local && fetch_done_q && !ff00_stored;
+-    wire issue_forward=turbo_active && state==RUN && forward_cycle && map_ok &&
+-        all_done_q && !ack_wait_q && run_q && !halt_q && (!ff00_local || ff00_stored || ff00_write);
++    wire issue_forward=(high_mode || legacy_edge) && turbo_active && state==RUN && forward_cycle && map_ok &&
++        all_done_q && !ack_wait_q && run_q && !halt_q && (!ff00_local || local_store_done || cpu_mem_ram_we);
+ 
+     // At a CPU edge, native phase equal to its prior sampled value means
+     // the second fast edge of that native phase. A changed phase means first.
+     // Register the NEXT retiring slot's grant before its BRAM falling edge.
+-    assign fast_slot={ext_phase,(phase_q==ext_phase)};
++    assign fast_slot={ext_phase,subphase[1]};
+     multitini_c64_island_governor governor_i (
+-        .clk(clk_cpu),.reset(reset_q),.turbo(turbo_active),.policy_changed(policy_changed),
++        .clk(clk_cpu),.advance(advance),.reset(reset_q),.turbo(turbo_active),.policy_changed(policy_changed),
+         .rate_index(active_index),.c64u_top(active_c64u_top),
+-        .slot_next(fast_slot+6'd1),.frame_run_next(ext_frame_run),
++        .slot_next(fast_slot+{5'b0,(subphase==3 || subphase==1)}),.frame_run_next(ext_frame_run),
+         .forward_wait(forward_wait),.completion_enable(completion_enable),
+         .grant_q(grant_q),.credit_q(credit_q)
+     );
+@@ -132,7 +152,7 @@
+         .FAST_VIC_IO(FAST_VIC_IO),.FAST_SID_IO(FAST_SID_IO),.FAST_COLOUR_RAM(FAST_COLOUR_RAM),
+         .FORWARD_PORT_WRITES(FORWARD_PORT_WRITES),.FF00_SNOOP(FF00_SNOOP)
+     ) map_i (
+-        .clk(clk_cpu),.reset(reset_q),.port_write_retired(cpu_enable && cpu_write && cpu_address[15:1]==0),
++        .clk(clk_cpu),.advance(advance),.reset(reset_q),.port_write_retired(cpu_enable && cpu_write && cpu_address[15:1]==0),
+         .port_pins(cpu_port),.addr(cpu_address),.write(cpu_write),.map_ok(map_ok),.read_source(read_source),.read_select(read_select),
+         .local_cycle(local_cycle),.local_write(local_write),.port_write(port_write),.colour_cycle(colour_cycle),
+         .fio_cycle(fio_cycle),.forward_cycle(forward_cycle),.forward_ioonly(forward_ioonly),
+@@ -149,20 +169,31 @@
+         else if(nmi_used) diag_nmi_used<=1;
+     end
+     wire cpu_store_port;
+-    cpu_6510 cpu_i (
++    wire port_enable=exact_enable || completion_enable ||
++        (base && fetch_done_q && !FORWARD_PORT_WRITES &&
++         (high_mode ? (mem_opportunity && mem_available) : (legacy_edge && local_store_done)));
++    // synthesis translate_off
++    always @(posedge clk_cpu) if(!reset_q && cpu_write && cpu_address[15:1]==0)
++        assert (port_enable==cpu_enable) else $fatal(1,"6510 port write eligibility mismatch");
++    // synthesis translate_on
++    cpu_6510 #(.SEPARATE_PORT_ENABLE(1)) cpu_i (.port_enable(port_enable),
+         .store_port(cpu_store_port),
+         .clk(clk_cpu),.enable(cpu_enable),.bus_start(1'b0),.reset(reset_q),
+         .nmi_n(t65_nmi_n),.nmi_ack(nmi_ack),.irq_n(turbo_active?irq_q:b0_irq_n),
+-        .rdy(turbo_active?1'b1:b0_rdy),.port_tick(port_tick_toggle!=tick_seen && !reset_q),
++        .rdy(turbo_active?1'b1:b0_rdy),.port_tick(advance && port_tick_toggle!=tick_seen && !reset_q),
+         .di(cpu_di),.\do (cpu_wdata),.addr(cpu_address),.we(cpu_write),
+         .diIO(port_input_q),.doIO(cpu_port)
+     );
+     assign cpu_mem_ce=turbo_active && state==RUN && grant_q && run_q && !halt_q && !ack_wait_q && !reset_q;
+-    // ff00_stored can be set only while this very CPU bus cycle is held for
+-    // its native snoop. It clears on that cycle's completion, before the next
+-    // address can store, so it replaces a second full-address FF00 mux here.
+-    assign cpu_mem_ram_we=cpu_mem_ce && map_ok && fetch_done_q && ram_store && !ff00_stored;
+-    assign cpu_mem_colour_we=cpu_mem_ce && map_ok && fetch_done_q && colour_store;
++    // In legacy modes a memory edge precedes retirement. Remember the actual
++    // write even when the native port delays it, including a held FF00 snoop.
++    wire write_window=cpu_mem_ce && map_ok && fetch_done_q && !local_store_done && mem_opportunity && mem_available;
++    assign cpu_mem_ram_we=write_window && ram_store;
++    assign cpu_mem_colour_we=write_window && colour_store;
++    always @(posedge clk_cpu) begin
++        if(reset_q || cpu_enable) local_store_done<=0;
++        else if(cpu_mem_ram_we || cpu_mem_colour_we) local_store_done<=1;
++    end
+     assign cpu_mem_addr=cpu_address;
+     // Both memory store enables imply a CPU write. The helper is valid for
+     // NMOS stores and avoids the unused PC read-address cone in this mux.
+@@ -170,7 +201,7 @@
+     assign cpu_mem_wdata=cpu_store_port?last_vic_q:cpu_wdata;
+     assign fio_rd_addr=cpu_address[9:0];
+     assign fio_rd_sid=cpu_address[10];
+-    always @(negedge clk_cpu) begin
++    always @(posedge clk_cpu) if(mem_opportunity) begin
+         if(!turbo_active || state!=RUN) di_select<=6'b100000;
+         else di_select<=read_select;
+     end
+@@ -206,18 +237,21 @@
+     end
+     integer q;
+     always @(posedge clk_cpu) begin
++        phase_q<=ext_phase; en_q<=cpu_enable; en_qq<=en_q;
++    end
++    always @(posedge clk_cpu) if (advance) begin
+         reset_q<=ext_reset || !c64_aresetn;
+-        phase_q<=ext_phase;frame_run_q<=ext_frame_run;
++        frame_run_q<=ext_frame_run;
+         run_q<=!(pause_request||b1_pause);
+         ba_q<=ext_rdy;irq_q<=ext_irq_n;nmi_q<=ext_nmi_n;dma_q<=ext_dma_hold;
+         last_vic_q<=ext_last_vic_di;port_input_q<=external_port_input;busy_q<=fio_vic_busy;
+         tick_seen<=port_tick_toggle;irq_marker_q<=irq_safe_toggle;
+         io2_q<=colour_cycle?{last_vic_q[7:4],colour_q}:fio_rd_data;
+-        en_q<=cpu_enable;en_qq<=en_q;
++        
+         if(reset_q) begin
+             turbo_active<=0;state<=EXACT;active_index<=0;active_badline<=1;active_c64u_top<=0;
+             b0_seen<=b0_toggle;b1_seen<=b1_toggle;irq_marker_seen<=irq_marker_q;
+-            en_q<=0;en_qq<=0;forward_is_ack<=0;ff00_stored<=0;
++            forward_is_ack<=0;
+             isl_x_req_addr<=cpu_address;isl_x_req_wdata<=cpu_wdata;isl_x_req_we<=cpu_write;
+             isl_x_req_port<=cpu_port;isl_x_req_exact<=1;isl_x_req_ioonly<=0;
+             isl_x_req_seq<=0;isl_x_req_valid<=1;
+@@ -233,7 +267,6 @@
+             ack_wait_q<=ack_push || (ack_wait_q && fio_done!=ack_end);
+             if(ack_push) ack_end<=wp_next;
+             if(exact_enable) b0_seen<=b0_toggle;
+-            if(ff00_write) ff00_stored<=1;
+             if(issue_forward) begin
+                 isl_x_req_addr<=cpu_address;isl_x_req_wdata<=cpu_wdata;isl_x_req_we<=cpu_write;
+                 isl_x_req_port<=cpu_port;isl_x_req_exact<=0;
+@@ -247,10 +280,10 @@
+                 state<=b1_dma_hold?DMAWAIT:forward_is_ack?ACKWAIT:COMPLETE;
+             end
+             if(completion_enable) begin
+-                state<=RUN;isl_x_req_valid<=0;ff00_stored<=0;
++                state<=RUN;isl_x_req_valid<=0;
+             end
+             // Capture the next exact request one fast edge after Enable.
+-            if(!turbo_active && en_q) begin
++            if(!turbo_active && legacy_en) begin
+                 isl_x_req_addr<=cpu_address;isl_x_req_wdata<=cpu_wdata;isl_x_req_we<=cpu_write;
+                 isl_x_req_port<=cpu_port;isl_x_req_exact<=1;isl_x_req_ioonly<=0;
+                 isl_x_req_seq<=~isl_x_req_seq;isl_x_req_valid<=1;
+--- a/multitini_c64_island_map.sv
++++ b/multitini_c64_island_map.sv
+@@ -4,7 +4,7 @@
+     parameter FAST_VIC_IO=1, FAST_SID_IO=1, FAST_COLOUR_RAM=1,
+     parameter FORWARD_PORT_WRITES=0, FF00_SNOOP=1
+ ) (
+-    input wire clk, reset, port_write_retired,
++    input wire clk, advance, reset, port_write_retired,
+     input wire [7:0] port_pins,
+     input wire [15:0] addr,
+     input wire write,
+@@ -41,7 +41,7 @@
+         (FF00_SNOOP || addr != 16'hff00);
+     assign colour_store = write && page[addr[15:12]] == IO &&
+         addr[11:10] == 2'b10 && FAST_COLOUR_RAM;
+-    always @(posedge clk) begin
++    always @(posedge clk) if(advance) begin
+         port_q <= port_pins[2:0];
+         if (reset) valid <= 0;
+         else begin
+--- a/multitini_c64_island_memory.sv
++++ b/multitini_c64_island_memory.sv
+@@ -4,9 +4,13 @@
+ module multitini_c64_island_memory (
+     input wire clk_cpu, clk_native,
+     input wire cpu_ce, cpu_ram_we, cpu_colour_we,
++    input wire mem_opportunity, input wire high_mode,
++    input wire raw_cpu_write, main_read_accepted,
++    output wire mem_hit, mem_available,
++    input wire cache_reset,
+     input wire [15:0] cpu_addr,
+     input wire [7:0] cpu_wdata,
+-    output reg [7:0] ram_low_q = 0, ram_high_q = 0,
++    output wire [7:0] ram_low_q, ram_high_q,
+     output reg [7:0] rom_q = 0, char_q = 0,
+     output reg [3:0] colour_q = 0,
+     input wire loader_we,
+@@ -28,15 +32,9 @@
+     input wire [7:0] rom_load_data,
+     input wire rom_load_basic_kernal, rom_load_char
+ );
+-    // Separate 32 KiB arrays avoid the 64 KiB RAMB36 cascade. A15 affects
+-    // WE and the registered output select, not the common port-A read EN.
+-    (* ram_style="block" *) reg [7:0] main_low [0:32767];
+-    (* ram_style="block" *) reg [7:0] main_high [0:32767];
+     (* ram_style="block" *) reg [7:0] basic_kernal [0:16383];
+     (* ram_style="block" *) reg [7:0] character [0:4095];
+     (* ram_style="block" *) reg [3:0] colour [0:1023];
+-    reg [7:0] native_low_q = 0, native_high_q = 0;
+-    reg native_bank_q = 0;
+     reg write_response = 0;
+     reg [7:0] write_q = 0;
+     reg held_response = 0;
+@@ -48,29 +46,86 @@
+     wire [15:0] native_addr = loader_we ? loader_addr :
+                                     do_peek ? peek_addr : machine_addr;
+     wire [7:0] native_data = loader_we ? loader_data : machine_data;
+-    wire [7:0] native_q = native_bank_q ? native_high_q : native_low_q;
+-    wire cpu_low_we=cpu_ram_we && !cpu_addr[15];
+-    wire cpu_high_we=cpu_ram_we && cpu_addr[15];
+-    wire native_low_ce=native_ce && !native_addr[15];
+-    wire native_high_ce=native_ce && native_addr[15];
++    wire [31:0] native_words, cached_words;
++    reg [1:0] native_lane=0;
++    wire [7:0] native_q = native_words[native_lane*8+:8];
+     assign machine_q = held_response ? held_q : write_response ? write_q : native_q;
+     assign peek_data = native_q;
+ 
+-    // NO_CHANGE on a port-A write. The unused bank may harmlessly read.
+-    always @(negedge clk_cpu) begin
+-        if (cpu_ce) begin
+-            if (cpu_low_we) main_low[cpu_addr[14:0]] <= cpu_wdata;
+-            else ram_low_q <= main_low[cpu_addr[14:0]];
++    reg [63:0] valid=0;
++    (* ram_style="distributed" *) reg [7:0] tags[0:63];
++    reg fill=0;
++    reg [13:0] fill_word;
++    wire [5:0] idx=cpu_addr[7:2];
++    assign mem_available = !native_we && !native_colour_we && !cache_reset;
++    wire cache_hit = valid[idx] && tags[idx] == cpu_addr[15:8];
++    reg look_pending=0, look_valid=0;
++    reg [13:0] read_ahead_word, look_word;
++    reg [31:0] look_data;
++    wire [31:0] backing_q;
++    wire look_hit=look_valid && look_word == cpu_addr[15:2];
++    assign mem_hit=cache_hit || look_hit;
++    assign ram_low_q=!high_mode ? backing_q[cpu_addr[1:0]*8+:8] : look_hit ? look_data[cpu_addr[1:0]*8+:8] : cached_words[cpu_addr[1:0]*8+:8];
++    assign ram_high_q=ram_low_q;
++    // Speculative backing reads here only ever touch RAM. The island qualifies
++    // CPU retirement independently by its live memory and I/O mapping.
++    wire [5:0] write_index=fill?fill_word[5:0]:idx;
++    wire [13:0] following={cpu_addr[15:8],cpu_addr[7:2]+6'd1};
++    reg pf_req=0;
++    reg [13:0] pf_addr;
++    wire launch=high_mode && pf_req && mem_opportunity && !raw_cpu_write && mem_available;
++    wire request_fill=high_mode && cpu_ce && mem_opportunity && !launch && !mem_hit && !cpu_ram_we && mem_available && !fill;
++    wire [13:0] backing_addr=launch ? pf_addr : cpu_addr[15:2];
++    always @(posedge clk_cpu) begin
++        if(!high_mode || !mem_available) pf_req<=0;
++        else if(main_read_accepted && cpu_addr[1] && !(&cpu_addr[7:2]) &&
++            !(look_valid && look_word==following) &&
++            !(pf_req && pf_addr==following)) begin
++            pf_req<=1;pf_addr<=following;
++        end else if(launch) pf_req<=0;
++    end
++    always @(posedge clk_cpu) begin
++        look_pending<=launch;
++        if(launch) read_ahead_word<=pf_addr;
++        if(!mem_available || (cpu_ram_we && (cpu_addr[15:2]==look_word || cpu_addr[15:2]==read_ahead_word)))
++            look_valid<=0;
++        else if(look_pending) begin
++            look_word<=read_ahead_word;look_data<=backing_q;look_valid<=1;
+         end
+     end
+-    always @(negedge clk_cpu) begin
+-        if (cpu_ce) begin
+-            if (cpu_high_we) main_high[cpu_addr[14:0]] <= cpu_wdata;
+-            else ram_high_q <= main_high[cpu_addr[14:0]];
++    always @(posedge clk_cpu) begin
++        fill <= request_fill;
++        if(request_fill) fill_word<=cpu_addr[15:2];
++        if(!mem_available) valid<=0;
++        else if(fill) begin
++            tags[fill_word[5:0]]<=fill_word[13:6];
++            valid[fill_word[5:0]]<=1;
+         end
+     end
+-    always @(negedge clk_cpu) begin
+-        if (cpu_ce) begin
++    genvar lane;
++    generate for(lane=0;lane<4;lane=lane+1) begin: ram_lanes
++        (* ram_style="block" *) reg [7:0] bytes[0:16383];
++        (* ram_style="distributed" *) reg [7:0] cached[0:63];
++        reg [7:0] cpu_q, byte_q;
++        always @(posedge clk_cpu) begin
++            if(mem_opportunity) begin
++                if(cpu_ram_we && cpu_addr[1:0]==lane) bytes[backing_addr]<=cpu_wdata;
++                else cpu_q<=bytes[backing_addr];
++            end
++            if(mem_available && (fill || (cpu_ram_we && cache_hit && cpu_addr[1:0]==lane)))
++                cached[write_index]<=fill?cpu_q:cpu_wdata;
++        end
++        always @(posedge clk_native) if(native_ce && native_addr[1:0]==lane) begin
++            if(native_we) bytes[native_addr[15:2]]<=native_data;
++            else byte_q<=bytes[native_addr[15:2]];
++        end
++        assign native_words[lane*8+:8]=byte_q;
++        assign cached_words[lane*8+:8]=cached[idx];
++        assign backing_q[lane*8+:8]=cpu_q;
++    end endgenerate
++    always @(posedge clk_native) if(native_ce) native_lane<=native_addr[1:0];
++    always @(posedge clk_cpu) begin
++        if (mem_opportunity) begin
+             rom_q <= basic_kernal[{cpu_addr[14],cpu_addr[12:0]}];
+             char_q <= character[cpu_addr[11:0]];
+         end
+@@ -78,23 +133,9 @@
+     // Colour goes through the island's additional IO2 input register. Read
+     // ahead even between grants so its two-slot read gap works at sparse
+     // governor rates too. Only an accepted, qualified store changes memory.
+-    always @(negedge clk_cpu) begin
++    always @(posedge clk_cpu) if (mem_opportunity) begin
+         if (cpu_ce && cpu_colour_we) colour[cpu_addr[9:0]] <= cpu_wdata[3:0];
+         else colour_q <= colour[cpu_addr[9:0]];
+-    end
+-    always @(posedge clk_native) begin
+-        if (native_low_ce) begin
+-            if (native_we) begin
+-                main_low[native_addr[14:0]] <= native_data;
+-            end else native_low_q <= main_low[native_addr[14:0]];
+-        end
+-    end
+-    always @(posedge clk_native) begin
+-        if (native_high_ce) begin
+-            if (native_we) begin
+-                main_high[native_addr[14:0]] <= native_data;
+-            end else native_high_q <= main_high[native_addr[14:0]];
+-        end
+     end
+     // Both primitive ports are NO_CHANGE. The registered write echo provides
+     // native WRITE_FIRST semantics (also for mapper-blocked stores), without
+@@ -105,9 +146,6 @@
+             if (!held_response) held_q <= machine_q;
+             held_response <= 1;
+         end else if (machine_ce) held_response <= 0;
+-        if (native_ce) begin
+-            native_bank_q <= native_addr[15];
+-        end
+         if (!loader_we && !do_peek && machine_ce) begin
+             write_response <= machine_we;
+             if (machine_we) write_q <= machine_data;
+--- a/multitini_c64_island_governor.sv
++++ b/multitini_c64_island_governor.sv
+@@ -3,7 +3,7 @@
+ // stable before that cycle's falling-edge BRAM access. Credits consume only
+ // grant_q, never an earlier/later lookup of the same grant.
+ module multitini_c64_island_governor (
+-    input wire clk, reset, turbo, policy_changed,
++    input wire clk, advance, reset, turbo, policy_changed,
+     input wire [3:0] rate_index,
+     input wire c64u_top,
+     input wire [5:0] slot_next,
+@@ -55,7 +55,7 @@
+             default:table_row=c64u_top?grant_row(63):grant_row(64);
+         endcase
+     end
+-    always @(posedge clk) begin
++    always @(posedge clk) if(advance) begin
+         if(reset || !turbo || policy_changed) begin
+             grant_q<=0; credit_q<=0;
+         end else begin
+--- a/tb_c64_turbo_rates.sv
++++ b/tb_c64_turbo_rates.sv
+@@ -4,12 +4,11 @@
+ // read and RAM-operation rates at every acceleration index, PAL and NTSC.
+ module tb_c64_turbo_rates;
+     reg clk=0,fastclk=0,reset_n=0,pause=1,memory_wait=0,ntsc=0,irq_n=1,nmi_n=1;
+-    // One generator, exact 2:1 clocks with coincident rising edges.
+     initial forever begin
+-        #(ntsc?7.638:7.9295);fastclk=1;clk=1;
+-        #(ntsc?7.638:7.9295);fastclk=0;
+-        #(ntsc?7.638:7.9295);fastclk=1;clk=0;
+-        #(ntsc?7.638:7.9295);fastclk=0;
++        for(integer sub=0;sub<4;sub++) begin
++            #(ntsc?3.8195:3.965);fastclk=1;clk=(sub<2);
++            #(ntsc?3.8195:3.965);fastclk=0;
++        end
+     end
+     reg [1:0]bios=0;
+     reg rom_we=0,loader_we=0;
+@@ -34,10 +33,10 @@
+     integer checks=0,retired=0,io_checks=0,mem_checks=0,ticks=0,ba_ticks=0,dma_checks=0,interrupt_checks=0;
+     integer trace_file,failures=0,first_bad=-1;
+     reg comparing=0,started=0,finished=0,setup_ready=0;
+-    reg [3:0] rate=15;reg badline=1;integer irq_mode=0;
++    reg use_high=0; reg [3:0] rate=15;reg badline=1;integer irq_mode=0;
+     for(genvar g=1;g<2;g=g+1)begin: lane
+         c64_turbo_exact_lane #(.EXTERNAL(g)) dut(
+-            .test_config(32'h410 | {28'd0,rate}),
++            .allow_high(use_high),.test_config(32'h410 | {28'd0,rate}),
+             .clk(clk),.fastclk(fastclk),.reset_n(reset_n),.pause(pause),.memory_wait(memory_wait),
+             .ntsc(ntsc),.irq_n(irq_n),.nmi_n(nmi_n),.bios(bios),.rom_we(rom_we),.loader_we(loader_we),
+             .rom_addr(rom_addr),.rom_data(rom_data),.loader_data(loader_data),.loader_addr(loader_addr),
+@@ -108,8 +107,8 @@
+         trace_file=$fopen("rates.csv","w");$fdisplay(trace_file,"ntsc,index,group,fast_clocks,cpu_enables,de_reads,de_span,de_min,de_max");
+         for(integer standard=0;standard<2;standard++)begin
+             ntsc=standard;reset_n=0;pause=1;load_all();
+-            for(integer index=0;index<16;index++)begin
+-                measuring=0;done=0;reset_n=0;pause=1;rate=index;
++            for(integer index=0;index<17;index++)begin
++                measuring=0;done=0;reset_n=0;pause=1;use_high=(index==16);rate=use_high?4'd15:index;
+                 repeat(160)@(negedge clk);
+                 loader_we=1;loader_addr=16'h0020;loader_data=0;@(negedge clk);
+                 loader_addr=16'h2000;@(negedge clk);loader_we=0;
+@@ -120,9 +119,9 @@
+                 measuring=0;
+                 if(!done)$fatal(1,"rate timeout index=%0d addr=%x",index,lane[1].dut.accelerated.cpu_island_i.cpu_address);
+                 if(de_count!=32)$fatal(1,"forward sample count");
+-                if(lane[1].dut.accelerated.main_ram_i.main_low[16'h20]!==8'd32 ||
+-                   lane[1].dut.accelerated.main_ram_i.main_low[16'h2000]!==8'd32 ||
+-                   lane[1].dut.accelerated.main_ram_i.main_low[16'h3000]!==8'd32)$fatal(1,"rate instruction result mismatch");
++                if(lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['h8]!==8'd32 ||
++                   lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['h800]!==8'd32 ||
++                   lane[1].dut.accelerated.main_ram_i.ram_lanes[0].bytes['hc00]!==8'd32)$fatal(1,"rate instruction result mismatch");
+                 for(integer g=0;g<groups;g++)begin
+                     if(start_tick[g]<0||end_tick[g]<start_tick[g])$fatal(1,"missing rate group");
+                     $fdisplay(trace_file,"%0d,%0d,%s,%0d,%0d,%0d,%0d,%0d,%0d",ntsc,index,group_name[g],end_tick[g]-start_tick[g],end_count[g]-start_count[g],de_count,de_last-de_first,de_min,de_max);
+--- a/c64_turbo_exact_lane.sv
++++ b/c64_turbo_exact_lane.sv
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ `timescale 1ns/1ps
+ module c64_turbo_exact_lane #(parameter EXTERNAL=0)(
+-     input wire [31:0] test_config,
++     input wire [31:0] test_config, input wire allow_high,
+      input wire clk,fastclk,reset_n,pause,memory_wait,ntsc,irq_n,nmi_n,
+      input wire [1:0] bios, input wire rom_we,loader_we,
+      input wire [13:0] rom_addr,input wire [7:0] rom_data,loader_data,
+@@ -37,6 +37,7 @@
+     logic b1_toggle, b1_dma_hold, b1_turbo, b1_badline, b1_pause, b1_c64u_top;
+     logic [3:0] b1_index;
+     logic port_tick_toggle, irq_safe_toggle;
++    logic raw_cpu_write,main_read_accepted,high_mode,mem_opportunity,mem_hit,mem_available;
+     logic cpu_mem_ce, cpu_mem_ram_we, cpu_mem_colour_we;
+     logic [15:0] cpu_mem_addr;
+     logic [7:0] cpu_mem_wdata, ram_low_q, ram_high_q, rom_q, char_q;
+@@ -89,7 +90,7 @@
+     generate if(EXTERNAL) begin: accelerated
+         multitini_c64_island_memory main_ram_i (
+         .clk_cpu(fastclk), .clk_native(clk),
+-        .cpu_ce(cpu_mem_ce), .cpu_ram_we(cpu_mem_ram_we),
++        .high_mode(high_mode),.mem_opportunity(mem_opportunity),.mem_hit(mem_hit),.mem_available(mem_available),.raw_cpu_write(raw_cpu_write),.main_read_accepted(main_read_accepted),.cache_reset(ext_reset),.cpu_ce(cpu_mem_ce), .cpu_ram_we(cpu_mem_ram_we),
+         .cpu_colour_we(cpu_mem_colour_we), .cpu_addr(cpu_mem_addr),
+         .cpu_wdata(cpu_mem_wdata), .ram_low_q(ram_low_q), .ram_high_q(ram_high_q),
+         .rom_q(rom_q), .char_q(char_q), .colour_q(colour_q),
+@@ -124,7 +125,7 @@
+         .isl_x_req_port(isl_x_req_port), .isl_x_req_we(isl_x_req_we),
+         .isl_x_req_exact(isl_x_req_exact), .isl_x_req_ioonly(isl_x_req_ioonly),
+         .isl_x_req_seq(isl_x_req_seq), .isl_x_req_valid(isl_x_req_valid),
+-        .cpu_mem_ce(cpu_mem_ce), .cpu_mem_ram_we(cpu_mem_ram_we),
++        .high_mode(high_mode),.mem_opportunity(mem_opportunity),.mem_hit(mem_hit),.mem_available(mem_available),.raw_cpu_write(raw_cpu_write),.main_read_accepted(main_read_accepted),.allow_high(allow_high),.cpu_mem_ce(cpu_mem_ce), .cpu_mem_ram_we(cpu_mem_ram_we),
+         .cpu_mem_colour_we(cpu_mem_colour_we), .cpu_mem_addr(cpu_mem_addr),
+         .cpu_mem_wdata(cpu_mem_wdata), .ram_low_q(ram_low_q), .ram_high_q(ram_high_q),
+         .rom_q(rom_q), .char_q(char_q), .colour_q(colour_q),
