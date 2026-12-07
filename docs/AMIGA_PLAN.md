@@ -138,27 +138,80 @@ The CPU uses direct 32-bit reads for Kickstart. On dual-clock AP68040 images,
 Changing speed flushes disks and restarts Amiga. The chipset and the CPU
 external bus run at 28.375 MHz in both modes.
 
-On 68040 images that report the new Fast RAM capability, **Options → Fast
-RAM** also offers **16 MiB**. The 16 MiB setting presents one contiguous
-Zorro III memory bank to Kickstart. Its backing store is
-`0x26000000–0x26FFFFFF` in board DDR. The 4 and 8 MiB settings use Zorro II
-and the original DDR aperture. Changing the size flushes disks and restarts
-Amiga. With newer firmware and an older FPGA image, a saved 16 MiB selection
-runs at 8 MiB until an image with the capability is loaded again.
+On a capable 68040 image, Kickstart sees one **16 MiB Zorro III Fast RAM**
+bank backed by `0x26000000–0x26FFFFFF` in board DDR. Options displays the
+active capacity. Older settings automatically use the full bank and retain
+their disk mounts. Older FPGA images use their supported Zorro II capacity.
+ECS and ordinary AGA keep their 4 and 8 MiB selections.
 
-The 68040 bridge supports four-word read bursts for cache-line fills from
-Fast RAM. It returns the requested longword first and wraps within the
-16-byte line. Chipset accesses and writes use their existing transfers.
-With 16 MiB selected, the bridge can return the four words on consecutive
-bus edges from a registered reply. After two sequential DDR lines, the
+With 16 MiB selected, the bridge returns a registered 16-byte Fast RAM data
+cache line in one transaction. An aligned load can complete when the cache
+installs a clean line. Instruction fills and MOVE16 retain their four bus
+beats, beginning at the requested longword. Chipset accesses use native
+transfers. After two sequential DDR lines, the
 memory controller can fetch one line ahead. Speculative reads use a separate
 buffer so chip writes can still use the shared cache. A chip miss that arrives
 during a speculative burst uses the normal native clock hold until DDR is
-available. Physical timing and game speed require board tests.
+available. In the 16 MiB bank, adjacent CPU stores can share a 64-bit DDR
+write and MOVE16 uses one four-longword CPU bus burst. Writes remain
+write-through. The CPU may cache instructions in the canonical Kickstart
+windows at $E00000 and $F80000 when the ROM is mapped and the guest enables
+its instruction cache. A ROM reload or restoration of the mapping clears
+instruction-cache validity before ROM hits resume.
 
 The controller bindings provide Red, Blue, Green and Yellow on each port
 through the CD32 pad protocol when the image reports that capability. Red
 and Blue also serve as the two direct joystick fire buttons.
+
+### Measuring the 68040
+
+Build the Workbench benchmark disk with
+`python software/amiga/bench040.py build/040-baseline/Bench040.adf`. Mount
+it in a free floppy drive, boot Workbench, and run `Bench040:Bench040` from
+the Shell. The executable runs in Fast RAM and reports elapsed DOS ticks
+(50 per second) for 16,777,216 register adds, a 4 MiB Fast RAM read, a
+4 MiB Fast-to-Fast copy and a 4 MiB Fast-to-Chip copy. For each memory
+test, throughput in MiB/s is 200 divided by the tick count.
+
+Use the same HDF, Kickstart, screen mode and idle desktop. Record the ARM
+and FPGA build IDs and run three times at each CPU speed on the baseline
+and candidate images. Compare the median for each workload. Also time the
+same scene in a CPU-rendered game or renderer with an external clock.
+Record the scene and settings alongside the elapsed time. The RTL regression
+uses fixed DDR latency and measures Fast RAM independently of chipset DMA.
+
+With eight native clocks of simulated DDR latency, the 56.75 MHz profile
+copied 64 KiB in 204,030 native clocks and issued 8,193 DDR writes. The
+baseline at commit `132a025` took 233,216 clocks and 16,241 writes.
+Sequential reads measured 28.3 MB/s in both versions. At 28.375 MHz the
+copy rate stayed at 6.2 MB/s even though the write count halved.
+
+On the board at 56.75 MHz with 16 MiB, SysInfo 4.5b12 measured the following.
+
+| Measurement | Before A944 | A944 | A945 |
+| --- | ---: | ---: | ---: |
+| Speed | 22,305 | 25,797 | 25,797 |
+| MIPS | 23.28 | 26.92 | 26.92 |
+| MFLOPS | 13.05 | 13.12 | 13.12 |
+| ROM read (MB/s) | 9.52 | 9.60 | 9.60 |
+| Fast RAM read (MB/s) | 28.2 | 28.2 | 37.5 |
+
+Bench040 on A945 took 17–18 ticks for register adds, 5–6 for Fast RAM
+reads and 19–20 for Fast-to-Fast copies. Fast-to-Chip took 55 ticks in the
+reported run and at most 56 across runs. A944 took 17, 7, 20 and 60 ticks
+respectively. The tester also reported normal AGA gameplay on A945.
+The A945 SD test image has build ID `4D00A945` and ABI 0.28. Its final
+routed setup and hold slack were +0.020 ns and +0.052 ns.
+
+The board-tested SD ZIP has SHA-256
+`721d062db361055c23221a8ed8c066ff9633e1918688d153a340609095ff3046`.
+The source-and-evidence ZIP includes the exact captured inputs and reports.
+The [A945 timing scripts](../provenance/amiga-a945/) preserve the additional
+implementation steps. They run from `build/a945/` against the generated
+project. `alternate.tcl` writes the alternate routed checkpoint before
+reporting its setup miss. `fold.tcl` combines four lookup tables, checks
+every truth-table entry and saves the timing-closed checkpoint.
+`prepare_signoff.py` prepares that checkpoint for the project signoff and export.
 
 ## Qualification
 

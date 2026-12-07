@@ -444,7 +444,7 @@ board/multitini_amiga_timing.xdc
 ../third_party/amiga/ap68040/rtl/ap68040_alu.sv
 ../third_party/amiga/ap68040/rtl/ap68040_alu_slow.sv
 ../third_party/amiga/ap68040/rtl/ap68040_muldiv.sv
-../third_party/amiga/ap68040/rtl/ap68040_biu.sv
+core/amiga/ap68040/ap68040_biu.sv
 core/amiga/ap68040/ap68040_ram.sv
 core/amiga/ap68040/ap68040_atc.sv
 core/amiga/ap68040/ap68040_dmu.sv
@@ -458,6 +458,7 @@ core/amiga/ap68040/ap68040_backend.sv
 ../third_party/amiga/ap68040/rtl/ap68040_snoop.sv
 core/amiga/ap68040/ap68040.sv
 core/amiga/multitini_amiga_ap68040.sv
+core/amiga/multitini_amiga_wait_profile.sv
 [common]
 ../third_party/appletini/constraints/multitini_pins.xdc
 board/multitini_psram_iob.xdc

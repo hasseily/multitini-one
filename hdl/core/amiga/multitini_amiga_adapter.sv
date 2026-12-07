@@ -47,6 +47,9 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     wire [5:0] ide_req;
     wire [5:0] ide_monitor;
     wire [7:0] memory_monitor;
+    wire [2:0] profile_memory_events;
+    wire [7:0] profile_index;
+    wire [15:0] profile_data;
     wire [4:0] ide_address;
     wire ide_write,ide_read;
     wire [23:0] rgb;
@@ -144,7 +147,7 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         .rom_loaded(rom_loaded),.config_valid(config_valid),.config_bytes(config_bytes),
         .write_valid(write_valid),.write_addr(write_addr),.write_data(write_data),
         .write_ready(write_ready),.write_done(write_done),.memory_fault(memory_fault));
-    multitini_amiga_memory #(.USE_AP68040(USE_AP68040)) memory_i(
+    multitini_amiga_memory #(.USE_AP68040(USE_AP68040),.AP_REQUEST_GAP(USE_AP68040)) memory_i(
         .clk(core_clk),.reset(reset),.chip_c1(chip_c1 && !native_stopped),.chip_addr(chip_addr),
         .chip_wdata(chip_wdata),.chip_wdata2(chip_wdata2),.chip_oe_n(chip_oe_n),.chip_we_n(chip_we_n),
         .chip_ub_n(chip_ub_n),.chip_lb_n(chip_lb_n),.chip_long(chip_long),
@@ -156,6 +159,7 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         .cpu_line_ready(cpu_line_ready),.cpu_line_data(cpu_line_data),
         .load_valid(write_valid),.load_addr(write_addr),.load_data(write_data),.load_ready(write_ready),.load_done(write_done),
         .run_enable(memory_run),.busy(memory_busy),.fault(memory_error),.monitor(memory_monitor),
+        .profile_events(profile_memory_events),
         .memory_addr(memory_addr),.memory_write(memory_write),.memory_wdata(memory_wdata),.memory_wstrb(memory_wstrb),
         .memory_burst(memory_burst),.memory_valid(memory_valid),.memory_ready(memory_ready),.memory_rdata(memory_rdata),
         .memory_rvalid(memory_rvalid),.memory_fault(memory_fault));
@@ -172,7 +176,8 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         .block_address(host_block_address),.block_read_address(host_block_read_address),
         .block_ram_read_address(host_block_ram_read_address),.block_wstrb(host_block_wstrb),.block_rdata(host_block_rdata),
         .guest_reset(native_stopped),
-        .native_config({1'b0,cpu_double_speed,AGA_PAL,ide_fast,memcfg,cpucfg}),
+        .native_config({USE_AP68040,cpu_double_speed,AGA_PAL,ide_fast,memcfg,cpucfg}),
+        .profile_index(profile_index),.profile_data(profile_data),
         .diag_cpu_reset_n(cpu_reset_n),.diag_cpu_wait(cpu_req && !cpu_ready),.diag_cpu_write(cpu_state==2'b11),
         .diag_ide(ide_monitor),.diag_memory(memory_monitor),
         .clk(core_clk),.reset(reset),.chip_tick(chip_tick),
@@ -184,6 +189,7 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         .display_quiescent(video_quiescent));
     multitini_amiga_machine #(.AGA_PAL(AGA_PAL), .USE_AP68040(USE_AP68040)) amiga_machine(
         .clk_service28(core_clk),.clk_service56(cpu_clk2x),.cpu_double_speed(cpu_double_speed),
+        .profile_memory_events(profile_memory_events),.profile_index(profile_index),.profile_data(profile_data),
         .reset(reset),.guest_reset(native_guest_reset),
         .run_enable(memory_run),.clk_chip(chip_clk),.chip_tick(chip_tick),
         .chip_c1(chip_c1),.chip_c3(chip_c3),.chip_clk7_en(chip_clk7_en),.chip_clk7n_en(chip_clk7n_en),

@@ -517,6 +517,12 @@ int main(void)
     assert(!amiga_content_service_fast_ram_16_available() && amiga_content_service_configure(&ap_config)!=0);
     assert(amiga_content_service_config()->fast_mib==8U && ap_settings->data[16]==8U && !amiga_content_service_faulted());
     fast_ram_16_capable=true;
+    amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
+    assert(amiga_content_service_config()->fast_mib==16U && amiga_content_service_boot()==0);
+    assert(strcmp(amiga_content_service_name(2U),"System.hdf")==0);
+    ap_config.fast_mib=4U;
+    assert(amiga_content_service_configure(&ap_config)!=0 && !amiga_content_service_faulted());
+    ap_config.fast_mib=16U;
     assert(amiga_content_service_fast_ram_16_available() && amiga_content_service_configure(&ap_config)==0);
     assert(staged_config[8]==16U && native_config[5]==0x43U && ap_settings->data[16]==16U);
     assert(amiga_content_service_shutdown()==0);

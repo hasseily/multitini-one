@@ -258,6 +258,8 @@ def cpu() -> str:
     text = replace_once(text, "module cpu_wrapper\n",
                         "module cpu_wrapper #(parameter USE_AP68040 = 1'b0)\n")
     text = replace_once(text, "\tinput             reset,",
+                        "\toutput      [5:0] ap_pipeline_events,\n"
+                        "\toutput      [3:0] ap_bus_wait,\n"
                         "\tinput             ap_clk, ap_bclk,\n\tinput             reset,")
     text = replace_once(text, "\tinput             ramready_l,",
                         "\tinput             ramready_l,\n\toutput            ram_line_req,\n"
@@ -283,15 +285,30 @@ assign sel_zram = legacy_zram || fast16_select;
 assign ramaddr = fast16_select ? {4'b0100, 1'b0, cpu_addr[23:1]} : legacy_ramaddr;""")
     text = replace_once(text, ".sel_zram      (sel_zram      )", ".sel_zram      (legacy_zram   )")
     text = replace_once(text, ".ramaddr       (ramaddr       )", ".ramaddr       (legacy_ramaddr)")
+    # The 040 presents both halves together. Use the existing arbitrated AGA
+    # longword bus for aligned Chip RAM stores, bypassing the TG68 half-pair
+    # collector. Keep overlay, DMA arbitration and register accesses native.
+    text = replace_once(text, "chip32_en & longword &", "chip32_en & (USE_AP68040 ? (long_cand & ~wr) : longword) &")
+    text = replace_once(text, "else if (c32 & ~wr & ~w32)", "else if (!USE_AP68040 & c32 & ~wr & ~w32)")
+    text = replace_once(text, "reg       chipreq;", """reg       chipreq;
+reg ap_chip_wide; // Width actually granted for the cycle returning chipready.""")
+    text = replace_once(text, "c_long <= 0;\n\t\tready", "c_long <= 0;\n\t\tap_chip_wide <= 0;\n\t\tready")
+    text = replace_once(text, "0: if (chipreq & ~now & (~ifch | if_ok)) begin", """0: if (chipreq & ~now & (~ifch | if_ok)) begin
+                        ap_chip_wide <= c32;""")
+    text = replace_once(text, "c_long <= w32 | (c32 & wr);", "c_long <= w32 | (c32 & (wr | USE_AP68040));")
+    text = text.replace("((c_long | w32_fl) & ~c_rw) ?", "(!USE_AP68040 & (c_long | w32_fl) & ~c_rw) ?")
+    text = replace_once(text, "chip_din2    = cpu_dout_p;", "chip_din2    = USE_AP68040 ? cpu_dout_lo_p : cpu_dout_p;")
     start = text.index("TG68KdotC_Kernel\n")
     end = text.index(");", start) + 2
     text = text[:start] + """generate if (USE_AP68040) begin : ap040
     wire [7:0] fast_top = !z2ram_ena ? 8'h20 : fastramcfg == 3'd2 ? 8'h60 : 8'ha0;
     multitini_amiga_ap68040 bridge (
         .clk(clk), .cpu_clk(ap_clk), .cpu_bclk(ap_bclk),
-        .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top),
+        .pipeline_events(ap_pipeline_events), .bus_wait(ap_bus_wait),
+        .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top), .kick_mapped(!bootrom && !cdtv_mode),
         .fast16_enabled(fast16_enabled), .fast16_base(fast16_base),
-        .wide_selected(ramlong1), .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
+        .wide_selected(ramlong1 | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
+        .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
         .data_in(cpu_din), .data_next(ramdout_hi),
         .line_request(ram_line_req), .line_ready(ram_line_ready), .line_in(ram_line_data),
         .address(cpu_addr_p), .data_out(cpu_dout_p), .data_low(cpu_dout_lo_p),
@@ -303,6 +320,8 @@ assign ramaddr = fast16_select ? {4'b0100, 1'b0, cpu_addr[23:1]} : legacy_ramadd
             opc_dbx, cacr_x, mmu_busy, skipfetch, fc_p, cacr_wr, caar} = '0;
 end else begin : tg68
     assign ram_line_req = 1'b0;
+    assign ap_pipeline_events = 6'd0;
+    assign ap_bus_wait = 4'd0;
 """ + text[start:end] + "\nend endgenerate" + text[end:]
     start = text.index("cpu_cycles cycles\n")
     end = text.index(");", start) + 2

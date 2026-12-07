@@ -4849,6 +4849,46 @@ static int apply_amiga_config(const mt_amiga_config_t *changed)
 }
 static bool amiga_cpu_command(const char *line)
 {
+    if(strcmp(line,"amigawait")==0) {
+        static const char *const phases[]={"register","fast_read","fast_copy","chip_copy"};
+        static const char *const names[]={"pclk","retired_uops","store_wb_wait","dc2_mem_wait",
+            "dc1_mem_hold","ag_interlock","issue_empty","service","clock_held","fast_read_wait",
+            "fast_write_wait","chip_write_wait","chip_read_wait","store_queue_no_room",
+            "store_fill_busy","cpu_ddr_no_data"};
+        uint32_t config,valid,epoch;
+        if(!amiga_content_service_ap68040() ||
+           mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_READ_CONFIG,0,100000U,&config)!=MT_LINK_OK ||
+           !(config&MT_AMIGA_NATIVE_WAIT_PROFILE)) {
+            xil_printf("[Bench040] Core has no CPU wait counters\r\n");return true;
+        }
+        uint32_t counters[4][16];
+        if(mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_WAIT_READ,129,100000U,&epoch)!=MT_LINK_OK ||
+           mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_WAIT_READ,128,100000U,&valid)!=MT_LINK_OK)
+            goto capture_failed;
+        if((valid&15U)!=15U) {
+            xil_printf("[Bench040] Frozen phase mask %x/0f; run the full profiling benchmark\r\n",(unsigned)(valid&15U));
+            return true;
+        }
+        for(unsigned p=0;p<4;++p)for(unsigned i=0;i<16;++i) {
+            uint32_t hi,lo,index=p*32U+i*2U;
+            if(mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_WAIT_READ,index,100000U,&hi)!=MT_LINK_OK ||
+               mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_WAIT_READ,index+1U,100000U,&lo)!=MT_LINK_OK)
+                goto capture_failed;
+            counters[p][i]=(hi<<16U)|(lo&0xffffU);
+        }
+        uint32_t end_epoch;
+        if(mt_amiga_host_access(&shell_link,MT_AMIGA_HOST_WAIT_READ,129,100000U,&end_epoch)!=MT_LINK_OK ||
+           (uint16_t)end_epoch!=(uint16_t)epoch)goto capture_failed;
+        for(unsigned p=0;p<4;++p) {
+            xil_printf("[Bench040] %s",phases[p]);
+            for(unsigned i=0;i<16;++i)xil_printf(" %s=%u",names[i],(unsigned)counters[p][i]);
+            xil_printf("\r\n");
+        }
+        return true;
+capture_failed:
+        xil_printf("[Bench040] Incomplete or changing capture; retry after Bench040 finishes\r\n");
+        return true;
+    }
     if(strcmp(line,"amigacpu")==0 || strcmp(line,"amigacpu status")==0) {
         const mt_amiga_config_t *c=amiga_content_service_config();
         xil_printf("[Amiga CPU] active=%s cpu14_available=%u saved14_fallback=%u\r\n",
@@ -7236,9 +7276,8 @@ static void handle_menu_action(mt_menu_action_t action)
             }
             else if(action.file_index==1U)return;
             else if(action.file_index==2U) {
-                if(changed.fast_mib==4U)changed.fast_mib=8U;
-                else if(changed.fast_mib==8U && amiga_content_service_fast_ram_16_available())changed.fast_mib=16U;
-                else changed.fast_mib=4U;
+                if(amiga_content_service_ap68040())return;
+                changed.fast_mib=changed.fast_mib==4U ? 8U:4U;
             }
             else if(action.file_index==3U)changed.floppy_turbo^=1U;
             else if(action.file_index==4U) {

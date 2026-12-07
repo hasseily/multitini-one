@@ -3,7 +3,7 @@
 #include <string.h>
 mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32_t payload,uint32_t polls,uint32_t *response)
 {
-    if(link==NULL || link->read32==NULL || link->write32==NULL || polls==0U || opcode>MT_AMIGA_HOST_DIAG_READ ||
+    if(link==NULL || link->read32==NULL || link->write32==NULL || polls==0U || opcode>MT_AMIGA_HOST_WAIT_READ ||
         payload>0xffffffU || (opcode==MT_AMIGA_HOST_RTC_COMMIT && payload>0xffffU) ||
         (opcode==MT_AMIGA_HOST_DISPLAY_REQUEST && (payload>0xffffU || payload<4U)) ||
         (opcode==MT_AMIGA_HOST_DISPLAY_READ && payload>17U) ||
@@ -11,7 +11,8 @@ mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32
         (opcode==MT_AMIGA_HOST_READ_CONFIG && payload!=0U) ||
         (opcode==MT_AMIGA_HOST_DIAG_CONTROL && ((payload>>8U)==0U ||
             (uint8_t)payload<MT_AMIGA_DIAG_ARM || (uint8_t)payload>MT_AMIGA_DIAG_STOP)) ||
-        (opcode==MT_AMIGA_HOST_DIAG_READ && payload>=MT_AMIGA_DIAG_WORDS))return MT_LINK_BAD_ARGUMENT;
+        (opcode==MT_AMIGA_HOST_DIAG_READ && payload>=MT_AMIGA_DIAG_WORDS) ||
+        (opcode==MT_AMIGA_HOST_WAIT_READ && payload>129U))return MT_LINK_BAD_ARGUMENT;
     uint32_t before=0U;
     for(uint32_t i=0U;;++i) {
         before=link->read32(link->context,MT_AMIGA_HOST_PORT);
@@ -21,7 +22,8 @@ mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32
     if(opcode>=MT_AMIGA_HOST_RTC_LOW && opcode<=MT_AMIGA_HOST_RTC_COMMIT && !(before&MT_AMIGA_HOST_RTC))return MT_LINK_ABI_MISMATCH;
     if(opcode>=MT_AMIGA_HOST_DISPLAY_REQUEST && opcode<=MT_AMIGA_HOST_DISPLAY_APPLY && !(before&MT_AMIGA_HOST_DISPLAY))return MT_LINK_ABI_MISMATCH;
     if(opcode==MT_AMIGA_HOST_READ_CONFIG && !(before&(MT_AMIGA_HOST_CPU14|MT_AMIGA_HOST_FAST_IDE)))return MT_LINK_ABI_MISMATCH;
-    if(opcode>=MT_AMIGA_HOST_DIAG_CONTROL && !(before&MT_AMIGA_HOST_DIAGNOSTICS))return MT_LINK_ABI_MISMATCH;
+    if((opcode==MT_AMIGA_HOST_DIAG_CONTROL || opcode==MT_AMIGA_HOST_DIAG_READ) &&
+       !(before&MT_AMIGA_HOST_DIAGNOSTICS))return MT_LINK_ABI_MISMATCH;
     if(((opcode==MT_AMIGA_HOST_DISPLAY_REQUEST && (payload&3U)==3U) ||
         (opcode==MT_AMIGA_HOST_DISPLAY_APPLY && payload==3U)) && !(before&MT_AMIGA_HOST_SHRES))return MT_LINK_ABI_MISMATCH;
     link->write32(link->context,MT_AMIGA_HOST_PORT,((uint32_t)opcode<<24U)|payload);

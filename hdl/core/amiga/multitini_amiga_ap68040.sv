@@ -5,13 +5,15 @@ module multitini_amiga_ap68040 (
     input wire clk, cpu_clk, cpu_bclk, reset_n,
     input wire [2:0] ipl_n,
     input wire [7:0] fast_top,
-    input wire fast16_enabled,
+    input wire fast16_enabled, kick_mapped,
     input wire [7:0] fast16_base,
     input wire wide_selected, fast_ram_selected, ready,
     input wire [15:0] data_in, data_next,
     input wire line_ready,
     input wire [127:0] line_in,
     output wire line_request,
+    output wire [5:0] pipeline_events,
+    output wire [3:0] bus_wait,
     output wire [31:0] address,
     output wire [15:0] data_out, data_low,
     output wire [1:0] bus_state,
@@ -28,8 +30,10 @@ module multitini_amiga_ap68040 (
     logic [15:0] first_word;
     logic [1:0] size_q;
     logic [1:0] burst_left;
-    logic read_q, second_word, interrupt_ack, transfer_error, line_replay;
+    logic read_q, second_word, interrupt_ack, transfer_error, line_replay, write_burst;
     logic [127:0] held_line;
+    wire data_owner;
+    logic whole_line_reply;
     wire active = state == REQUEST;
     wire reply = state == RESPOND;
     wire long_access = size_q == 2'b00 || size_q == 2'b11;
@@ -45,12 +49,20 @@ module multitini_amiga_ap68040 (
 
     assign address = base | (second_word ? 32'd2 : 32'd0);
     assign read_cycle = read_q;
+    wire waiting = active && !(line_request ? line_ready : ready);
+    wire fast16_cycle = fast16_enabled && base[31:24] == fast16_base;
+    wire chip_cycle = base[31:21] == 0;
+    assign bus_wait = {waiting && chip_cycle && read_q, waiting && chip_cycle && !read_q,
+                       waiting && fast16_cycle && !read_q, waiting && fast16_cycle && read_q};
     assign bus_state = active ? (read_q ? 2'b10 : 2'b11) : 2'b01;
     assign wide_candidate = active && long_access && !second_word;
     assign uds_n = !active || (size_q == 2'b01 && base[0]);
     assign lds_n = !active || (size_q == 2'b01 && !base[0]);
-    assign data_out = address[1] ? write_data[15:0] : write_data[31:16];
-    assign data_low = write_data[15:0];
+    // After the first burst acknowledge the BIU drives the next longword
+    // until we acknowledge it. The bridge supplies its wrapped address.
+    wire [31:0] store_data = write_burst ? d : write_data;
+    assign data_out = address[1] ? store_data[15:0] : store_data[31:16];
+    assign data_low = store_data[15:0];
     // RSTO is a bus-clock pulse. Register it at the native boundary
     // before its fan-out into chipset reset and memory request logic.
     always_ff @(posedge clk) native_reset_out_n <= cpu_reset_out_n;
@@ -70,9 +82,12 @@ module multitini_amiga_ap68040 (
             interrupt_ack <= 0;
             transfer_error <= 0;
             line_replay <= 0;
+            write_burst <= 0;
             held_line <= 0;
+            whole_line_reply <= 0;
         end else case (state)
             IDLE, RESPOND: begin
+                whole_line_reply <= 0;
                 state <= IDLE;
                 if (reply && burst_left != 0) begin
                     // AP68040 takes the critical longword first and then
@@ -92,6 +107,7 @@ module multitini_amiga_ap68040 (
                     read_q <= rw_n;
                     second_word <= 0;
                     line_replay <= 0;
+                    write_burst <= 0;
                     interrupt_ack <= tt == 2'b11 && tm != 3'd0;
                     // Amiga supplies an autovector. A breakpoint cycle has
                     // no external responder and terminates with a bus error.
@@ -109,8 +125,15 @@ module multitini_amiga_ap68040 (
                 if (line_ready) begin
                     held_line <= line_in;
                     read_data <= line_word(line_in, base[3:2]);
-                    burst_left <= 2'd3;
-                    line_replay <= 1;
+                    // Only the data client consumes a parallel normal read.
+                    // Instruction and MOVE16 transactions retain wrapped beats.
+                    if (data_owner && tt == 0 && tm[1:0] == 1) begin
+                        whole_line_reply <= 1;
+                        burst_left <= 0;
+                    end else begin
+                        burst_left <= 2'd3;
+                        line_replay <= 1;
+                    end
                     state <= RESPOND;
                 end
             end else if (ready) begin
@@ -119,9 +142,11 @@ module multitini_amiga_ap68040 (
                     second_word <= 1;
                     state <= WORD_GAP;
                 end else begin
-                    if (size_q == 2'b11 && read_q && wide && fast_ram_selected) begin
+                    if (size_q == 2'b11 && wide && fast_ram_selected &&
+                        (read_q || (fast16_enabled && base[31:24] == fast16_base))) begin
                         burst_left <= 2'd3;
                         size_q <= 2'b00;
+                        write_burst <= !read_q;
                     end
                     if (wide) read_data <= {data_in, data_next};
                     else if (second_word) read_data <= {first_word, data_in};
@@ -136,13 +161,17 @@ module multitini_amiga_ap68040 (
     end
 
     ap68040 #(.DC_WRITETHROUGH(1'b1)) cpu (
+        .amiga_pipeline_events(pipeline_events),
+        .amiga_data_owner(data_owner), .amiga_line_ack(reply && whole_line_reply),
+        .amiga_line_data(held_line),
         .clk(cpu_clk), .bclk_en(cpu_bclk), .rsti_n(reset_n), .rsto_n(cpu_reset_out_n),
         .amiga_fast_top(fast_top),
+        .amiga_kick_mapped(kick_mapped),
         .amiga_fast16_enabled(fast16_enabled), .amiga_fast16_base(fast16_base),
         .a_o(a), .a_oe(a_oe), .d_o(d), .d_i(read_data), .ts_n(ts_n),
         .rw_n(rw_n), .siz(size), .tt(tt), .tm(tm),
         .ta_n(!(reply && !transfer_error)), .tea_n(!(reply && transfer_error)),
-        // Keep writes and non-Fast-RAM cycles as separate longword transfers.
+        // Only a supported line transfer has further beats pending.
         .tbi_n(reply && burst_left != 0), .tci_n(1'b1), .ipl_n(ipl_n),
         .avec_n(!(reply && interrupt_ack)),
         .bg_n(1'b0), .bb_n_i(1'b1), .cdis_n(1'b1), .mdis_n(1'b1),

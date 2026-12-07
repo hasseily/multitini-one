@@ -57,6 +57,7 @@ module ap68040_fetch
 #(
 	parameter bit DEBUG = 0          // the debug outputs' logic (0: they stay at zero)
 )(
+	input  logic        amiga_kick_mapped,
 	input  logic [7:0]  amiga_fast_top,
 	input  logic        amiga_fast16_enabled,
 	input  logic [7:0]  amiga_fast16_base,
@@ -139,7 +140,7 @@ module ap68040_fetch
 	input  logic        b_rtci
 );
 
-localparam int QN = 8;            // (12: about 2% faster, 100 ALMs more)
+localparam int QN = 12;            // (12: about 2% faster, 100 ALMs more)
 
 wire tc_e  = tc[15] && !mdis;
 wire tc_p  = tc[14];
@@ -215,6 +216,17 @@ pd_t          f3_p [2];
 logic         f3_f, f3_d, f3_a;
 logic  [1:0]  f3_b;
 logic [30:0]  f3_t;
+logic [19:0] appended [QN+7];
+always_comb begin
+    for (int i = 0; i < QN+7; i++) begin
+        appended[i] = '0;
+        if (i < QN) appended[i] = {qw[i], qf[i], qd[i], qa[i], qb[i]};
+        if (5'(i) == cnt && f3_n != 0)
+            appended[i] = {f3_w[0], f3_f, f3_d, f3_a, f3_b[0]};
+        if (5'(i) == cnt + 5'd1 && f3_n == 2)
+            appended[i] = {f3_w[1], f3_f, f3_d, f3_a, f3_b[1]};
+    end
+end
 ap68040_pdrom pdrom (.clk(clk), .a0(f2_w[0][15:3]), .a1(f2_w[1][15:3]), .q0(f3_r[0]), .q1(f3_r[1]));
 genvar gp;
 generate
@@ -302,6 +314,8 @@ ap68040_atc #(.SAME_SEARCH(0)) iatc (
 (* ramstyle = "MLAB, no_rw_check" *) logic [3:0] ivo [64];
 wire   [3:0]   ivf_q, ivo_q;
 logic  [5:0]   ivo_ra;
+logic          kick_cache_ready;
+wire           kick_sweep = amiga_kick_mapped && !kick_cache_ready;
 logic          inv_rst;         // the invalidation is reset's clear
 // synthesis translate_off
 logic  [3:0]   iv [64];          // (simulation: the flip-flop model, checked)
@@ -429,7 +443,9 @@ always_comb begin
 		else x_ok = 1'b1;
 	end
 	else x_walk = 1'b1;
-	if (!(amiga_fast16_enabled && x_pa[31:24] == amiga_fast16_base) &&
+	if (!(kick_cache_ready && amiga_kick_mapped &&
+	      (x_pa[31:19] == 13'h01f || x_pa[31:19] == 13'h01c)) &&
+	    !(amiga_fast16_enabled && x_pa[31:24] == amiga_fast16_base) &&
 	    (x_pa[31:24] != 0 || x_pa[23:16] < 8'h20 || x_pa[23:16] >= amiga_fast_top))
 		x_cm = 2'b11;
 	x_cach = x_ok && ic_en && !x_cm[1];
@@ -466,7 +482,7 @@ wire       bt_room  = ({1'b0, tq_n} + {3'd0, f1_v && f1_bt} + {3'd0, |f2_b} + {3
 wire       room     = {1'b0, cnt} + inflight <= 6'(QN - 2);
 // a snooped invalidation goes first (the snooper has priority, 4.5)
 wire       f0_go    = (st == S_RUN) && !odd && !stop && !redir_any &&
-                      !iatc_flush_page && !inv_busy && !sn_inv && room;
+                      !iatc_flush_page && !inv_busy && !sn_inv && !kick_sweep && room;
 
 assign c_raddr = inv_busy ? inv_i[5:0] : fpc[9:4];
 
@@ -510,6 +526,7 @@ always_ff @(posedge clk) begin
 	frw = 1'b0; frwa = '0; frwd = '0;
 	iw_set = '0; iw_m = '0; iw_v = 1'b0;
 	if (!nreset) begin
+		kick_cache_ready <= 1'b0;
 		cnt   <= '0;
 		qf    <= '0; qd <= '0; qa <= '0;
 		qpc_r <= '0;
@@ -559,32 +576,14 @@ always_ff @(posedge clk) begin
 		// queue: shift out what D1 consumed, append F3; F2 -> F3
 		//------------------------------------------------------------------
 		keep = cnt - {2'b00, consume};
+		for (int i = 0; i < QN; i++)
+			{qw[i], qf[i], qd[i], qa[i], qb[i]} <= appended[5'(i) + {2'b0,consume}];
+		// synthesis translate_off
 		for (int i = 0; i < QN; i++) begin
-			logic [5:0] src;
-			logic [4:0] k;
-			src = 6'(i) + {3'b000, consume};
-			k   = 5'(i) - keep;
-			if (5'(i) < keep) begin
-				// synthesis translate_off
-				qps[i] <= qps[src[4:0]];
-				// synthesis translate_on
-				qw[i] <= qw[src[4:0]];
-				qf[i] <= qf[src[4:0]];
-				qd[i] <= qd[src[4:0]];
-				qa[i] <= qa[src[4:0]];
-				qb[i] <= qb[src[4:0]];
-			end
-			else if (k < {3'b000, f3_n}) begin
-				// synthesis translate_off
-				qps[i] <= f3_p[k[0]];
-				// synthesis translate_on
-				qw[i] <= f3_w[k[0]];
-				qf[i] <= f3_f;
-				qd[i] <= f3_d;
-				qa[i] <= f3_a;
-				qb[i] <= f3_b[k[0]];
-			end
+			if (5'(i) < keep) qps[i] <= qps[i + int'(consume)];
+			else if (5'(i) - keep < {3'b0,f3_n}) qps[i] <= f3_p[(i - int'(keep)) & 1];
 		end
+		// synthesis translate_on
 		cnt   <= keep + {3'b000, f3_n};
 		// the predecode ring: appended at head + count (wherever D1's
 		// consume puts the head), the head moved by consume
@@ -918,6 +917,15 @@ always_ff @(posedge clk) begin
 		//------------------------------------------------------------------
 		// CINV/CPUSH of the instruction cache
 		//------------------------------------------------------------------
+		if (!amiga_kick_mapped) kick_cache_ready <= 1'b0;
+		if (kick_sweep && !ic_inv && !sn_inv && !inv_busy && !inv_hold && st != S_FILL && !c_we) begin
+			inv_scope <= 2'd3;
+			inv_rst <= 1'b1;
+			inv_sn <= 1'b0;
+			inv_busy <= 1'b1;
+			inv_ph <= 1'b0;
+			inv_i <= '0;
+		end
 		if ((ic_inv || sn_inv) && !inv_busy && !inv_hold && st != S_FILL && !c_we) begin
 			inv_sn    <= !ic_inv;
 			inv_scope <= ic_inv ? ic_inv_scope : 2'd1;
@@ -971,6 +979,7 @@ always_ff @(posedge clk) begin
 				inv_i <= inv_i + 7'd1;
 				if (inv_i == 7'd64) begin
 					inv_busy    <= 1'b0;
+					if (inv_rst) kick_cache_ready <= amiga_kick_mapped;
 					ic_inv_done <= !inv_sn && !inv_rst;
 					sn_inv_done <= inv_sn;
 					inv_hold    <= 1'b1;

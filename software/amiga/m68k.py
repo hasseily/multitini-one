@@ -180,9 +180,10 @@ class Assembler:
         return bytes(self.code)
 
 
-def hunk(code):
+def hunk(code, *, fast_memory=False):
     """One relocatable-position-independent HUNK_CODE, no absolute fixups."""
     code += bytes((-len(code)) % 4)
     size = len(code) // 4
-    header = (0x3f3, 0, 1, 0, 0, size, 0x3e9, size)
+    allocation = size | (0x80000000 if fast_memory else 0)
+    header = (0x3f3, 0, 1, 0, 0, allocation, 0x3e9, size)
     return struct.pack(">8I", *header) + code + struct.pack(">I", 0x3f2)

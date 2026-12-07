@@ -74,7 +74,8 @@ int main(void)
     assert(mt_amiga_diag_read(&link,1U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
     assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_DIAG_READ,128U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
     assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_DIAG_CONTROL,0x10003U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
-    assert(mt_amiga_host_access(&link,14U,0U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
+    assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_WAIT_READ,130U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
+    assert(mt_amiga_host_access(&link,15U,0U,4U,NULL)==MT_LINK_BAD_ARGUMENT);
     assert(f.writes==0U);
     /* Capability22 alone is sufficient; unrelated display/CPU caps are not required. */
     assert(mt_amiga_diag_control(&link,UINT16_MAX,MT_AMIGA_DIAG_ARM,4U)==MT_LINK_OK);

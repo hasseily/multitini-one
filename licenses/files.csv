@@ -949,6 +949,7 @@ firmware/platform/xilinx/amiga_display_service.c,Multitini One,,GPL-3.0-only,sou
 firmware/platform/xilinx/amiga_display_service.h,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
 hdl/common/multitini_display_geometry_pair.sv,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
 software/amiga/adf.py,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
+software/amiga/bench040.py,Multitini One,,GPL-3.0-only,source-reviewed,Original Workbench Fast and Chip RAM benchmark disk generator
 software/amiga/build.py,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
 software/amiga/helper.py,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
 software/amiga/m68k.py,Multitini One,,GPL-3.0-only,source-reviewed,"Original Amiga desktop selection, guest helper or bounded video profile integration; offline tests and physical acceptance remain separate"
@@ -1096,6 +1097,7 @@ hdl/board/multitini_amiga_video_bridge.sv,Multitini One,,GPL-3.0-only,source-rev
 hdl/board/multitini_amiga_video_normalizer.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/core/amiga/multitini_amiga_adapter.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/core/amiga/multitini_amiga_display_mailbox.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
+hdl/core/amiga/multitini_amiga_wait_profile.sv,Multitini One,,GPL-3.0-only,source-reviewed,AP68040 benchmark event counters and frozen readback
 hdl/core/amiga/multitini_amiga_host.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/core/amiga/multitini_amiga_ide_block.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/core/amiga/multitini_amiga_loader.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
@@ -1201,6 +1203,7 @@ third_party/amiga/ap68040/rtl/gen/ap68040_upkg.sv,AP68040,b16aa6a43d8e92190f1669
 third_party/amiga/ap68040/tools/ucode.py,AP68040,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,imported,Pinned source and upstream notice
 hdl/core/amiga/ap68040/ap68040.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_decode.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
+hdl/core/amiga/ap68040/ap68040_biu.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_dmu.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_fetch.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_ram.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py

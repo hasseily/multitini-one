@@ -593,6 +593,7 @@ void amiga_content_service_init(mt_core_link_t *l,const char *media_root,mt_amig
     for(unsigned i=0U;i<MT_AMIGA_DRIVE_COUNT;++i) { drives[i].read_track=160U;drives[i].write_track=160U; }
     settings_load();
     preferred_cpu=config.cpu;
+    if(ap68040 && amiga_content_service_fast_ram_16_available())config.fast_mib=16U;
     preferred_fast_mib=config.fast_mib;
     if(config.fast_mib==16U && !amiga_content_service_fast_ram_16_available())config.fast_mib=8U;
     if(config.cpu==MT_AMIGA_CPU_68020_14 && !amiga_content_service_cpu14_available()) {
@@ -830,6 +831,10 @@ int amiga_content_service_configure(const mt_amiga_config_t *candidate)
         return fail("14 MHz requires an updated Amiga core");
     if(candidate->fast_mib==16U && !amiga_content_service_fast_ram_16_available()) {
         (void)snprintf(error,sizeof(error),"16 MiB Fast RAM requires an updated AP68040 core");
+        return -1;
+    }
+    if(amiga_content_service_fast_ram_16_available() && candidate->fast_mib!=16U) {
+        (void)snprintf(error,sizeof(error),"This AP68040 core uses 16 MiB Fast RAM");
         return -1;
     }
     if(amiga_content_service_prepare_reset()!=0)return -1;

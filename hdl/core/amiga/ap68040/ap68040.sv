@@ -30,11 +30,16 @@ module ap68040
 	                                             // dbg_halted is kept)
 )(
 
+	input  logic        amiga_kick_mapped,
 	input  logic [7:0]  amiga_fast_top,
 	input  logic        amiga_fast16_enabled,
 	input  logic [7:0]  amiga_fast16_base,
+	output logic [5:0]  amiga_pipeline_events,
 	input  logic        clk,
 	input  logic        bclk_en,
+    input  logic        amiga_line_ack,
+    input  logic [127:0] amiga_line_data,
+    output logic        amiga_data_owner,
 	input  logic        rsti_n,
 
 	output logic [31:0] a_o,
@@ -172,6 +177,7 @@ logic [127:0]  b_wdata [NC];
 logic          b_rvalid;
 logic          b_rclient;
 logic [31:0]   b_rdata;
+logic          b_whole_line;
 logic  [1:0]   b_rbeat;
 logic          b_ravec, b_rtci;
 logic  [1:0]   b_errbeat;
@@ -304,6 +310,8 @@ assign b_wdata[1] = '0;
 
 
 ap68040_biu #(.NC(NC)) biu (
+    .amiga_line_ack(amiga_line_ack), .amiga_data_owner(amiga_data_owner),
+    .amiga_line_valid(b_whole_line),
 	.clk(clk), .nreset(nreset), .bclk_en(bclk_en),
 	// (client 1, the fetch, is held while stopped, halted or resetting)
 	.req(b_req & ~{be_fstop || rsto_busy, 1'b0}), .breq(b_breq), .wdata(b_wdata),
@@ -332,6 +340,7 @@ ap68040_snoop snoop (
 );
 ap68040_backend #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE), .EARLY_RES(EARLY_RES),
                   .SKID(SKID), .DIV_STEPS(DIV_STEPS), .DEBUG(DEBUG)) be (
+	.amiga_pipeline_events(amiga_pipeline_events),
 	.clk(clk), .nreset(nreset),
 	.in_v(uq_n != 2'd0), .in_u(uq0), .in_rdy(uo_rdy),
 	.redir_v(redir_v), .redir_pc(redir_pc), .flush(flush), .fe_flush(fe_flush),
@@ -363,6 +372,7 @@ ap68040_backend #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE), .EARLY_RES(E
 	.halted(dbg_halted), .fetch_stop(be_fstop)
 );
 ap68040_dmu #(.DC1_ATC(DC1_ATC), .DC_WRITETHROUGH(DC_WRITETHROUGH)) dmu (
+    .amiga_line_valid(b_whole_line), .amiga_line_data(amiga_line_data),
 	.amiga_fast_top(amiga_fast_top),
 	.amiga_fast16_enabled(amiga_fast16_enabled),
 	.amiga_fast16_base(amiga_fast16_base),
@@ -400,6 +410,7 @@ ap68040_dmu #(.DC1_ATC(DC1_ATC), .DC_WRITETHROUGH(DC_WRITETHROUGH)) dmu (
 	.sn_wbe(sn_wbe), .sn_wword(sn_wword)
 );
 ap68040_fetch #(.DEBUG(DEBUG)) fetch (
+	.amiga_kick_mapped(amiga_kick_mapped),
 	.amiga_fast_top(amiga_fast_top),
 	.amiga_fast16_enabled(amiga_fast16_enabled),
 	.amiga_fast16_base(amiga_fast16_base),

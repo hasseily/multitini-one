@@ -37,6 +37,10 @@ static bool fast_ide_available;
 static unsigned cpu_changes;
 static unsigned config_reads;
 static uint32_t config_readback=0x166bU;
+static unsigned wait_words,wait_masks,wait_epochs,wait_mask=15U;
+static bool wait_epoch_changes;
+static char wait_output[4096];
+static size_t wait_output_length;
 static char ide_output[4096];
 static size_t ide_output_length;
 const mt_amiga_config_t *amiga_content_service_config(void) { return &cpu_config; }
@@ -122,6 +126,13 @@ mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32
     assert(link==&shell_link && polls==100000U);
     if(opcode==MT_AMIGA_HOST_READ_CONFIG) { assert((cpu14_available || fast_ide_available) && payload==0U && response!=NULL);++config_reads;*response=config_readback;return read_result; }
     if(opcode==MT_AMIGA_HOST_CLEAR_ERROR) { assert(response==NULL && payload==0U);++host_clears;return MT_LINK_OK; }
+    if(opcode==MT_AMIGA_HOST_WAIT_READ) {
+        assert(response!=NULL);
+        if(payload==129U) *response=42U+(wait_epoch_changes && wait_epochs++!=0U);
+        else if(payload==128U) { ++wait_masks;*response=wait_mask; }
+        else { assert(payload==wait_words && payload<128U);++wait_words;*response=payload; }
+        return MT_LINK_OK;
+    }
     assert(opcode==MT_AMIGA_HOST_DISPLAY_READ && payload==host_reads%18U && response!=NULL);
     ++host_reads;*response=payload;return read_result;
 }
@@ -129,6 +140,12 @@ const char *mt_link_result_name(mt_link_result_t result) { (void)result;return "
 bool mt_sd_storage_external_active(void) { return external; }
 static int xil_printf(const char *format,...)
 {
+    if(strncmp(format,"[Bench040]",10U)==0 || strcmp(format," %s=%u")==0) {
+        va_list args;va_start(args,format);
+        const int count=vsnprintf(wait_output+wait_output_length,sizeof(wait_output)-wait_output_length,format,args);
+        va_end(args);assert(count>=0 && (size_t)count<sizeof(wait_output)-wait_output_length);
+        wait_output_length+=(size_t)count;
+    }
     if(strncmp(format,"[Amiga IDE]",sizeof("[Amiga IDE]")-1U)==0) {
         va_list args;va_start(args,format);
         const int count=vsnprintf(ide_output+ide_output_length,sizeof(ide_output)-ide_output_length,format,args);va_end(args);
@@ -303,6 +320,16 @@ int main(void)
     cpu14_available=true;
     assert(amiga_serial_command("amigacpu 56.75") && cpu_changes==4U && cpu_config.cpu==MT_AMIGA_CPU_AP68040_2X);
     assert(amiga_serial_command("amigacpu 28") && cpu_changes==5U && cpu_config.cpu==MT_AMIGA_CPU_68020_TURBO);
+    assert(amiga_serial_command("amigawait") && wait_masks==0U && strstr(wait_output,"no CPU wait counters"));
+    config_readback|=MT_AMIGA_NATIVE_WAIT_PROFILE;wait_mask=7U;
+    assert(amiga_serial_command("amigawait") && wait_words==0U && strstr(wait_output,"Frozen phase mask 7"));
+    wait_mask=15U;
+    assert(amiga_serial_command("amigawait") && wait_words==128U && strstr(wait_output,"register pclk=1"));
+    assert(strstr(wait_output,"fast_read pclk=2097185") && strstr(wait_output,"chip_copy pclk=6291553"));
+    assert(strstr(wait_output,"cpu_ddr_no_data=8257663"));
+    wait_output[0]='\0';wait_output_length=0;wait_words=0;wait_epoch_changes=true;
+    assert(amiga_serial_command("amigawait") && wait_words==128U && strstr(wait_output,"changing capture"));
+    assert(!strstr(wait_output,"pclk="));config_readback&=~MT_AMIGA_NATIVE_WAIT_PROFILE;
     ap68040=false;
     /* Status must distinguish ARM policy/expectation from actual native
      * readback; FAST capability works independently of CPU14. */

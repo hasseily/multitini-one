@@ -658,8 +658,11 @@ static void build_amiga(mt_core_frontend_t *frontend,const mt_core_frontend_stat
     const char *const fast_ram=state->amiga_config.fast_mib==16U ? "16 MiB":
         state->amiga_config.fast_mib==4U ? "4 MiB":"8 MiB";
     frontend->core_options[view->core_option_count++]=item("Fast RAM",fast_ram,
-        state->amiga_fast_ram_16_available ? "Select 4, 8 or 16 MiB. Changing size restarts Amiga.":
-        "Zorro II fast memory; chipset always has 2 MiB chip RAM.",MT_MENU_ACTION_TOGGLE_CORE_OPTION,2U,true,MT_UI_COLOR_BLUE);
+        state->amiga_fast_ram_16_available ? "Zorro III Fast RAM for the 68040.":
+        state->amiga_ap68040 ? "Zorro II Fast RAM. Update the 68040 core for 16 MiB.":
+        "Zorro II fast memory; chipset always has 2 MiB chip RAM.",
+        state->amiga_ap68040 ? MT_MENU_ACTION_NONE:MT_MENU_ACTION_TOGGLE_CORE_OPTION,
+        2U,!state->amiga_ap68040,state->amiga_ap68040 ? MT_UI_COLOR_TEXT:MT_UI_COLOR_BLUE);
     frontend->core_options[view->core_option_count++]=item("Floppy speed",state->amiga_config.floppy_turbo ? "Fast":"Normal",
         "Normal DD drive timing provides the widest compatibility.",MT_MENU_ACTION_TOGGLE_CORE_OPTION,3U,true,MT_UI_COLOR_BLUE);
     frontend->core_options[view->core_option_count++]=item("IDE mode",state->amiga_config.ide_compat==MT_AMIGA_IDE_CLASSIC ? "Classic":

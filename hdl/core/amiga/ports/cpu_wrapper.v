@@ -27,6 +27,8 @@
 
 module cpu_wrapper #(parameter USE_AP68040 = 1'b0)
 (
+	output      [5:0] ap_pipeline_events,
+	output      [3:0] ap_bus_wait,
 	input             ap_clk, ap_bclk,
 	input             reset,
 	output reg        reset_out,
@@ -188,6 +190,7 @@ wire req_gate;
 wire cpu_speed_ce;
 wire clkena_p_throttled;
 reg       chipreq;
+reg ap_chip_wide;
 reg [2:0] cpu_ipl;
 reg ph1n, ph2n;
 wire c32;
@@ -267,7 +270,7 @@ assign clkena_p_throttled = USE_AP68040 ?
     (cpu_req && (ramsel_i ? (ramlong1 ? ramready_l : ramready) :
                            (fastchip_selack ? fastchip_ready : chipready))) :
     (clkena_p_rest | (ramready & clkena_p_thr)) & cpu_speed_ce;
-assign c32 = chip32_en & longword & ~uds_in & ~lds_in & ~|cpu_addr_m[1:0] & ~|cpu_addr_m[31:21] &
+assign c32 = chip32_en & (USE_AP68040 ? (long_cand & ~wr) : longword) & ~uds_in & ~lds_in & ~|cpu_addr_m[1:0] & ~|cpu_addr_m[31:21] &
            ~sel_nmi_vector & ~ramsel_i & ~fastchip_selack & ~cdtv_selack;
 assign ifch = ic_ena & ~|cpustate_p & ~|cpu_addr_m[23:21];
 assign ih_hit = ih_v & (ih_a == cpu_addr_m[23:2]);
@@ -372,10 +375,10 @@ always @* begin
 		chip_rw      = c_rw;
 		chip_uds     = c_uds;
 		chip_lds     = c_lds;
-		chip_addr    = ((c_long | w32_fl) & ~c_rw) ? {w32_adr, 1'b0} : if_go ? {if_a, if_lo} : cpu_addr_m[23:1];
-		chip_din     = ((c_long | w32_fl) & ~c_rw) ? w32_hi : cpu_dout_p;
+		chip_addr    = (!USE_AP68040 & (c_long | w32_fl) & ~c_rw) ? {w32_adr, 1'b0} : if_go ? {if_a, if_lo} : cpu_addr_m[23:1];
+		chip_din     = (!USE_AP68040 & (c_long | w32_fl) & ~c_rw) ? w32_hi : cpu_dout_p;
 		chip_long    = c_long;
-		chip_din2    = cpu_dout_p;
+		chip_din2    = USE_AP68040 ? cpu_dout_lo_p : cpu_dout_p;
 		chip_data    = chipdout_i;
 		fastchip_sel = cpu_req & !cpu_addr_m[31:24] & ~req_gate;
 		fastchip_lw  = longword;
@@ -435,9 +438,11 @@ generate if (USE_AP68040) begin : ap040
     wire [7:0] fast_top = !z2ram_ena ? 8'h20 : fastramcfg == 3'd2 ? 8'h60 : 8'ha0;
     multitini_amiga_ap68040 bridge (
         .clk(clk), .cpu_clk(ap_clk), .cpu_bclk(ap_bclk),
-        .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top),
+        .pipeline_events(ap_pipeline_events), .bus_wait(ap_bus_wait),
+        .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top), .kick_mapped(!bootrom && !cdtv_mode),
         .fast16_enabled(fast16_enabled), .fast16_base(fast16_base),
-        .wide_selected(ramlong1), .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
+        .wide_selected(ramlong1 | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
+        .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
         .data_in(cpu_din), .data_next(ramdout_hi),
         .line_request(ram_line_req), .line_ready(ram_line_ready), .line_in(ram_line_data),
         .address(cpu_addr_p), .data_out(cpu_dout_p), .data_low(cpu_dout_lo_p),
@@ -449,6 +454,8 @@ generate if (USE_AP68040) begin : ap040
             opc_dbx, cacr_x, mmu_busy, skipfetch, fc_p, cacr_wr, caar} = '0;
 end else begin : tg68
     assign ram_line_req = 1'b0;
+    assign ap_pipeline_events = 6'd0;
+    assign ap_bus_wait = 4'd0;
 TG68KdotC_Kernel
 #(
 	.sr_read(2),        // 0=>user,   1=>privileged,    2=>switchable with CPU(0)
@@ -632,6 +639,7 @@ assign ramdin_lo = cpu_dout_lo_p;
 assign long_ack  = ramlong1 & ramready_l;
 
 
+ // Width actually granted for the cycle returning chipready.
 
 always @(posedge clk) begin
 	chipreq <= cpu_req & ~ramsel_i & ~fastchip_selack & ~req_gate & ~skip_rd & ~ic_nq;
@@ -727,6 +735,7 @@ always @(negedge clk, negedge reset) begin
 		c_uds <= 1;
 		c_lds <= 1;
 		c_long <= 0;
+		ap_chip_wide <= 0;
 		ready <= 0;
 		w32 <= 0;
 		w32_fl <= 0;
@@ -770,7 +779,7 @@ always @(negedge clk, negedge reset) begin
 				r32 <= 0;
 				now = 1;
 			end
-			else if (c32 & ~wr & ~w32) begin
+			else if (!USE_AP68040 & c32 & ~wr & ~w32) begin
 				w32_adr <= cpu_addr_m[23:2];
 				w32_hi  <= cpu_dout_p;
 				w32 <= 1;
@@ -792,6 +801,7 @@ always @(negedge clk, negedge reset) begin
 			ready <= 0;
 			case (stage)
 				0: if (chipreq & ~now & (~ifch | if_ok)) begin
+                        ap_chip_wide <= c32;
 						c_as <= 0;
 						if (w32 & (wr | (cpu_addr_m[23:2] != w32_adr) | ~cpu_addr_m[1] | uds_in | lds_in)) begin
 							c_rw <= 0;
@@ -817,7 +827,7 @@ always @(negedge clk, negedge reset) begin
 							c_rw <= wr;
 							c_uds <= uds_in;
 							c_lds <= lds_in;
-							c_long <= w32 | (c32 & wr);
+							c_long <= w32 | (c32 & (wr | USE_AP68040));
 						end
 						r32 <= 0;
 						stage <= 1;

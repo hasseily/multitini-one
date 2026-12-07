@@ -157,7 +157,7 @@ module tb_amiga_cpu #(
         .ide_address(5'd0),.ide_read(1'b0),.ide_write(1'b0),.ide_wdata(16'd0),
         .joy1(16'hffff),.joy2(16'hffff),.mouse_buttons(3'd0),.kms_level(1'b0),
         .kbd_mouse_type(2'd0),.kbd_mouse_data(8'd0),.rtc(65'd0),.cpucfg(cpucfg),.cpu_reset_n(cpu_reset_n));
-    multitini_amiga_memory #(.USE_AP68040(USE_AP68040)) memory_i(
+    multitini_amiga_memory #(.USE_AP68040(USE_AP68040),.AP_REQUEST_GAP(USE_AP68040)) memory_i(
         .clk(clk),.reset(reset),.chip_c1(c1 && !guest_reset),.chip_addr(chip_addr),
         .chip_wdata(chip_wdata),.chip_wdata2(chip_wdata2),.chip_oe_n(chip_oe_n),.chip_we_n(chip_we_n),
         .chip_ub_n(chip_ub_n),.chip_lb_n(chip_lb_n),.chip_long(chip_long),
@@ -539,7 +539,7 @@ module tb_amiga_cpu #(
                 (USE_AP68040 ? (pair_store[63:32]==32'hffffffff && kick_store==64'hdf9b5713df9b5713) :
                  replace_second_word)) :
                 dut.chipset.DENISE1.clut0.clut.mem[0]===32'h0f000f00))begin
-                if(AGA_PAL && !USE_AP68040 && wide_chip_writes==0)$fatal(1,"AGA CPU never issued a 32-bit chip RAM write");
+                if(AGA_PAL && wide_chip_writes==0)$fatal(1,"AGA CPU never issued a 32-bit chip RAM write");
                 if(USE_AP68040)begin
                     if(wide_fast_writes==0)$fatal(1,"AP68040 never issued a 32-bit Fast RAM write");
                     if(!overlay_read || !fast_kick_before || !fast_kick_after || !kick_alias_read || !kick_write)
@@ -553,8 +553,13 @@ module tb_amiga_cpu #(
                     if(dut.memcfg[6:4]!=3'd4 || !dut.cpu.fast16_enabled || dut.cpu.fast16_base!=8'h41)
                         $fatal(1,"Zorro III Fast RAM did not enumerate");
                     if(!fast16_line_reply)$fatal(1,"Zorro III cache refill did not use the line reply");
+                    // The force above skips the power-on frame delay. Give
+                    // the reset counter back to the real chipset before
+                    // checking a second reset.
+                    release dut.chipset.CONTROL1.rst_cnt;
                     guest_reset=1;
-                    wait(!cpu_reset_n);
+                    for(cycles=0;cycles<128 && cpu_reset_n;cycles=cycles+1)@(negedge clk);
+                    if(cpu_reset_n)$fatal(1,"Zorro III reset did not reach the CPU");
                     repeat(4)@(negedge chip_clk);
                     if(dut.cpu.fast16_enabled)$fatal(1,"Zorro III mapping survived reset");
                     $display("PASS 16 MiB Zorro III AutoConfig, bounds, and reset");

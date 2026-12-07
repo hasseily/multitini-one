@@ -21,6 +21,7 @@ module multitini_amiga_host #(
     input wire [5:0] diag_ide,
     input wire [7:0] diag_memory,
     input wire [15:0] native_config,
+    output reg [7:0] profile_index,input wire [15:0] profile_data,
     output reg io_fpga,io_uio,io_strobe,output reg [15:0] io_din,
     input wire io_wait,input wire [15:0] io_dout,
     input wire [5:0] ide_req,
@@ -88,7 +89,7 @@ module multitini_amiga_host #(
     wire req_snapshot_valid;
     localparam [3:0] IDLE=0,PULSE=1,SETTLE=2,ARM=3,RTC_WAIT=4,
         DISPLAY_REQUEST_WAIT=5,DISPLAY_READ_WAIT=6,DISPLAY_DRAIN=7,DISPLAY_COMMIT=8,READ_CONFIG_WAIT=9,
-        DIAG_CONTROL_WAIT=10,DIAG_READ_WAIT=11;
+        DIAG_CONTROL_WAIT=10,DIAG_READ_WAIT=11,PROFILE_READ=12;
     reg [3:0] state;
     // These are encoded request states (e.g. 0 -> 5), not independent flags.
     // Publish a coherent held snapshot so a transition cannot look like a
@@ -172,6 +173,7 @@ module multitini_amiga_host #(
             staged_capture_mode<=0;target_capture_mode<=0;staged_display_switch<=0;display_timeout<=0;
             response_pending<=0;response_error<=0;response_word<=0;
             diag_control_valid<=0;diag_action<=0;diag_sequence<=0;diag_index<=0;
+            profile_index<=0;
         end else begin
             diag_control_valid<=0;
             if(response_pending && response_ready)response_pending<=0;
@@ -218,6 +220,8 @@ module multitini_amiga_host #(
                     end else if(ENABLE_DIAGNOSTICS && request_data[31:24]==13 && request_data[23:7]==0 &&
                                 diag_frozen && !diag_running)begin
                         diag_index<=request_data[6:0];state<=DIAG_READ_WAIT;
+                    end else if(USE_AP68040 && request_data[31:24]==14 && request_data[23:0]<=129)begin
+                        profile_index<=request_data[7:0];state<=PROFILE_READ;
                     end else begin response_error<=1;response_word<=0;response_pending<=1;end
                 end
                 DIAG_CONTROL_WAIT:begin
@@ -229,6 +233,7 @@ module multitini_amiga_host #(
                     end
                 end
                 DIAG_READ_WAIT:begin response_word<=diag_word;response_pending<=1;state<=IDLE;end
+                PROFILE_READ:begin response_word<=profile_data;response_pending<=1;state<=IDLE;end
                 READ_CONFIG_WAIT:begin
                     timeout_count<=timeout_count+1'b1;
                     if(chip_tick)begin

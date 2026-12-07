@@ -13,6 +13,8 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire reset,
     input wire guest_reset,
     input wire run_enable,
+    input wire [2:0] profile_memory_events,
+    input wire [7:0] profile_index, output wire [15:0] profile_data,
     output wire clk_chip,
     output wire chip_tick,
     output wire chip_c1,
@@ -118,7 +120,10 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     wire [15:0] cpu_chip_din,cpu_chip_dout;
     wire [15:0] chipset_cpu_data,chipset_cpu_data2,display_guest_data;
     wire display_guest_selected;
-    assign cpu_chip_dout=display_guest_selected ? display_guest_data : chipset_cpu_data;
+    wire profile_selected;
+    wire [15:0] profile_guest_data;
+    assign cpu_chip_dout=display_guest_selected ? display_guest_data :
+                         profile_selected ? profile_guest_data : chipset_cpu_data;
     wire cpu_chip_as,cpu_chip_uds,cpu_chip_lds,cpu_chip_rw,cpu_chip_dtack;
     wire [2:0] cpu_chip_ipl;
     wire cpu_chip_long,chip32_en;
@@ -157,10 +162,25 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     wire [4:0] z3ram_base0;
     wire [3:0] z3ram_base1;
     wire [15:0] chip_cpu_din2;
+    wire [5:0] ap_pipeline_events;
+    wire [3:0] ap_bus_wait;
+    if(USE_AP68040) begin : profile
+        multitini_amiga_wait_profile counters(
+            .service_clk(clk_service28),.native_clk(clk_chip),.cpu_clk(ap_clk),
+            .reset(reset || guest_reset || !cpu_reset_n),
+            .pipeline_events(ap_pipeline_events),.bus_wait(ap_bus_wait),.chip_tick(chip_tick),
+            .memory_events(profile_memory_events),.address(cpu_chip_addr),.as_n(cpu_chip_as),
+            .rw(cpu_chip_rw),.uds_n(cpu_chip_uds),.lds_n(cpu_chip_lds),.dtack_n(cpu_chip_dtack),
+            .write_data(cpu_chip_din),.read_selected(profile_selected),.read_data(profile_guest_data),
+            .host_index(profile_index),.host_data(profile_data));
+    end else begin
+        assign {profile_selected,profile_guest_data,profile_data}='0;
+    end
 
     cpu_wrapper #(.USE_AP68040(USE_AP68040)) cpu(
         .reset(cpu_reset_n),.reset_out(cpu_reset_out),.clk(clk_chip),
         .ap_clk(ap_clk),.ap_bclk(ap_bclk),
+        .ap_pipeline_events(ap_pipeline_events),.ap_bus_wait(ap_bus_wait),
         .ph1(cpu_ph1),.ph2(cpu_ph2),
         .cpucfg(cpucfg),.cpu_step(cpu_step),.ntsc(ntsc),.fastramcfg(memcfg[6:4]),
         .cachecfg(cachecfg),.bootrom(bootrom),

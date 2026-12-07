@@ -15,17 +15,32 @@ sys.path.insert(0, str(ROOT / "software/amiga"))
 from m68k import Assembler
 
 
-def guest_code(movem_read: bool, fast16: bool) -> bytes:
+def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False) -> bytes:
     asm = Assembler()
     ram_base = 0x40000000 if fast16 else 0
     asm.ins("move.l", "#$80008000", "d0")
     asm.word(0x4e7b)  # MOVEC D0,CACR. Enable both AP68040 caches.
     asm.word(0x0002)
+    if kick_test:
+        for phase in range(1, 7):
+            asm.ins("lea", f"return{phase}(pc)", "a4")
+            asm.ins("moveq", "#31", "d0")
+            asm.ins("jmp", "$f80100.l" if phase < 6 else "$e00100.l")
+            asm.label(f"return{phase}")
+            asm.ins("move.l", "d3", "$260000.l")
+            # Keep speculative instruction fetch outside ROM while the fixture
+            # switches the external mapping in response to the posted marker.
+            asm.ins("moveq", "#31", "d2")
+            asm.label(f"settle{phase}")
+            asm.ins("dbra", "d2", f"settle{phase}")
+        asm.label("done")
+        asm.ins("bra", "done")
+        return asm.finish()
     for start in range(4):
         asm.ins("move.l", f"${ram_base + 0x210000 + 20 * start:x}.l", "d0")
     asm.ins("move.l", f"#${ram_base + 0x211000:x}", "a0")
     asm.ins("move.l", f"#${ram_base + 0x230000:x}", "a1")
-    asm.word(0xf620)  # MOVE16 (A0)+,(A1)+. The line write must remain inhibited.
+    asm.word(0xf620)  # MOVE16 (A0)+,(A1)+. Check every byte on the DDR side.
     asm.word(0x9000)
     asm.ins("move.l", "#1", "$260000.l")
     if movem_read:
@@ -67,6 +82,7 @@ def main() -> int:
     parser.add_argument("--cpu-2x", action="store_true", help="Double PCLK while keeping the native bus speed")
     parser.add_argument("--movem-read", action="store_true", help="Use the longer SysInfo-style MOVEM read sweep")
     parser.add_argument("--fast16", action="store_true", help="Use the 16 MiB Zorro III bank for the data sweep")
+    parser.add_argument("--kick-test", action="store_true", help="Exercise ROM instruction hits, mapping changes and reload")
     args = parser.parse_args()
     build = args.build_dir.resolve()
     if not build.is_relative_to(ROOT / "build") or args.latency < 0:
@@ -74,7 +90,8 @@ def main() -> int:
     build.mkdir(parents=True, exist_ok=True)
     if args.fast16 and not args.expect_burst:
         parser.error("--fast16 requires --expect-burst")
-    (build / "guest.hex").write_text("".join(f"{byte:02x}\n" for byte in guest_code(args.movem_read, args.fast16).ljust(512, b"\x00")))
+    program = guest_code(args.movem_read, args.fast16, args.kick_test)
+    (build / "guest.hex").write_text("".join(f"{byte:02x}\n" for byte in program.ljust(512, b"\x00")))
 
     def run(tool: str, arguments: list[str]) -> str:
         executable = args.vivado / "bin" / f"{tool}.bat"
@@ -100,7 +117,7 @@ def main() -> int:
     (build / "xsim.args").write_text(
         f"--testplusarg latency={args.latency}\n--testplusarg expect_burst={int(args.expect_burst)}\n"
         f"--testplusarg cpu_2x={int(args.cpu_2x)}\n--testplusarg movem_read={int(args.movem_read)}\n"
-        f"--testplusarg fast16={int(args.fast16)}\n"
+        f"--testplusarg fast16={int(args.fast16)}\n--testplusarg kick_test={int(args.kick_test)}\n"
     )
     result = run("xsim", [top, "--runall", "--file", "xsim.args"])
     print(result)

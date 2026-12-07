@@ -63,7 +63,9 @@ module ap68040_dmu
 	parameter bit DC_WRITETHROUGH = 0
 )
 (
-	input  logic [7:0]  amiga_fast_top,
+	input  logic        amiga_line_valid,
+    input  logic [127:0] amiga_line_data,
+    input  logic [7:0]  amiga_fast_top,
 	input  logic        amiga_fast16_enabled,
 	input  logic [7:0]  amiga_fast16_base,
 	input  logic        clk,
@@ -1256,8 +1258,20 @@ always_ff @(posedge clk) begin
 				;                       // a split WB store's second part next
 			else if (mt_v && !mt_done)
 				e_st <= E_M_START;
-			else if (wb_slow)
-				e_st <= E_W_START;
+			else if (wb_slow) begin
+                if (m4.r.mem == M_ST && m4.r.msz == SZ_L && m4.r.a[1:0] == 0 &&
+                    m4.x.ok && !m4.x.flt && !m4.x.hit && !m4.r.lock && !m4.split) begin
+                    e_part <= 1'b0;
+                    bo_err <= 1'b0;
+                    bo.line <= 1'b0; bo.rd <= 1'b0;
+                    bo.tt <= fc_tt(m4.r.fc); bo.tm <= fc_tm(m4.r.fc);
+                    bo.upa <= m4.x.upa; bo.ci <= m4.x.cm[1];
+                    bo.lock <= 1'b0; bo.locke <= m4.r.locke;
+                    bo.ack <= m4.r.ack; bo.tln <= 0;
+                    bo_pa <= m4.x.pa; bo_left <= 3'd4; bo_wd <= st_data;
+                    e_ret <= E_W_DONE; e_st <= E_BUS;
+                end else e_st <= E_W_START;
+            end
 			else if ((dc2_slow || (e_job && m2.r.v && !e_dc2_done)) && !kill_now) begin
 				// the job's kill mark is cleared HERE, where the uop is known
 				// alive (kill_now is excluded), not in E_S_START: a kill can
@@ -1293,7 +1307,18 @@ always_ff @(posedge clk) begin
 			e_n    <= m2.split ? 3'(5'd16 - {1'b0, m2.r.a[3:0]}) : nbytes(m2.r.msz);
 			sp_dw  <= 1'b0;
 			sp_job <= m2.sfast;
-			if (m2.sfast) begin
+			if (amiga_fast16_enabled && m2.x.pa[31:24] == amiga_fast16_base &&
+                m2.r.mem == M_LD && m2.r.msz == SZ_L && m2.r.a[1:0] == 0 &&
+                m2.x.ok && !m2.x.flt && !m2.x.hit && !m2.x.cm[1] &&
+                dc_look && dc_en && !m2.r.noalloc && !m2.r.lock && !m2.r.ack &&
+                !hz && !e_kill && !kill_now) begin
+                f_set <= m2.r.a[9:4];
+                f_tag <= m2.x.pa[31:10];
+                f_way <= victim(lve_q, rrc);
+                e_sret <= E_S_XL;
+                e_st <= E_FILL;
+            end
+            else if (m2.sfast) begin
 				// a load across a line, its first part a hit held in DC2's
 				// copy: look the next line up (translation, tags and data
 				// at once through the stolen ports)
@@ -1942,6 +1967,20 @@ always_ff @(posedge clk) begin
 				e_st       <= (m2.r.mem != M_ST) ? E_S_ACT : E_S_NEXT;
 			end
 			else if (pv_v) e_st <= E_PUSHV_B;
+            else if (amiga_fast16_enabled && e_x.pa[31:24] == amiga_fast16_base &&
+                     m2.r.mem == M_LD && m2.r.msz == SZ_L && !e_va[1:0] &&
+                     !m2.split && e_sret == E_S_XL && !e_kill && !pbe_r) begin
+                // The critical word is already registered. Install the line
+                // and publish the load together; younger accesses still see
+                // the normal write-port and stale-lookup interlocks.
+                m2.x.hit <= 1'b1;
+                m2.x.way <= f_way;
+                e_ldata <= bo_rd;
+                e_dc2_done <= 1'b1;
+                e_job <= 1'b0;
+                steal <= 1'b0;
+                e_st <= E_IDLE;
+            end
 			else if (m2.r.mem == M_LD && e_sret == E_S_XL) begin
 				// a load's own fill: its operand from the line just read
 				// (still in bo_line), not a second lookup of that line
@@ -2036,8 +2075,14 @@ always_ff @(posedge clk) begin
 			end
 			if (b_rvalid) begin
 				if (bo.line) begin
-					bo_line[127 - 32*b_rbeat -: 32] <= b_rdata;
-					bo_got[b_rbeat] <= 1'b1;
+					if (amiga_line_valid) begin
+                        bo_line <= amiga_line_data;
+                        bo_got <= 4'b1111;
+                    end else begin
+                        bo_line[127 - 32*b_rbeat -: 32] <= b_rdata;
+                        bo_got[b_rbeat] <= 1'b1;
+                    end
+                    if (b_rbeat == bo_pa[3:2]) bo_rd <= b_rdata;
 					if (b_rbeat == bo_pa[3:2]) bo_tci <= b_rtci;
 				end
 				else begin

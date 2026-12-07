@@ -33,7 +33,10 @@
 module multitini_amiga_memory #(
     parameter integer INDEX_BITS=10,
     parameter integer WB_BITS=2,
-    parameter bit USE_AP68040=1'b0
+    parameter bit USE_AP68040=1'b0,
+    // The production AP bridge drops its request between transactions. Some
+    // standalone memory clients instead change the key with CS still high.
+    parameter bit AP_REQUEST_GAP=1'b0
 )(
     input wire clk,reset,chip_c1,
     input wire [23:1] chip_addr,
@@ -50,6 +53,7 @@ module multitini_amiga_memory #(
     input wire load_valid,input wire [23:0] load_addr,
     input wire [7:0] load_data,output wire load_ready,output reg load_done,
     output wire run_enable,busy,output reg fault,
+    output wire [2:0] profile_events,
     output wire [7:0] monitor,
     output reg [24:0] memory_addr,output reg memory_write,
     output reg [63:0] memory_wdata,output reg [7:0] memory_wstrb,
@@ -137,8 +141,9 @@ module multitini_amiga_memory #(
     wire line_reply_hit=line_reply_valid && line_reply_tag==cpu_memory_addr[24:4];
     assign cpu_line_ready=line_selected && line_reply_hit && !fault;
     assign cpu_line_data=line_reply_data;
+    wire completed_request=cpu_done && (AP_REQUEST_GAP || cpu_key==current_cpu_key);
     wire cpu_need=cpu_req && !line_selected && (cpu_state!=2'b11 || !cpu_ub_n || !cpu_lb_n) &&
-        (!cpu_done || cpu_key!=current_cpu_key);
+        !completed_request;
     wire line_need=line_selected && !line_buffer_hit && !line_reply_hit;
     wire request_valid=chip_need || cpu_need || line_need || load_valid;
     wire [1:0] request_owner=chip_need ? CHIP : (cpu_need || line_need) ? CPU : load_valid ? LOAD : CHIP;
@@ -182,6 +187,9 @@ module multitini_amiga_memory #(
     wire load_busy=state!=IDLE && owner==LOAD;
     wire wb_space=rs_valid ? wb_count<WB_DEPTH-1 : wb_count<WB_DEPTH;
     wire accept_write=lookup && request_write && wb_space && !fill_busy;
+    wire cpu_store_lookup=lookup && request_write && request_owner==CPU;
+    assign profile_events={state==WAIT && owner==CPU && !speculative && !memory_rvalid,
+                           cpu_store_lookup && fill_busy,cpu_store_lookup && !wb_space};
     wire [WB_DEPTH-1:0] wb_line_match;
     genvar g;
     generate for(g=0;g<WB_DEPTH;g=g+1)begin:g_wb_line
@@ -189,7 +197,14 @@ module multitini_amiga_memory #(
     end endgenerate
     wire wb_line_hit=(|wb_line_match) || (rs_valid && rs_addr[24:5]==request_addr[24:5]);
     wire launch_fill=lookup && !request_write && !hit && state==IDLE && !wb_line_hit;
-    wire launch_drain=state==IDLE && initialized && !fault && !wb_empty && !launch_fill;
+    // Keep an isolated partial Zorro III beat open for its neighbouring
+    // longword. Bound the delay for a lone store, and drain immediately on
+    // an ordering dependency, another queued beat, or a lifecycle request.
+    reg [4:0] combine_age;
+    wire combine_wait=USE_AP68040 && wb_count==1 && wb_addr[wb_head][24] &&
+        wb_strb[wb_head]!=8'hff && !(&combine_age) && !load_valid && !cpu_line_stop &&
+        !(wb_line_hit && lookup && !request_write) && !(rs_valid && rs_addr!=wb_addr[wb_head]);
+    wire launch_drain=state==IDLE && initialized && !fault && !wb_empty && !launch_fill && !combine_wait;
     wire drained=state==IDLE && initialized && !fault && wb_empty && !rs_valid;
     assign load_ready=drained && !chip_need && !cpu_need && !line_need;
     wire launch_load=load_valid && load_ready;
@@ -263,7 +278,11 @@ module multitini_amiga_memory #(
     // consumer edge; any other outcome holds that edge.
     assign run_enable=!fault && !(chip_need && chip_seen) && !load_valid && !load_busy;
     assign busy=state!=IDLE || chip_need || cpu_need || line_need || load_valid || !wb_empty || rs_valid;
-    assign cpu_ready=cpu_done && cpu_key==current_cpu_key;
+    // A Fast RAM store may complete on the edge that reserves the retire
+    // slot. Chip DMA still wins arbitration. If the CPU clock is held, the
+    // registered completion persists until the native bridge accepts it.
+    wire posting_fast_store=AP_REQUEST_GAP && extra_fast && !chip_need && accept_write;
+    assign cpu_ready=completed_request || posting_fast_store;
     assign memory_valid=state==SEND;
     // Read-only pre-edge diagnostics: no feedback to request/ready/arbitration.
     // [0]/[1] count CPU reads served (hit or fill start) and CPU writes
@@ -298,8 +317,10 @@ module multitini_amiga_memory #(
             chip_fresh<=0;cpu_fresh<=0;cpu_fill_live<=0;chip_pos<=0;cpu_pos<=0;
             chip_word_q<=0;chip_word2_q<=0;chip_word48_q<=0;cpu_word_q<=0;cpu_word2_q<=0;
             rs_valid<=0;rs_cpu<=0;rs_addr<=0;rs_data<=0;rs_mask<=0;
-            wb_valid<=0;wb_cpu<=0;wb_head<=0;wb_tail<=0;wb_count<=0;
+            wb_valid<=0;wb_cpu<=0;wb_head<=0;wb_tail<=0;wb_count<=0;combine_age<=0;
         end else begin
+            if(wb_empty || launch_drain)combine_age<=0;
+            else if(!(&combine_age))combine_age<=combine_age+1'b1;
             if(!initialized)sweep<=sweep+1'b1;
             if(!chip_c1)begin chip_done<=0;chip_seen<=0;end
             else if(chip_need)chip_seen<=1;

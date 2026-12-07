@@ -33,6 +33,7 @@ module ap68040_backend
 	parameter int         DIV_STEPS = 2,      // divide steps per cycle
 	parameter bit         DEBUG     = 0       // the debug outputs' logic (0: they stay at zero and load nothing)
 )(
+	output logic [5:0]  amiga_pipeline_events,
 	input  logic        clk,
 	input  logic        nreset,
 
@@ -2404,4 +2405,8 @@ always_ff @(posedge clk) begin
 	end
 end
 
+// Passive PCLK taps. Local stall causes can overlap across pipeline stages.
+assign amiga_pipeline_events = {in_rdy && !in_v, ag_v && ag_hold,
+                                dc1_v && dm_hold1, dc2_hold,
+                                wb_v && !wb_is_exc && wb_st && !dm_st_rdy, adv_wb};
 endmodule

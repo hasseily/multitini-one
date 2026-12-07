@@ -33,6 +33,14 @@ module tb_amiga_ap68040_ram;
     integer cpu_2x = 0;
     integer movem_read = 0;
     integer fast16 = 0;
+    integer kick_test = 0;
+    logic kick_mapped = 1;
+    logic [7:0] rom_version = 1;
+    wire kick_address = kick_test && (address[31:19] == 13'h01f || address[31:19] == 13'h01c);
+    // Executable ROM fixture, already decoded at the bridge's wide port.
+    // MOVEQ #version,D3; DBRA D0,self; JMP (A4).
+    wire [31:0] kick_word = address[4:2] == 0 ? {8'h76,rom_version,16'h51c8} :
+                            address[4:2] == 1 ? 32'hfffe4ed4 : 32'h4e714e71;
     wire high_ram = fast16 != 0 && address[31:24] == 8'h40;
     wire [28:1] routed_address = high_ram ? {5'b01000,address[23:1]} : address[28:1];
     wire [31:0] guest_base = fast16 != 0 ? 32'h40000000 : 0;
@@ -40,21 +48,22 @@ module tb_amiga_ap68040_ram;
 
     multitini_amiga_ap68040 dut (
         .clk(clk), .cpu_clk(cpu_2x ? clk_fast : clk), .cpu_bclk(!cpu_2x || aligned), .reset_n(!reset),
-        .ipl_n(3'b111), .fast_top(8'ha0), .fast16_enabled(fast16 != 0), .fast16_base(8'h40),
+        .ipl_n(3'b111), .fast_top(8'ha0), .kick_mapped(kick_mapped), .fast16_enabled(fast16 != 0), .fast16_base(8'h40),
         .wide_selected(1'b1), .fast_ram_selected(expect_burst != 0 && (high_ram ||
-                          (address >= 32'h00200000 && address < 32'h00a00000))), .ready(ready),
+                          (address >= 32'h00200000 && address < 32'h00a00000))), .ready(kick_address || ready),
         .line_request(cpu_line), .line_ready(cpu_line_ready), .line_in(cpu_line_data),
-        .data_in(rdata), .data_next(rdata_low), .address(address),
+        .data_in(kick_address ? kick_word[31:16] : rdata),
+        .data_next(kick_address ? kick_word[15:0] : rdata_low), .address(address),
         .data_out(wdata), .data_low(wdata_low), .bus_state(bus_state),
         .read_cycle(), .uds_n(uds_n), .lds_n(lds_n), .wide_candidate(wide), .reset_out_n()
     );
 
-    multitini_amiga_memory #(.USE_AP68040(1'b1)) memory_i (
+    multitini_amiga_memory #(.USE_AP68040(1'b1),.AP_REQUEST_GAP(1'b1)) memory_i (
         .clk(clk), .reset(reset), .chip_c1(1'b0), .chip_addr(23'd0),
         .chip_wdata(16'd0), .chip_wdata2(16'd0), .chip_oe_n(1'b1), .chip_we_n(1'b1),
         .chip_ub_n(1'b1), .chip_lb_n(1'b1), .chip_long(1'b0),
         .chip_rdata(), .chip_rdata2(), .chip_rdata48(),
-        .cpu_req(bus_state[1]), .cpu_addr(routed_address), .cpu_wdata(wdata),
+        .cpu_req(bus_state[1] && !kick_address), .cpu_addr(routed_address), .cpu_wdata(wdata),
         .cpu_state(bus_state), .cpu_ub_n(uds_n), .cpu_lb_n(lds_n),
         .cpu_long(wide), .cpu_wdata2(wdata_low), .cpu_rdata(rdata), .cpu_rdata2(rdata_low),
         .cpu_ready(ready), .load_valid(1'b0), .load_addr(24'd0), .load_data(8'd0),
@@ -74,6 +83,7 @@ module tb_amiga_ap68040_ram;
         if ($value$plusargs("cpu_2x=%d", cpu_2x) && cpu_2x > 1) $fatal(1, "Invalid CPU clock ratio");
         if ($value$plusargs("movem_read=%d", movem_read) && movem_read > 1) $fatal(1, "Invalid read mode");
         if ($value$plusargs("fast16=%d", fast16) && fast16 > 1) $fatal(1, "Invalid Fast RAM bank");
+        if ($value$plusargs("kick_test=%d", kick_test) && kick_test > 1) $fatal(1, "Invalid ROM test");
         repeat (10) @(negedge clk);
         reset = 0;
     end
@@ -160,24 +170,66 @@ module tb_amiga_ap68040_ram;
             int line, word_index;
             line = int'(line_address[5:4]);
             word_index = (line + probe_beats[line]) % 4;
-            if (probe_beats[line] >= 4 || dut.cpu.b_rbeat !== 2'(word_index) ||
-                dut.cpu.b_rdata !== pattern(physical_base + logical_offset + word_index*4))
-                $fatal(1, "Wrong wrapped fill for line %0d beat %0d: index %0d data %h",
-                       line, probe_beats[line], dut.cpu.b_rbeat, dut.cpu.b_rdata);
-            if (probe_beats[line] == 0) probe_first_cycle[line] = cycles;
-            if (probe_beats[line] == 3) begin
-                if (expect_burst && cycles - probe_first_cycle[line] >= 15)
-                    $fatal(1, "Burst line %0d did not reduce native cycles", line);
-                if (fast16 != 0 && cycles - probe_first_cycle[line] != 3)
-                    $fatal(1, "16 MiB line %0d did not replay on consecutive bus edges", line);
-                $display("Probe start=%0d: TS=%0d, first-to-last cycles=%0d",
-                         line, probe_starts[line], cycles - probe_first_cycle[line]);
+            if (fast16 != 0) begin
+                if (!dut.cpu.b_whole_line || !dut.cpu.b_done[0] || probe_beats[line] != 0 ||
+                    dut.cpu.b_rbeat !== 2'(line))
+                    $fatal(1, "Invalid whole-line completion for probe %0d", line);
+                for (int w = 0; w < 4; w++)
+                    if (dut.held_line[127-32*w -:32] !== pattern(physical_base + logical_offset + 4*w))
+                        $fatal(1, "Bad line payload: probe %0d word %0d", line, w);
+                probe_beats[line] = 4;
+            end else begin
+                if (probe_beats[line] >= 4 || dut.cpu.b_rbeat !== 2'(word_index) ||
+                    dut.cpu.b_rdata !== pattern(physical_base + logical_offset + word_index*4))
+                    $fatal(1, "Wrong wrapped fill for line %0d beat %0d: index %0d data %h",
+                           line, probe_beats[line], dut.cpu.b_rbeat, dut.cpu.b_rdata);
+                if (probe_beats[line] == 0) probe_first_cycle[line] = cycles;
+                if (probe_beats[line] == 3) begin
+                    if (expect_burst && cycles - probe_first_cycle[line] >= 15)
+                        $fatal(1, "Burst line %0d did not reduce native cycles", line);
+                    $display("Probe start=%0d: TS=%0d, first-to-last cycles=%0d",
+                             line, probe_starts[line], cycles - probe_first_cycle[line]);
+                end
+                probe_beats[line]++;
             end
-            probe_beats[line]++;
         end
     end
 
-    always @(posedge clk) if (!reset) begin
+    integer kick_phase = 0, kick_fetches = 0, kick_start_cycle = 0;
+    bit reloaded = 0;
+    always @(posedge clk) if (!reset && kick_test) begin
+        cycles++;
+        if (fault || cycles > 50000) $fatal(1, "ROM test timeout in phase %0d", kick_phase);
+        if (kick_address && bus_state == 2'b10) kick_fetches++;
+        if (bus_state == 2'b11 && ready && address == MARKER) begin
+            if ({wdata,wdata_low} !== {24'd0,rom_version})
+                $fatal(1,"Stale ROM instruction in phase %0d: got %h expected %h, %0d bus reads",
+                       kick_phase,{wdata,wdata_low},rom_version,kick_fetches);
+            if ((kick_phase == 1 || kick_phase == 4) != (kick_fetches == 0))
+                $fatal(1,"Unexpected external ROM fetch count %0d in phase %0d",kick_fetches,kick_phase);
+            $display("ROM phase %0d: %0d native cycles, %0d external ROM reads",
+                     kick_phase, cycles-kick_start_cycle, kick_fetches);
+            kick_fetches = 0;
+            kick_start_cycle = cycles;
+            case (kick_phase)
+                1: begin kick_mapped <= 0; rom_version <= rom_version + 1'b1; end
+                2: begin kick_mapped <= 1; rom_version <= rom_version + 1'b1; end
+                5: if (reloaded) begin
+                    $display("PASS AP68040 RAM, Kickstart mapping, reload and warm instruction hits");
+                    $finish;
+                end else begin
+                    reloaded = 1;
+                    rom_version <= rom_version + 1'b1;
+                    reset <= 1;
+                    repeat (12) @(negedge clk);
+                    reset <= 0;
+                    kick_phase = -1;
+                end
+            endcase
+            kick_phase++;
+        end
+    end
+    always @(posedge clk) if (!reset && !kick_test) begin
         cycles++;
         if (fault || cycles > 2000000) $fatal(1, "Memory fault or guest timeout, phase %0d", phase);
         if (!dut.ts_n && dut.a >= guest_base + PROBE && dut.a < guest_base + PROBE + 64)
@@ -200,6 +252,8 @@ module tb_amiga_ap68040_ram;
                 copy_cycles = cycles - phase_cycle;
                 $display("Stream copy: %0d bytes, %0d cycles, %0d DDR fills, %0d DDR writes",
                          STREAM_BYTES, copy_cycles, phase_fills, phase_writes);
+                if (fast16 != 0 && latency == 8 && phase_writes > STREAM_BYTES / 8 + 4)
+                    $fatal(1, "Sequential Fast RAM stores did not combine into DDR beats");
             end
             phase++;
             phase_cycle = cycles;
@@ -212,8 +266,8 @@ module tb_amiga_ap68040_ram;
                     $fatal(1, "Unexpected transfer count for line %0d: TS=%0d data=%0d",
                            line, probe_starts[line], probe_beats[line]);
             if (copied_bytes != STREAM_BYTES) $fatal(1, "Copied %0d bytes", copied_bytes);
-            if (move16_write_starts != 4 || move16_bytes != 16)
-                $fatal(1, "MOVE16 write was not split correctly: TS=%0d bytes=%0d", move16_write_starts, move16_bytes);
+            if (move16_write_starts != (fast16 != 0 ? 1 : 4) || move16_bytes != 16)
+                $fatal(1, "Wrong MOVE16 write: TS=%0d bytes=%0d", move16_write_starts, move16_bytes);
             $display("PASS AP68040 RAM, model DDR latency=%0d, AP burst=%0d, PCLK2x=%0d, Fast16=%0d",
                      latency, expect_burst, cpu_2x, fast16);
             $finish;
