@@ -128,6 +128,15 @@ static mt_supervisor_result_t transition(
         return MT_SUPERVISOR_NO_CHANGE;
     }
 
+    if (supervisor->ops.preflight != NULL) {
+        status = supervisor->ops.preflight(supervisor->context, selection);
+        if (status != 0) {
+            supervisor->last_result = MT_SUPERVISOR_PREFLIGHT_FAILED;
+            supervisor->last_backend_error = status;
+            supervisor->recovered = false;
+            return supervisor->last_result;
+        }
+    }
     memset(&previous, 0, sizeof(previous));
     if (supervisor->has_active) previous = supervisor->active;
     had_previous = supervisor->has_active;
@@ -207,6 +216,7 @@ const char *mt_supervisor_result_name(mt_supervisor_result_t result)
     case MT_SUPERVISOR_INVALID_ARGUMENT: return "invalid argument";
     case MT_SUPERVISOR_QUIESCE_FAILED: return "quiesce failed";
     case MT_SUPERVISOR_LOAD_FAILED: return "load failed";
+    case MT_SUPERVISOR_PREFLIGHT_FAILED: return "core preflight failed";
     case MT_SUPERVISOR_PROBE_FAILED: return "probe failed";
     case MT_SUPERVISOR_ACTIVATE_FAILED: return "activate failed";
     case MT_SUPERVISOR_ROLLBACK_FAILED: return "rollback failed";

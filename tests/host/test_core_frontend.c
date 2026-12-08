@@ -684,10 +684,14 @@ static void test_amiga_resolution(void)
     row=core_row(&view,"Fast RAM");
     check(!row->enabled && strcmp(row->value,"8 MiB")==0 && strstr(row->help,"Zorro II")!=NULL,
           "older AP68040 reports its active fallback");
-    state.amiga_fast_ram_16_available=true;state.amiga_config.fast_mib=16U;
+    state.amiga_config.fast_mib=16U;
     mt_core_frontend_apply(&frontend,&state,&view);row=core_row(&view,"Fast RAM");
     check(!row->enabled && row->action==MT_MENU_ACTION_NONE && strcmp(row->value,"16 MiB")==0,
           "updated AP68040 shows fixed 16 MiB Fast RAM");
+    state.amiga_config.fast_mib=256U;
+    mt_core_frontend_apply(&frontend,&state,&view);row=core_row(&view,"Fast RAM");
+    check(!row->enabled && strcmp(row->value,"256 MiB")==0 && strstr(row->help,"Zorro III")!=NULL,
+          "AP68040 shows its full 256 MiB Zorro III bank");
 }
 static void test_spectrum_profile(void)
 {

@@ -17,8 +17,8 @@ def main():
     before=hashes();sources=[ROOT/n for n in SOURCES]
     if a.mutation:
         changed=out/'synthetic_bad_read_gap.sv';text=(ROOT/'hdl/core/amiga/multitini_amiga_ide_block.sv').read_text()
-        assert text.count('if(gap_count!=2)')==1
-        changed.write_text(text.replace('if(gap_count!=2)','if(gap_count!=0)',1))
+        assert text.count('direction && gap_count!=2')==1
+        changed.write_text(text.replace('direction && gap_count!=2','direction && gap_count!=0',1))
         sources[SOURCES.index('hdl/core/amiga/multitini_amiga_ide_block.sv')]=changed
     runtime=Path(os.environ.get('MULTITINI_UCRT_BIN','C:/msys64/ucrt64/bin'))
     def tool(n):return str(runtime/(n+'.exe')) if os.name=='nt' else n

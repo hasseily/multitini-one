@@ -43,7 +43,7 @@ module multitini_amiga_ddr_path (
     // Core reset request: the control-domain register bit and its machine-
     // domain synchronized copy (the one that holds the adapter in reset).
     input wire control_reset_request,core_reset_request,
-    input wire [24:0] core_memory_addr,
+    input wire [28:0] core_memory_addr,
     input wire core_memory_write,
     input wire [63:0] core_memory_wdata,
     input wire [7:0] core_memory_wstrb,
@@ -68,7 +68,7 @@ module multitini_amiga_ddr_path (
     output wire wlast,wvalid,input wire wready,
     input wire [1:0] bresp,input wire bvalid,output wire bready
 );
-    wire [7:0] memory_bank=core_memory_addr[24] ? 8'h26 : 8'h24;
+    wire [7:0] memory_bank=core_memory_addr[28] ? {4'h3,core_memory_addr[27:24]} : 8'h24;
     localparam [1:0] IDLE=2'd0,READ=2'd1,WRITE=2'd2,READ_PAD=2'd3;
     // Machine cycles the synchronized reset request must be held before the
     // core counts as stopped. The adapter publishes machine_reset on the next

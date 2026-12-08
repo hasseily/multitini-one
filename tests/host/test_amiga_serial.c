@@ -26,6 +26,11 @@ static bool bench_ok=true,bench_ready=true,bench_fault;
 static uint32_t shell_control,shell_ui=MT_UI_STATUS_DENSE_LAYOUT,shell_status=MT_STATUS_CORE_READY;
 static bool display_pending;
 static mt_amiga_ide_profile_t ide_profile;
+#if MT_SD_SYNC_PROFILE
+static mt_sd_trace_t storage_trace;
+const mt_sd_trace_t *mt_sd_trace_report(void) { return &storage_trace; }
+#endif
+void amiga_content_service_profile_frequency(uint64_t hz){assert(hz>0);}
 static unsigned profile_starts,profile_stops,profile_start_messages;
 static bool profile_start_fails;
 static bool profile_native_pending;
@@ -219,12 +224,27 @@ static void profile_cli_tests(void)
     ide_profile.outside_ticks=frequency;ide_profile.max_gap_ticks=frequency/2U;
     ide_profile.sd_read_ticks=frequency/4U;ide_profile.sd_read_calls=2U;ide_profile.read_bytes=1024U;
     ide_profile.fifo_ticks=frequency/2U;ide_profile.fifo_calls=2U;ide_profile.fifo_bytes=UINT64_MAX;
+    ide_profile.journal[MT_HDD_APPEND]=(mt_amiga_profile_stage_t){frequency,frequency,1U,1024U};
+#if MT_SD_SYNC_PROFILE
+    storage_trace.valid=true;
+    storage_trace.scope[MT_TRACE_APPEND][MT_SD_BSP_WRITE_WAIT]=(mt_sd_trace_metric_t){frequency,1,frequency,1024};
+    storage_trace.worst_append.ticks=frequency;
+    storage_trace.worst_append.events[MT_TRACE_SEAL].calls=2;
+#endif
     ide_profile.req4=UINT64_C(4294967297);ide_profile.read_command_hist[8]=UINT64_MAX;
     ide_profile.poll_bracketed_intervals=1U;ide_profile.poll_unbracketed_intervals=UINT64_C(4294967297);
     ide_profile.poll_tail_upper_ticks=frequency/2U;ide_profile.max_poll_tail_upper_ticks=frequency/2U;
     ide_profile.drq_to_request_ticks=frequency;ide_profile.drq_intervals=1U;
     assert(amiga_serial_command("amigaideprof status") && !ide_profile.running && profile_stops==2U);
     assert(strstr(profile_output,"wall ticks=666666686 us=2000000")!=NULL);
+    assert(strstr(profile_output,"journal_append ticks=333333343 us=1000000 count=1 bytes=1024 max_us=1000000")!=NULL);
+    assert(strstr(profile_output,"HDF_checkpoint ticks=")!=NULL && strstr(profile_output,"ATA_control ticks=")!=NULL);
+    assert(strstr(profile_output,"checkpoint_image_write ticks=")!=NULL && strstr(profile_output,"checkpoint_image_sync ticks=")!=NULL);
+    assert(strstr(profile_output,"checkpoint_header_sync ticks=")!=NULL);
+#if MT_SD_SYNC_PROFILE
+    assert(strstr(profile_output,"append.write_transfer_busy_wait ticks=333333343 us=1000000 count=1 bytes=1024")!=NULL);
+    assert(strstr(profile_output,"worst_append.seal_crc ticks=0 us=0 count=2")!=NULL);
+#endif
     assert(strstr(profile_output,"active_read_window ticks=333333343 us=1000000 count=2 bytes=1024")!=NULL);
     assert(strstr(profile_output,"REQ4 ticks=0 us=0 count=4294967297")!=NULL);
     assert(strstr(profile_output,"bytes=18446744073709551615")!=NULL);

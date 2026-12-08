@@ -37,7 +37,7 @@ CPU1_READY_DESCRIPTION = "video-worker-abi=1 USE_AMP=1 entry=0x20000000 bytes=0x
 XILFFS_VERSION = "xilffs_v5_5"
 XILFFS_READY_STAMP = ".multitini-xilffs-ready"
 XILFFS_READY_DESCRIPTION = (
-    "xilffs_v5_5 lfn=1 exfat=1 chmod=1 media-validation=r0.16-patch2 "
+    "xilffs_v5_5 lfn=1 exfat=1 chmod=1 fastseek=1 media-validation=r0.16-patch2 "
     "fat-time-hook=rtc-cache no-card=bounded sd-quiesce=reset-v1\n"
 )
 
@@ -302,6 +302,37 @@ def enable_fatfs_chmod(domain_bsp: Path) -> None:
         if updated != original:
             path.write_text(updated, encoding="utf-8")
             print(f"Patched FatFs CHMOD: {path}")
+
+
+def enable_fatfs_fastseek(domain_bsp: Path) -> None:
+    # FIL gains a pointer. Compile FatFs and every consumer with the same layout.
+    for folder in ("libsrc/xilffs/src/include", "libsrc/build_configs/gen_bsp/include"):
+        path = require(domain_bsp / folder / "ffconf.h", "FatFs build configuration")
+        original = path.read_text(encoding="utf-8")
+        old = "#define FF_USE_FASTSEEK\t0"
+        new = "#define FF_USE_FASTSEEK\t1"
+        updated = original.replace(old, new)
+        if updated.count(new) != 1:
+            raise RuntimeError(f"Unexpected FatFs fast seek configuration in {path}")
+        if updated != original:
+            path.write_text(updated, encoding="utf-8")
+    # Bound CREATE_LINKMAP on damaged chains. Only fixed-size HDF handles
+    # request maps. A loop or a short chain must never reach clmt_clust().
+    path = require(domain_bsp / "libsrc/xilffs/src/ff.c", "FatFs fast seek implementation")
+    anchor = "tlen = *tbl++;"
+    limit = anchor + "\n\t\t\tFSIZE_t remaining = fp->obj.objsize / SS(fs) / fs->csize" \
+            " + (fp->obj.objsize % ((DWORD)SS(fs) * fs->csize) != 0);"
+    step = "pcl = cl;\n\t\t\t\t\t\tncl++;"
+    bounded = "if (!remaining) { ABORT(fs, FR_INT_ERR); }\n\t\t\t\t\t\tremaining--;\n\t\t\t\t\t\t" + step
+    end = "*fp->cltbl = ulen;"
+    check = "if (remaining) { ABORT(fs, FR_INT_ERR); }\n\t\t\t" + end
+    body = path.read_text(encoding="utf-8")
+    for old, new in ((anchor, limit), (step, bounded), (end, check)):
+        if new not in body:
+            if body.count(old) != 1:
+                raise RuntimeError(f"Unexpected FatFs link map implementation in {path}")
+            body = body.replace(old, new)
+    path.write_text(body, encoding="utf-8")
 
 
 def patch_fatfs_media_validation(domain_bsp: Path) -> None:
@@ -635,6 +666,7 @@ def configure_xilffs(platform: object) -> None:
     enable_fatfs_exfat(domain_bsp)
     enable_fatfs_lfn(domain_bsp)
     enable_fatfs_chmod(domain_bsp)
+    enable_fatfs_fastseek(domain_bsp)
     patch_fatfs_media_validation(domain_bsp)
     enable_fatfs_timestamp_hook(domain_bsp)
     patch_fatfs_no_card_hang(domain_bsp)
@@ -690,6 +722,7 @@ def verify_sd_sync_symbols(paths: list[Path], *, application: bool) -> None:
     required = {"mt_fatfs_sync_data": "T",
                 "mt_smartport_durable_write_active": "T" if application else "w"}
     probes = {"multitini_fatfs_profile_abi", "multitini_sdps_profile_abi",
+              "multitini_sdps_dma_profile_abi", "multitini_diskio_profile_abi",
               "multitini_sdps_command_profile_abi", "multitini_sd_profile_event"}
     if application:
         probes.update(("mt_sd_storage_write_profile", "iigs_content_service_write_profile_start",
@@ -716,6 +749,8 @@ def validate_reused_xilffs(xpfm: Path) -> None:
             f"{stamp}")
     include = xpfm.parent / "sw" / DOMAIN_NAME / "include"
     require(include / "ff.h", "reused platform FatFs header")
+    if "#define FF_USE_FASTSEEK\t1" not in require(include / "ffconf.h", "FatFs config").read_text():
+        raise RuntimeError("Reused FatFs platform lacks fast seek")
     config = require(include / "xilffs_config.h",
                      "reused platform xilffs config")
     config_text = config.read_text(encoding="utf-8")

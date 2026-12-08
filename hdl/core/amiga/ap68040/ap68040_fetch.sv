@@ -59,8 +59,8 @@ module ap68040_fetch
 )(
 	input  logic        amiga_kick_mapped,
 	input  logic [7:0]  amiga_fast_top,
-	input  logic        amiga_fast16_enabled,
-	input  logic [7:0]  amiga_fast16_base,
+	input  logic        amiga_z3_fast_enabled,
+	input  logic [3:0]  amiga_z3_fast_base,
 	input  logic        clk,
 	input  logic        nreset,
 
@@ -444,7 +444,7 @@ always_comb begin
 	else x_walk = 1'b1;
 	if (!(kick_cache_ready && amiga_kick_mapped &&
 	      (x_pa[31:19] == 13'h01f || x_pa[31:19] == 13'h01c)) &&
-	    !(amiga_fast16_enabled && x_pa[31:24] == amiga_fast16_base) &&
+	    !(amiga_z3_fast_enabled && x_pa[31:28] == amiga_z3_fast_base) &&
 	    (x_pa[31:24] != 0 || x_pa[23:16] < 8'h20 || x_pa[23:16] >= amiga_fast_top))
 		x_cm = 2'b11;
 	x_cach = x_ok && ic_en && !x_cm[1];

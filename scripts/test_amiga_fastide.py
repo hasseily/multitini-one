@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'software/amiga'))
 from m68k import Assembler
-from test_amiga_ports import machine_sources
+from test_amiga_ports import machine_sources, ap68040_sources
 
 def diagnostic(odd_fifo=False,classic=False):
     a=Assembler();i=a.ins
@@ -80,6 +80,8 @@ def main():
     sources=machine_sources()+[ROOT/x for x in ('third_party/appletini/hdl/cdc_bit_sync.sv','hdl/sim/amiga_cdc_model.sv','hdl/common/multitini_async_mailbox.sv',
         'hdl/core/amiga/multitini_amiga_ide_block.sv','hdl/core/amiga/multitini_amiga_diagnostics.sv','hdl/core/amiga/multitini_amiga_host.sv','hdl/core/amiga/multitini_amiga_memory.sv',
         'hdl/sim/tb_amiga_ports.sv','hdl/sim/tb_amiga_fastide.sv')]
+    use_040=any(m.startswith('040') for m in args.modes.split(','))
+    if use_040:sources=ap68040_sources()+sources
     mutation=None
     if args.mutation:
         if not args.odd_fifo:raise SystemExit('The packing mutation requires --odd-fifo')
@@ -101,7 +103,12 @@ def main():
         if result.returncode:print(log[-9000:]);raise SystemExit(result.returncode)
         print(tag+': PASS',flush=True);return log
     run('xvhdl',['--2008','--work','work']+[str(q) for q in vhdl],'vhdl')
-    run('xvlog',['--sv','--work','work','-i',str(ROOT/'third_party/amiga/upstream/rtl')]+[str(q) for q in sources],'verilog')
+    ap_dir=ROOT/'third_party/amiga/ap68040/rtl'
+    options=['--relax','-i',str(ap_dir),'-i',str(ap_dir/'fpu')] if use_040 else []
+    if use_040:sources.append(args.vivado/'data/verilog/src/glbl.v')
+    source_list=out/'verilog-sources.f'
+    source_list.write_text(''.join(f'"{q.as_posix()}"\n' for q in sources))
+    run('xvlog',options+['--sv','--work','work','-i',str(ROOT/'third_party/amiga/upstream/rtl'),'-f',str(source_list)],'verilog')
     modes=args.modes.split(',');diagnostics={}
     for mode in modes:
         code,expected,checksum,listing=diagnostic(args.odd_fifo,mode in ('stock','classic','classic14'))
@@ -110,7 +117,8 @@ def main():
         (out/'fastide-checksum.hex').write_text(f'{checksum:08x}\n')
         (out/f'diagnostic-{mode}-listing.txt').write_text('\n'.join(f'{offset+8:04x} {text}' for offset,text in listing)+'\n')
         diagnostics[mode]={'bytes':len(code),'sha256':hashlib.sha256(code).hexdigest(),'expected_checksum':f'{checksum:08x}'}
-        run('xelab',[f'work.tb_amiga_fastide_{mode}','-s',f'fastide_{mode}','--debug','typical','--timescale','1ns/1ps','--mt','auto'],f'elaborate-{mode}')
+        libs=['--relax','-L','unisims_ver','work.glbl'] if mode.startswith('040') else []
+        run('xelab',libs+[f'work.tb_amiga_fastide_{mode}','-s',f'fastide_{mode}','--debug','typical','--timescale','1ns/1ps','--mt','auto'],f'elaborate-{mode}')
         log=run('xsim',[f'fastide_{mode}','--runall'],f'simulate-{mode}')
         if args.mutation:
             if 'Fatal: Guest READ buffer byte6' not in log:raise SystemExit('Original FIFO packing mutation did not fail at its independently expected byte')

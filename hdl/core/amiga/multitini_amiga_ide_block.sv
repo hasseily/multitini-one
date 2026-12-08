@@ -198,17 +198,19 @@ module multitini_amiga_ide_block #(
                         if(direction)begin
                             ram_native_wdata<=ide_rdata;ram_native_write_address<=ram_native_address;ram_native_write<=1;
                         end
-                        if(ram_native_address!=255)ram_native_address<=ram_native_address+1'b1;
+                        if(direction && ram_native_address!=255)ram_native_address<=ram_native_address+1'b1;
                     end
                 end
                 GAP:if(chip_tick)begin
-                    // Three accepted low edges retire the falling strobe,
-                    // native FIFO RAM read and registered mgmt_readdata.
-                    if(gap_count!=2)gap_count<=gap_count+1'b1;
+                    // Capture needs the falling strobe, synchronous FIFO read
+                    // and registered mgmt_readdata. Upload only needs the
+                    // falling strobe. Its next staging word is already read.
+                    if(direction && gap_count!=2)gap_count<=gap_count+1'b1;
                     else if(!pointer_cycle && words==256)begin
                         native_response<={seq_id,5'd0,words};response_pending<=1;state<=COMPLETE;
                     end else begin
                         pointer_cycle<=0;ide_address<=15;ide_wdata<=ram_native_q;
+                        if(!direction && ram_native_address!=255)ram_native_address<=ram_native_address+1'b1;
                         ide_read<=direction;ide_write<=!direction;state<=PULSE;
                     end
                 end

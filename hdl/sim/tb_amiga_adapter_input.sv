@@ -25,7 +25,7 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire [15:0] chip_rdata2,
     input wire [47:0] chip_rdata48,
     output wire cpu_req,
-    output wire [28:1] cpu_addr,
+    output wire [29:1] cpu_addr,
     output wire [15:0] cpu_wdata,
     output wire [1:0] cpu_state,
     output wire cpu_ub_n,cpu_lb_n,

@@ -26,7 +26,8 @@ module gayle
 
 	input	 [23:1] addr,
 	input	 [15:0] data_in,
-	output [15:0] data_out,
+	output [15:0] data_out,data_next,
+	output pair_ready,
 	input         rd,
 	input         wr,
 	input         sel_ide,			// $DAxxxx
@@ -73,6 +74,7 @@ wire [15:0] ide1_readdata;
 wire        ide1_intreq, ide1_drq, ide1_nodata;
 wire   intreq;
 wire   gayleid;
+wire pair0,pair1;
 wire [31:0] tfr;
 assign sel_gayleid = (sel_gayle && addr[15:12]==4'b0001);
 assign sel_tfr = (sel_ide   && addr[15:14]==2'b00);
@@ -209,6 +211,7 @@ ide ide0
 	.drq(ide0_drq),
 
 	.use_fast(1'b1),
+	.pair_available(pair0),
 	.no_data(ide0_nodata),
 
 	.mgmt_address(ide_address[3:0]),
@@ -239,6 +242,7 @@ ide ide1
 	.drq(ide1_drq),
 
 	.use_fast(1'b1),
+	.pair_available(pair1),
 	.no_data(ide1_nodata),
 
 	.mgmt_address(ide_address[3:0]),
@@ -251,6 +255,9 @@ ide ide1
 
 
 
+
+assign pair_ready = sel_tfr && rd && addr[4:1]==0 && (port_num ? pair1 : pair0);
+assign data_next = tfr[31:16];
 
 
 //data_out multiplexer

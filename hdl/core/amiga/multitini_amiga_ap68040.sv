@@ -5,8 +5,8 @@ module multitini_amiga_ap68040 (
     input wire clk, cpu_clk, cpu_bclk, reset_n,
     input wire [2:0] ipl_n,
     input wire [7:0] fast_top,
-    input wire fast16_enabled, kick_mapped,
-    input wire [7:0] fast16_base,
+    input wire z3_fast_enabled, kick_mapped,
+    input wire [3:0] z3_fast_base,
     input wire wide_selected, fast_ram_selected, ready,
     input wire [15:0] data_in, data_next,
     input wire line_ready,
@@ -38,10 +38,10 @@ module multitini_amiga_ap68040 (
     wire reply = state == RESPOND;
     wire long_access = size_q == 2'b00 || size_q == 2'b11;
     wire wide = wide_candidate && wide_selected;
-    wire high_mapped = fast16_enabled && a[31:24] == fast16_base;
+    wire high_mapped = z3_fast_enabled && a[31:28] == z3_fast_base;
     // The Zorro III bank has a separate read-only line reply. The legacy
     // Fast RAM paths still acknowledge each longword through the old port.
-    assign line_request = wide && fast16_enabled && base[31:24] == fast16_base &&
+    assign line_request = wide && z3_fast_enabled && base[31:28] == z3_fast_base &&
                           read_q && size_q == 2'b11;
     function automatic [31:0] line_word(input [127:0] line, input [1:0] offset);
         return line[127 - 32*offset -: 32];
@@ -50,10 +50,10 @@ module multitini_amiga_ap68040 (
     assign address = base | (second_word ? 32'd2 : 32'd0);
     assign read_cycle = read_q;
     wire waiting = active && !(line_request ? line_ready : ready);
-    wire fast16_cycle = fast16_enabled && base[31:24] == fast16_base;
+    wire z3_fast_cycle = z3_fast_enabled && base[31:28] == z3_fast_base;
     wire chip_cycle = base[31:21] == 0;
     assign bus_wait = {waiting && chip_cycle && read_q, waiting && chip_cycle && !read_q,
-                       waiting && fast16_cycle && !read_q, waiting && fast16_cycle && read_q};
+                       waiting && z3_fast_cycle && !read_q, waiting && z3_fast_cycle && read_q};
     assign bus_state = active ? (read_q ? 2'b10 : 2'b11) : 2'b01;
     assign wide_candidate = active && long_access && !second_word;
     assign uds_n = !active || (size_q == 2'b01 && base[0]);
@@ -143,7 +143,7 @@ module multitini_amiga_ap68040 (
                     state <= WORD_GAP;
                 end else begin
                     if (size_q == 2'b11 && wide && fast_ram_selected &&
-                        (read_q || (fast16_enabled && base[31:24] == fast16_base))) begin
+                        (read_q || (z3_fast_enabled && base[31:28] == z3_fast_base))) begin
                         burst_left <= 2'd3;
                         size_q <= 2'b00;
                         write_burst <= !read_q;
@@ -169,7 +169,7 @@ module multitini_amiga_ap68040 (
         .clk(cpu_clk), .bclk_en(cpu_bclk), .rsti_n(reset_n), .rsto_n(cpu_reset_out_n),
         .amiga_fast_top(fast_top),
         .amiga_kick_mapped(kick_mapped),
-        .amiga_fast16_enabled(fast16_enabled), .amiga_fast16_base(fast16_base),
+        .amiga_z3_fast_enabled(z3_fast_enabled), .amiga_z3_fast_base(z3_fast_base),
         .a_o(a), .a_oe(a_oe), .d_o(d), .d_i(read_data), .ts_n(ts_n),
         .rw_n(rw_n), .siz(size), .tt(tt), .tm(tm),
         .ta_n(!(reply && !transfer_error)), .tea_n(!(reply && transfer_error)),

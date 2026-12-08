@@ -3,6 +3,11 @@
  * Protocol fields follow SD Physical Layer, sections 4.10, 4.17 and 5.7. */
 #if defined(FILE_SYSTEM_INTERFACE_SD) && defined(XPAR_XSDPS_NUM_INSTANCES)
 #include "xsdps_core.h"
+#ifdef MT_SD_BSP_COMPONENT
+#define MT_CARD_EVENT(kind,begin) mt_profile_event(kind,begin,0)
+#else
+#define MT_CARD_EVENT(kind,begin) ((void)0)
+#endif
 
 /* Applications sharing this BSP can omit the IIgs WAL. In the IIgs app the
  * strong hook is defined by the same object that owns all WAL writes. */
@@ -91,7 +96,10 @@ static s32 mt_sd_write_checked(BYTE drive, u32 address, UINT count, const BYTE *
     if (mt_smartport_durable_write_active == NULL || !mt_smartport_durable_write_active())
         return XSdPs_WritePolled(sd, address, count, buf);
     if (!mt_sd_cache_verified[drive]) {
-        if (mt_sd_verify_cache(sd) != XST_SUCCESS) return XST_FAILURE;
+        MT_CARD_EVENT(MT_SD_BSP_CACHE_CHECK,1);
+        const s32 verified = mt_sd_verify_cache(sd);
+        MT_CARD_EVENT(MT_SD_BSP_CACHE_CHECK,0);
+        if (verified != XST_SUCCESS) return XST_FAILURE;
         mt_sd_cache_verified[drive] = 1U;
     }
     if (XSdPs_WritePolled(sd, address, count, buf) != XST_SUCCESS ||
@@ -103,7 +111,10 @@ static s32 mt_sd_write_checked(BYTE drive, u32 address, UINT count, const BYTE *
      * before a later command can clear an error. Normally one CMD13 suffices. */
     sd->TransferMode = 0U;
     for (unsigned poll = 0; poll < 1000U; ++poll) {
-        if (XSdPs_CmdTransfer(sd, MT_SD_SEND_STATUS, sd->RelCardAddr, 0U) != XST_SUCCESS)
+        MT_CARD_EVENT(MT_SD_BSP_CARD_STATUS,1);
+        const s32 checked = XSdPs_CmdTransfer(sd, MT_SD_SEND_STATUS, sd->RelCardAddr, 0U);
+        MT_CARD_EVENT(MT_SD_BSP_CARD_STATUS,0);
+        if (checked != XST_SUCCESS)
             return XST_FAILURE;
         u32 status = XSdPs_ReadReg(sd->Config.BaseAddress, XSDPS_RESP0_OFFSET);
         if ((status & MT_SD_R1_ERRORS) != 0U) return XST_FAILURE;
@@ -112,7 +123,9 @@ static s32 mt_sd_write_checked(BYTE drive, u32 address, UINT count, const BYTE *
          * asserting READY_FOR_DATA. Both must reach ready TRAN by the deadline. */
         u32 state = (status >> 9) & 15U;
         if (state != 7U && state != 4U) return XST_FAILURE;
+        MT_CARD_EVENT(MT_SD_BSP_CARD_RETRY_DELAY,1);
         (void)usleep(1000U);
+        MT_CARD_EVENT(MT_SD_BSP_CARD_RETRY_DELAY,0);
     }
     return XST_FAILURE;
 }

@@ -5,7 +5,8 @@
 #include <string.h>
 
 enum { SECTOR=512, SLOT=MT_IIGS_HDD_JOURNAL_SLOT_BYTES, SLOTS=MT_IIGS_HDD_JOURNAL_ENTRIES,
-       CRC_AT=508, SUPER_PATH=84, RECORD_DATA=40 };
+       CRC_AT=508, SUPER_PATH=84, RECORD_DATA=40, GROUP_SIZE=296, GROUP_INDEX=300 };
+_Static_assert(MT_HDD_JOURNAL_MAX_PATH==CRC_AT-SUPER_PATH,"Journal path must fit the on-disk header");
 static const uint8_t super_magic[8]={'M','T','G','S','W','A','L','1'};
 static const uint8_t record_magic[8]={'M','T','G','S','R','E','D','1'};
 
@@ -21,6 +22,27 @@ int mt_smartport_durable_write_active(void)
 
 static mt_sd_result_t status(mt_sd_status_t code)
 { return (mt_sd_result_t){code,0U,0U}; }
+static uint64_t stage_start(const mt_iigs_hdd_journal_t *j)
+{ return j->observer!=NULL ? j->observer->now():0U; }
+#if MT_SD_SYNC_PROFILE
+#define TRACE_SCOPE(j,s) do { if((j)->observer)(j)->observer->scope(s); } while(0)
+#define TRACE_START(j,l,n,t) do { if((j)->observer)(j)->observer->operation_start(l,n,t); } while(0)
+#else
+#define TRACE_SCOPE(j,s) ((void)0)
+#define TRACE_START(j,l,n,t) ((void)0)
+#endif
+static void stage_end(const mt_iigs_hdd_journal_t *j,mt_hdd_journal_stage_t stage,
+                      uint64_t start,mt_sd_result_t result,size_t bytes)
+{
+    if(j->observer!=NULL) {
+        const uint64_t ticks=j->observer->now()-start;
+        j->observer->record(stage,ticks,result.status==MT_SD_OK ? bytes:0U);
+#if MT_SD_SYNC_PROFILE
+        if(stage==MT_HDD_APPEND || stage==MT_HDD_CHECKPOINT)
+            j->observer->operation_end(stage==MT_HDD_CHECKPOINT,ticks);
+#endif
+    }
+}
 static uint32_t get32(const uint8_t *p)
 { return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
 static uint64_t get64(const uint8_t *p)
@@ -80,15 +102,23 @@ static bool bind_image(mt_iigs_hdd_journal_t *j)
     return true;
 }
 static void make_record(const mt_iigs_hdd_journal_t *j,uint64_t seq,uint32_t lba,
-                        const uint8_t sector[SECTOR],uint8_t wire[SLOT])
+                        const uint8_t sector[SECTOR],uint8_t wire[SLOT],unsigned group,unsigned index)
 {
+    uint64_t start=stage_start(j);
     const uint32_t payload_crc=mt_core_package_crc32(sector,SECTOR);
+    stage_end(j,MT_HDD_PAYLOAD_CRC,start,status(MT_SD_OK),SECTOR);
     for(unsigned half=0;half<2;++half) {
+        start=stage_start(j);
         uint8_t *p=wire+half*SECTOR;
         memset(p,0,SECTOR); memcpy(p,record_magic,8);
         put64(p+8,seq); put64(p+16,~seq); put32(p+24,lba); put32(p+28,j->binding);
         put32(p+32,half); put32(p+36,payload_crc);
-        memcpy(p+RECORD_DATA,sector+half*256U,256); seal(p);
+        memcpy(p+RECORD_DATA,sector+half*256U,256);
+        if(group>1U) { put32(p+GROUP_SIZE,group); put32(p+GROUP_INDEX,index); }
+        stage_end(j,MT_HDD_RECORD_PACK,start,status(MT_SD_OK),256U);
+        start=stage_start(j);
+        seal(p);
+        stage_end(j,MT_HDD_RECORD_SEAL,start,status(MT_SD_OK),CRC_AT);
     }
 }
 
@@ -113,6 +143,8 @@ static mt_sd_result_t scan(mt_iigs_hdd_journal_t *j)
     if(valid[1U-active] && marks[active]-marks[1U-active]>SLOTS)return status(MT_SD_JOURNAL_INVALID);
     j->watermark=marks[active]; j->superblock=active; j->count=0;
     bool gap=false;
+    unsigned group_size=0,group_index=0;
+    uint32_t first_lba=0;
     for(unsigned i=0;i<SLOTS;++i) {
         unsigned slot=(unsigned)((j->watermark+i)%SLOTS);
         r=read_at(j->file,(uint64_t)(slot+2U)*SLOT,wire,SLOT);
@@ -127,23 +159,43 @@ static mt_sd_result_t scan(mt_iigs_hdd_journal_t *j)
                (uint64_t)get32(p+24)>=j->data_size/SECTOR)
                 return status(MT_SD_JOURNAL_INVALID);
             if(seq>j->watermark) {
-                if(seq-j->watermark!=i+1U || gap)return status(MT_SD_JOURNAL_INVALID);
+                if(seq-j->watermark!=i+1U)return status(MT_SD_JOURNAL_INVALID);
                 current[half]=true;
             }
         }
         if(!current[0] || !current[1] || get32(wire+24)!=get32(wire+SECTOR+24) ||
-           get32(wire+36)!=get32(wire+SECTOR+36)) { gap=true; continue; }
+           get32(wire+36)!=get32(wire+SECTOR+36) ||
+           memcmp(wire+GROUP_SIZE,wire+SECTOR+GROUP_SIZE,8U)!=0) {
+            if(group_index)return status(MT_SD_JOURNAL_INVALID);
+            gap=true; continue;
+        }
+        const unsigned members=get32(wire+GROUP_SIZE),index=get32(wire+GROUP_INDEX);
+        const uint32_t lba=get32(wire+24);
+        if((members || index) && (!j->amiga || members<2 || members>SLOTS || index>=members))
+            return status(MT_SD_JOURNAL_INVALID);
+        if(group_index) {
+            if(members!=group_size || index!=group_index || (uint64_t)first_lba+index!=lba)
+                return status(MT_SD_JOURNAL_INVALID);
+            if(++group_index==group_size)group_index=0;
+        } else if(index) {
+            /* A power cut before the leader was published can leave any
+             * subset of followers. They are never independent writes. */
+            gap=true; continue;
+        } else {
+            if(gap || members>SLOTS-i)return status(MT_SD_JOURNAL_INVALID);
+            group_size=members;group_index=members ? 1U:0U;first_lba=lba;
+        }
         uint8_t *out=j->sectors[i];
         memcpy(out,wire+RECORD_DATA,256); memcpy(out+256,wire+SECTOR+RECORD_DATA,256);
         if(mt_core_package_crc32(out,SECTOR)!=get32(wire+36))return status(MT_SD_JOURNAL_INVALID);
         j->lbas[i]=get32(wire+24); ++j->count;
     }
-    return status(MT_SD_OK);
+    return status(group_index ? MT_SD_JOURNAL_INVALID:MT_SD_OK);
 }
 
 static mt_sd_result_t open_existing(mt_iigs_hdd_journal_t *j)
 {
-    char path[512]; sidecar(j,".gswal",path);
+    char path[512]; sidecar(j,j->amiga ? ".amwal":".gswal",path);
     mt_sd_info_t info;
     mt_sd_result_t r=mt_sd_file_stat(path,&info);
     if(mt_sd_result_is_missing(r))return status(j->published ? MT_SD_JOURNAL_INVALID:MT_SD_OK);
@@ -168,7 +220,9 @@ static void empty_slot(const mt_iigs_hdd_journal_t *j,unsigned slot,uint8_t wire
 static mt_sd_result_t create_journal(mt_iigs_hdd_journal_t *j)
 {
     if(!bind_image(j))return status(MT_SD_JOURNAL_INVALID);
-    char temp[512],path[512]; sidecar(j,".gswal.tmp",temp); sidecar(j,".gswal",path);
+    char temp[512],path[512];
+    sidecar(j,j->amiga ? ".amwal.tmp":".gswal.tmp",temp);
+    sidecar(j,j->amiga ? ".amwal":".gswal",path);
     mt_sd_info_t info;
     mt_sd_result_t r=mt_sd_file_stat(temp,&info);
     const bool fresh=mt_sd_result_is_missing(r);
@@ -208,32 +262,63 @@ static mt_sd_result_t create_journal(mt_iigs_hdd_journal_t *j)
 static mt_sd_result_t resolve_uncertain(mt_iigs_hdd_journal_t *j)
 {
     if(!j->uncertain)return status(MT_SD_OK);
+    const uint64_t start=stage_start(j);
+    TRACE_SCOPE(j,MT_TRACE_PREPARE);
     mt_sd_result_t r=release_file(j);
     if(r.status==MT_SD_OK)r=open_existing(j);
     if(r.status==MT_SD_OK)j->uncertain=false;
+    TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+    stage_end(j,MT_HDD_PREPARE,start,r,0U);
+    return r;
+}
+
+static mt_sd_result_t write_checkpoint(mt_iigs_hdd_journal_t *j)
+{
+    /* Preserve sequence order across overlapping LBAs. Contiguous sectors
+     * use one FatFs write, with one image sync for the complete batch. */
+    for(unsigned i=0;i<j->count;) {
+        const uint64_t scan_start=stage_start(j);
+        unsigned end=i+1U;
+        while(end<j->count && (uint64_t)j->lbas[end]==(uint64_t)j->lbas[i]+end-i)++end;
+        uint64_t offset=j->data_offset+(uint64_t)j->lbas[i]*SECTOR;
+        stage_end(j,MT_HDD_RUN_SCAN,scan_start,status(MT_SD_OK),(size_t)(end-i)*SECTOR);
+        TRACE_SCOPE(j,MT_TRACE_IMAGE_WRITE);
+        const uint64_t start=stage_start(j);
+        const size_t bytes=(size_t)(end-i)*SECTOR;
+        mt_sd_result_t r=write_at(j->image,offset,(const uint8_t *)j->sectors+(size_t)i*SECTOR,bytes,false);
+        TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+        stage_end(j,MT_HDD_IMAGE_WRITE,start,r,bytes);
+        if(r.status!=MT_SD_OK)return r;
+        i=end;
+    }
+    const uint64_t sync_start=stage_start(j);
+    TRACE_SCOPE(j,MT_TRACE_IMAGE_SYNC);
+    mt_sd_result_t r=mt_sd_file_sync(j->image);
+    TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+    stage_end(j,MT_HDD_IMAGE_SYNC,sync_start,r,0U);
+    if(r.status!=MT_SD_OK)return r;
+    uint64_t mark=j->watermark+j->count;
+    unsigned slot=1U-j->superblock;
+    const uint64_t header_start=stage_start(j);
+    uint8_t data[SECTOR]; make_super(j,slot,mark,data);
+    stage_end(j,MT_HDD_HEADER_ENCODE,header_start,status(MT_SD_OK),SECTOR);
+    const uint64_t io_start=stage_start(j);
+    TRACE_SCOPE(j,MT_TRACE_HEADER);
+    r=write_at(j->file,(uint64_t)slot*SLOT,data,SECTOR,true);
+    TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+    stage_end(j,MT_HDD_HEADER_IO,io_start,r,SECTOR);
+    stage_end(j,MT_HDD_HEADER_SYNC,header_start,r,SECTOR);
+    if(r.status==MT_SD_OK) { j->watermark=mark; j->superblock=slot; j->count=0; }
     return r;
 }
 
 static mt_sd_result_t checkpoint(mt_iigs_hdd_journal_t *j)
 {
-    /* Preserve sequence order across overlapping LBAs. Contiguous sectors
-     * use one FatFs write, with one image sync for the complete batch. */
-    for(unsigned i=0;i<j->count;) {
-        unsigned end=i+1U;
-        while(end<j->count && (uint64_t)j->lbas[end]==(uint64_t)j->lbas[i]+end-i)++end;
-        uint64_t offset=j->data_offset+(uint64_t)j->lbas[i]*SECTOR;
-        mt_sd_result_t r=write_at(j->image,offset,(const uint8_t *)j->sectors+(size_t)i*SECTOR,
-                                  (size_t)(end-i)*SECTOR,false);
-        if(r.status!=MT_SD_OK)return r;
-        i=end;
-    }
-    mt_sd_result_t r=mt_sd_file_sync(j->image);
-    if(r.status!=MT_SD_OK)return r;
-    uint64_t mark=j->watermark+j->count;
-    unsigned slot=1U-j->superblock;
-    uint8_t data[SECTOR]; make_super(j,slot,mark,data);
-    r=write_at(j->file,(uint64_t)slot*SLOT,data,SECTOR,true);
-    if(r.status==MT_SD_OK) { j->watermark=mark; j->superblock=slot; j->count=0; }
+    const uint64_t start=stage_start(j);
+    const size_t bytes=(size_t)j->count*SECTOR;
+    TRACE_START(j,j->lbas[0],j->count,start);
+    const mt_sd_result_t r=write_checkpoint(j);
+    stage_end(j,MT_HDD_CHECKPOINT,start,r,bytes);
     return r;
 }
 
@@ -247,14 +332,14 @@ static mt_sd_result_t journal_checkpoint(mt_iigs_hdd_journal_t *j)
 }
 
 static mt_sd_result_t journal_open(mt_iigs_hdd_journal_t *j,mt_sd_file_t *image,
-    const char *canonical_path,uint64_t file_size,uint64_t data_offset,uint64_t data_size,bool writable)
+    const char *canonical_path,uint64_t file_size,uint64_t data_offset,uint64_t data_size,bool writable,bool amiga)
 {
     if(j==NULL || j->opened || j->file!=NULL || image==NULL || canonical_path==NULL ||
        canonical_path[0]=='\0' || strlen(canonical_path)>CRC_AT-SUPER_PATH ||
        file_size>INT64_MAX || data_offset>file_size || data_size>file_size-data_offset ||
        data_size==0 || (data_offset%SECTOR)!=0 || (data_size%SECTOR)!=0 ||
        data_size/SECTOR>UINT32_MAX)return status(MT_SD_INVALID_ARGUMENT);
-    memset(j,0,sizeof(*j)); j->image=image; j->writable=writable;
+    memset(j,0,sizeof(*j)); j->image=image; j->writable=writable; j->amiga=amiga;
     j->file_size=file_size; j->data_offset=data_offset; j->data_size=data_size;
     memcpy(j->path,canonical_path,strlen(canonical_path)+1U);
     mt_sd_result_t r=open_existing(j);
@@ -270,26 +355,68 @@ static mt_sd_result_t journal_open(mt_iigs_hdd_journal_t *j,mt_sd_file_t *image,
     return r;
 }
 
-static mt_sd_result_t journal_write(mt_iigs_hdd_journal_t *j,uint32_t lba,const uint8_t data[SECTOR])
+static mt_sd_result_t append_group(mt_iigs_hdd_journal_t *j,uint32_t lba,const uint8_t *data,
+                                   unsigned n,uint64_t seq,unsigned slot)
 {
-    if(j==NULL || !j->opened || !j->writable || data==NULL || lba>=j->data_size/SECTOR)
+    /* One synchronous owner. Keep record data off the ARM stack. */
+    static _Alignas(32) uint8_t wire[SLOTS*SLOT];
+    const uint64_t append_start=stage_start(j);
+    TRACE_START(j,lba,n,append_start);
+    for(unsigned i=0;i<n;++i)make_record(j,seq+i,lba+i,data+i*SECTOR,wire+i*SLOT,n,i);
+    const uint64_t offset=(uint64_t)(slot+2U)*SLOT;
+    const uint64_t io_start=stage_start(j);
+    TRACE_SCOPE(j,MT_TRACE_APPEND);
+    mt_sd_result_t r=status(MT_SD_OK);
+    if(n>1U) {
+        const size_t followers=(n-1U)*SLOT;
+        r=exact(mt_sd_file_overwrite_journal_data(j->file,MT_IIGS_HDD_JOURNAL_BYTES,
+                                                  offset+SLOT,wire+SLOT,followers),followers,MT_SD_WRITE_FAILED);
+    }
+    if(r.status==MT_SD_OK)
+        r=exact(mt_sd_file_overwrite_journal_data(j->file,MT_IIGS_HDD_JOURNAL_BYTES,
+                                                  offset,wire,SLOT),SLOT,MT_SD_WRITE_FAILED);
+    TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+    stage_end(j,MT_HDD_APPEND_IO,io_start,r,n*SLOT);
+    if(r.status==MT_SD_OK) {
+        const uint64_t publish_start=stage_start(j);
+        memcpy((uint8_t *)j->sectors+j->count*SECTOR,data,n*SECTOR);
+        for(unsigned i=0;i<n;++i)j->lbas[j->count++]=lba+i;
+        stage_end(j,MT_HDD_RAM_PUBLISH,publish_start,r,n*SECTOR);
+    } else j->uncertain=true;
+    stage_end(j,MT_HDD_APPEND,append_start,r,n*SLOT);
+    return r;
+}
+
+static mt_sd_result_t journal_write(mt_iigs_hdd_journal_t *j,uint32_t lba,const uint8_t *data,unsigned sectors)
+{
+    if(j==NULL || !j->opened || !j->writable || data==NULL || !sectors || sectors>SLOTS ||
+       (uint64_t)lba+sectors>j->data_size/SECTOR)
         return status(MT_SD_INVALID_ARGUMENT);
     mt_sd_result_t r=resolve_uncertain(j);
-    if(r.status==MT_SD_OK && j->file==NULL)r=create_journal(j);
-    if(r.status==MT_SD_OK && j->count==SLOTS)r=checkpoint(j);
+    if(r.status==MT_SD_OK && j->file==NULL) {
+        const uint64_t start=stage_start(j);
+        TRACE_SCOPE(j,MT_TRACE_PREPARE);
+        r=create_journal(j);
+        TRACE_SCOPE(j,MT_TRACE_SCOPE_COUNT);
+        stage_end(j,MT_HDD_PREPARE,start,r,0U);
+    }
     if(r.status!=MT_SD_OK) { j->uncertain=true; return r; }
-    if(j->watermark>=UINT64_MAX-j->count)return status(MT_SD_JOURNAL_INVALID);
-    uint64_t seq=j->watermark+j->count+1U;
-    uint8_t wire[SLOT]; make_record(j,seq,lba,data,wire);
-    /* create_journal publishes the fully initialized file, reopens it, and
-     * scans its header/slots before we can reach this first or later write.
-     * Checkpoint markers retain their own full sync before reusing a slot. */
-    const uint64_t offset=((seq-1U)%SLOTS+2U)*SLOT;
-    r=exact(mt_sd_file_overwrite_journal_data(j->file,MT_IIGS_HDD_JOURNAL_BYTES,
-                                               offset,wire,sizeof wire),
-            sizeof wire,MT_SD_WRITE_FAILED);
-    if(r.status!=MT_SD_OK) { j->uncertain=true; return r; }
-    memcpy(j->sectors[j->count],data,SECTOR); j->lbas[j->count++]=lba;
+    while(sectors) {
+        if(j->count==SLOTS) {
+            r=checkpoint(j);
+            if(r.status!=MT_SD_OK) { j->uncertain=true; return r; }
+        }
+        unsigned n=sectors<SLOTS-j->count ? sectors:SLOTS-j->count;
+        if(j->watermark>UINT64_MAX-j->count-n)return status(MT_SD_JOURNAL_INVALID);
+        const uint64_t seq=j->watermark+j->count+1U;
+        const unsigned slot=(unsigned)((seq-1U)%SLOTS);
+        if(n>SLOTS-slot)n=SLOTS-slot;
+        r=append_group(j,lba,data,n,seq,slot);
+        if(r.status!=MT_SD_OK)return r;
+        sectors-=n;
+        lba+=n;
+        data+=n*SECTOR;
+    }
     return status(MT_SD_OK);
 }
 
@@ -325,7 +452,16 @@ mt_sd_result_t iigs_hdd_journal_open(mt_iigs_hdd_journal_t *j,mt_sd_file_t *imag
     const char *canonical_path,uint64_t file_size,uint64_t data_offset,uint64_t data_size,bool writable)
 {
     ++durable_operations;
-    mt_sd_result_t r=journal_open(j,image,canonical_path,file_size,data_offset,data_size,writable);
+    mt_sd_result_t r=journal_open(j,image,canonical_path,file_size,data_offset,data_size,writable,false);
+    --durable_operations;
+    return r;
+}
+
+mt_sd_result_t amiga_hdd_journal_open(mt_iigs_hdd_journal_t *j,mt_sd_file_t *image,
+    const char *canonical_path,uint64_t file_size,bool writable)
+{
+    ++durable_operations;
+    mt_sd_result_t r=journal_open(j,image,canonical_path,file_size,0,file_size,writable,true);
     --durable_operations;
     return r;
 }
@@ -333,7 +469,17 @@ mt_sd_result_t iigs_hdd_journal_open(mt_iigs_hdd_journal_t *j,mt_sd_file_t *imag
 mt_sd_result_t iigs_hdd_journal_write(mt_iigs_hdd_journal_t *j,uint32_t lba,const uint8_t data[SECTOR])
 {
     ++durable_operations;
-    mt_sd_result_t r=journal_write(j,lba,data);
+    mt_sd_result_t r=journal_write(j,lba,data,1U);
+    --durable_operations;
+    return r;
+}
+
+mt_sd_result_t amiga_hdd_journal_write_many(mt_iigs_hdd_journal_t *j,uint32_t lba,
+                                            const uint8_t *data,unsigned sectors)
+{
+    if(!j || !j->amiga)return status(MT_SD_INVALID_ARGUMENT);
+    ++durable_operations;
+    mt_sd_result_t r=journal_write(j,lba,data,sectors);
     --durable_operations;
     return r;
 }

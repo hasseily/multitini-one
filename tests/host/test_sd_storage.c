@@ -1054,8 +1054,46 @@ static void assert_sync_detail(const mt_sd_sync_detail_t *detail,uint64_t count)
     }
 }
 
+static uint64_t deep_ticks;
+static uint64_t deep_clock(void) {return ++deep_ticks;}
+static void test_deep_trace(void)
+{
+    mt_sd_trace_start(deep_clock);
+    mt_sd_trace_operation_start(2,42,1,deep_ticks);
+    mt_sd_trace_scope(MT_TRACE_APPEND);
+    multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,1,2);
+    multitini_sd_profile_event(MT_SD_BSP_CARD_STATUS,1,0);
+    multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,1,0);
+    deep_ticks+=30U;
+    multitini_sd_profile_event(MT_SD_BSP_COMMAND_WAIT,0,0);
+    multitini_sd_profile_event(MT_SD_BSP_CARD_STATUS,0,0);
+    multitini_sd_profile_event(MT_SD_BSP_OTHER_WRITE,0,2);
+    mt_sd_trace_scope(MT_TRACE_SCOPE_COUNT);
+    mt_sd_trace_operation_metric(MT_TRACE_PAYLOAD_CRC,7,512);
+    mt_sd_trace_operation_end(false,60);
+    mt_sd_trace_operation_start(3,19,1,deep_ticks);
+    mt_sd_trace_operation_end(false,4);
+    mt_sd_trace_operation_start(3,20,64,deep_ticks);
+    mt_sd_trace_scope(MT_TRACE_HEADER);
+    multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,1,0);
+    multitini_sd_profile_event(MT_SD_BSP_CTRL_SYNC,0,0);
+    mt_sd_trace_operation_end(true,80);
+    mt_sd_trace_stop();
+    const mt_sd_trace_t *r=mt_sd_trace_report();
+    const uint64_t stopped=deep_ticks;
+    multitini_sd_profile_event(MT_SD_BSP_DIR_WRITE,1,1);
+    assert(deep_ticks==stopped && r->valid && r->timer_pair_min==1);
+    assert(r->scope[MT_TRACE_APPEND][MT_SD_BSP_OTHER_WRITE].ticks==35 && r->scope[MT_TRACE_APPEND][MT_SD_BSP_OTHER_WRITE].bytes==1024);
+    assert(r->scope[MT_TRACE_APPEND][MT_SD_BSP_CARD_STATUS].ticks==33 && r->scope[MT_TRACE_APPEND][MT_SD_BSP_COMMAND_WAIT].ticks==31);
+    assert(r->scope[MT_TRACE_HEADER][MT_SD_BSP_CTRL_SYNC].calls==1);
+    assert(r->worst_append.drive==2 && r->worst_append.lba==42 && r->worst_append.events[MT_TRACE_PAYLOAD_CRC].ticks==7);
+    assert(r->worst_append.events[MT_SD_BSP_CARD_STATUS].calls==1 && r->worst_checkpoint.sectors==64);
+    assert(r->worst_checkpoint.events[MT_SD_BSP_CTRL_SYNC].ticks==1 && r->worst_checkpoint.events[MT_TRACE_PAYLOAD_CRC].calls==0);
+    mt_sd_trace_start(deep_clock);assert(mt_sd_trace_report()->worst_append.ticks==0);mt_sd_trace_stop();
+}
 static void test_sync_detail(void)
 {
+    test_deep_trace();
     reset_fake();
     mt_sd_write_profile_t p={0};
     uint64_t timer=0;

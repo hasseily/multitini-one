@@ -32,8 +32,8 @@ module ap68040
 
 	input  logic        amiga_kick_mapped,
 	input  logic [7:0]  amiga_fast_top,
-	input  logic        amiga_fast16_enabled,
-	input  logic [7:0]  amiga_fast16_base,
+	input  logic        amiga_z3_fast_enabled,
+	input  logic [3:0]  amiga_z3_fast_base,
 	output logic [5:0]  amiga_pipeline_events,
 	input  logic        clk,
 	input  logic        bclk_en,
@@ -374,8 +374,8 @@ ap68040_backend #(.FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_PIPE), .EARLY_RES(E
 ap68040_dmu #(.DC1_ATC(DC1_ATC), .DC_WRITETHROUGH(DC_WRITETHROUGH)) dmu (
     .amiga_line_valid(b_whole_line), .amiga_line_data(amiga_line_data),
 	.amiga_fast_top(amiga_fast_top),
-	.amiga_fast16_enabled(amiga_fast16_enabled),
-	.amiga_fast16_base(amiga_fast16_base),
+	.amiga_z3_fast_enabled(amiga_z3_fast_enabled),
+	.amiga_z3_fast_base(amiga_z3_fast_base),
 	.clk(clk), .nreset(nreset),
 	.adv_ag(adv_ag), .dm_req(dm_req), .dm_va(dm_va), .dm_mem(dm_mem),
 	.dm_msz(dm_msz), .dm_fc(dm_fc), .dm_lock(dm_lock), .dm_locke(dm_locke), .dm_wi(dm_wi),
@@ -412,8 +412,8 @@ ap68040_dmu #(.DC1_ATC(DC1_ATC), .DC_WRITETHROUGH(DC_WRITETHROUGH)) dmu (
 ap68040_fetch #(.DEBUG(DEBUG)) fetch (
 	.amiga_kick_mapped(amiga_kick_mapped),
 	.amiga_fast_top(amiga_fast_top),
-	.amiga_fast16_enabled(amiga_fast16_enabled),
-	.amiga_fast16_base(amiga_fast16_base),
+	.amiga_z3_fast_enabled(amiga_z3_fast_enabled),
+	.amiga_z3_fast_base(amiga_z3_fast_base),
 	.clk(clk), .nreset(nreset),
 	.redir_v(redir_v), .redir_pc(redir_pc),
 	.d_redir_v(d_redir_v), .d_redir_pc(d_redir_pc),

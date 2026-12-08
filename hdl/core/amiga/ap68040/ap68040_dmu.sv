@@ -66,8 +66,8 @@ module ap68040_dmu
 	input  logic        amiga_line_valid,
     input  logic [127:0] amiga_line_data,
     input  logic [7:0]  amiga_fast_top,
-	input  logic        amiga_fast16_enabled,
-	input  logic [7:0]  amiga_fast16_base,
+	input  logic        amiga_z3_fast_enabled,
+	input  logic [3:0]  amiga_z3_fast_base,
 	input  logic        clk,
 	input  logic        nreset,
 
@@ -601,7 +601,7 @@ function automatic xres_t xlate(input logic [31:0] la, input logic s, input logi
 		else x.ok = 1'b1;
 	end
 	else x.walk = 1'b1;
-	if (!(amiga_fast16_enabled && x.pa[31:24] == amiga_fast16_base) &&
+	if (!(amiga_z3_fast_enabled && x.pa[31:28] == amiga_z3_fast_base) &&
 	    (x.pa[31:24] != 0 || x.pa[23:16] < 8'h20 || x.pa[23:16] >= amiga_fast_top))
 		x.cm = 2'b11;
 	tg = x.pa[31:10];
@@ -1310,7 +1310,7 @@ always_ff @(posedge clk) begin
 			e_n    <= m2.split ? 3'(5'd16 - {1'b0, m2.r.a[3:0]}) : nbytes(m2.r.msz);
 			sp_dw  <= 1'b0;
 			sp_job <= m2.sfast;
-			if (amiga_fast16_enabled && m2.x.pa[31:24] == amiga_fast16_base &&
+			if (amiga_z3_fast_enabled && m2.x.pa[31:28] == amiga_z3_fast_base &&
                 aligned_load &&
                 m2.x.ok && !m2.x.flt && !m2.x.hit && !m2.x.cm[1] &&
                 dc_look && dc_en && !m2.r.noalloc && !m2.r.lock && !m2.r.ack &&
@@ -1986,7 +1986,7 @@ always_ff @(posedge clk) begin
 				e_st       <= (m2.r.mem != M_ST) ? E_S_ACT : E_S_NEXT;
 			end
 			else if (pv_v) e_st <= E_PUSHV_B;
-            else if (amiga_fast16_enabled && e_x.pa[31:24] == amiga_fast16_base &&
+            else if (amiga_z3_fast_enabled && e_x.pa[31:28] == amiga_z3_fast_base &&
                      aligned_load &&
                      !m2.split && e_sret == E_S_XL && !e_kill && !pbe_r) begin
                 // The critical word is already registered. Install the line

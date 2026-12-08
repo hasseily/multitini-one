@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "amiga_content_service.h"
+#include "iigs_hdd_journal.h"
 #include "sd_storage.h"
 #include <stdio.h>
 #include <string.h>
@@ -7,7 +8,7 @@
 #define AM_PATH 512U
 #define AM_NAME (MT_AMIGA_MEDIA_NAME_MAX+1U)
 #define AM_SETTINGS (24U+MT_AMIGA_DRIVE_COUNT*AM_NAME)
-#define AM_READ_AHEAD_SECTORS 32U
+#define AM_READ_AHEAD_SECTORS 128U
 typedef struct {
     mt_sd_file_t *file;
     uint64_t size; /* Physical file size, including in journal records. */
@@ -15,6 +16,8 @@ typedef struct {
     uint16_t heads,sectors;
     bool writable,pending,uncommitted;
     uint8_t retained[544];
+    mt_iigs_hdd_journal_t *wal;
+    uint32_t pending_lba;
     unsigned read_track,read_sector,write_track,write_used;
     uint16_t previous;
     uint32_t reads,writes;
@@ -24,8 +27,18 @@ static mt_core_link_t *link;
 static mt_link_progress_fn progress;
 static void *progress_context;
 static mt_amiga_config_t config;
-static uint8_t preferred_cpu,preferred_fast_mib;
+static uint8_t preferred_cpu;
+static uint16_t preferred_fast_mib;
 static am_drive_t drives[MT_AMIGA_DRIVE_COUNT];
+static mt_iigs_hdd_journal_t hdf_wal[2];
+/* One ATA command owns the FIFO. Keep uncompleted sectors until the next
+ * durability boundary. A failed transfer keeps the same bytes for retry. */
+static struct {
+    uint8_t data[MT_IIGS_HDD_JOURNAL_ENTRIES*512U];
+    unsigned count;
+} write_batch;
+static uint32_t hdf_cluster_maps[2][4098]; /* Up to 2048 extents per mounted HDF. */
+static unsigned hdf_extents[2];
 static char root[256],rom_root[256],error[160],remembered[MT_AMIGA_DRIVE_COUNT][AM_NAME];
 static uint8_t rom[MT_AMIGA_ROM_BYTES],sector[512],journal_wire[544],settings_wire[AM_SETTINGS];
 static uint8_t pfs_handler[MT_AMIGA_PFS_HANDLER_MAX];
@@ -49,6 +62,9 @@ static uint64_t (*profile_timer)(void *);
 static void *profile_context;
 static uint64_t profile_started,profile_last,profile_service_end,profile_drq;
 static uint64_t profile_poll_before,profile_last_zero_before;
+static uint64_t poll_journal_ticks;
+static uint64_t journal_latency_limits[5];
+static unsigned poll_control_class;
 static bool profile_in_service,profile_ata,profile_drq_pending;
 static bool profile_zero_seen;
 static bool profile_native_capable,profile_native_active,profile_native_faulted;
@@ -72,8 +88,50 @@ static void profile_add(uint64_t *value,uint64_t amount)
 }
 static void profile_span(uint64_t *total,uint64_t *maximum,uint64_t elapsed)
 { profile_add(total,elapsed);if(elapsed>*maximum)*maximum=elapsed; }
+static void record_stage(mt_amiga_profile_stage_t *stage,uint64_t ticks,size_t bytes)
+{
+    profile_span(&stage->ticks,&stage->max_ticks,ticks);
+    profile_add(&stage->calls,1U);
+    profile_add(&stage->bytes,bytes);
+}
+static void record_journal_stage(mt_hdd_journal_stage_t stage,uint64_t ticks,size_t bytes)
+{
+    if(!profile_ata || !profile.running)return;
+    record_stage(&profile.journal[stage],ticks,bytes);
+    if((stage==MT_HDD_APPEND || stage==MT_HDD_CHECKPOINT) && journal_latency_limits[0]!=0U) {
+        unsigned bin=0;
+        while(bin<5U && ticks>=journal_latency_limits[bin])++bin;
+        profile_add(stage==MT_HDD_APPEND ? &profile.append_latency[bin]:&profile.checkpoint_latency[bin],1U);
+    }
+#if MT_SD_SYNC_PROFILE
+    switch(stage) {
+    case MT_HDD_PAYLOAD_CRC: mt_sd_trace_operation_metric(MT_TRACE_PAYLOAD_CRC,ticks,bytes); break;
+    case MT_HDD_RECORD_PACK: mt_sd_trace_operation_metric(MT_TRACE_PACK,ticks,bytes); break;
+    case MT_HDD_RECORD_SEAL: mt_sd_trace_operation_metric(MT_TRACE_SEAL,ticks,bytes); break;
+    case MT_HDD_RAM_PUBLISH: mt_sd_trace_operation_metric(MT_TRACE_PUBLISH,ticks,bytes); break;
+    case MT_HDD_RUN_SCAN: mt_sd_trace_operation_metric(MT_TRACE_RUN_SCAN,ticks,bytes); break;
+    case MT_HDD_HEADER_ENCODE: mt_sd_trace_operation_metric(MT_TRACE_HEADER_ENCODE,ticks,bytes); break;
+    default: break;
+    }
+#endif
+    if(stage==MT_HDD_PREPARE || stage==MT_HDD_APPEND || stage==MT_HDD_CHECKPOINT)
+        profile_add(&poll_journal_ticks,ticks);
+}
+#if MT_SD_SYNC_PROFILE
+static void profile_operation_start(uint32_t lba,unsigned sectors,uint64_t start)
+{ mt_sd_trace_operation_start(ata.drive,lba,sectors,start); }
+#endif
+static const mt_hdd_journal_observer_t journal_observer={.now=profile_now,.record=record_journal_stage,
+#if MT_SD_SYNC_PROFILE
+    .scope=mt_sd_trace_scope,.operation_start=profile_operation_start,.operation_end=mt_sd_trace_operation_end
+#endif
+};
 void amiga_content_service_profile_stop(void)
 {
+    for(unsigned i=0U;i<2U;++i)hdf_wal[i].observer=NULL;
+#if MT_SD_SYNC_PROFILE
+    mt_sd_trace_stop();
+#endif
     if(profile.running) {
         const uint64_t now=profile_now();
         if(!profile_in_service)profile_span(&profile.outside_ticks,&profile.max_gap_ticks,now-profile_service_end);
@@ -113,7 +171,18 @@ int amiga_content_service_profile_start(uint64_t (*timer)(void *),void *context)
     profile_started=profile_last=profile_service_end=timer(context);
     profile_in_service=false;profile_ata=false;profile_drq_pending=false;profile_zero_seen=false;
     memset(profile_lba_seen,0,sizeof(profile_lba_seen));
-    profile.running=true;profile.valid=true;profile.reason=MT_AMIGA_PROFILE_RUNNING;return 0;
+    for(unsigned i=0U;i<2U;++i)hdf_wal[i].observer=&journal_observer;
+    profile.running=true;profile.valid=true;profile.reason=MT_AMIGA_PROFILE_RUNNING;
+#if MT_SD_SYNC_PROFILE
+    mt_sd_trace_start(profile_now);
+#endif
+    return 0;
+}
+void amiga_content_service_profile_frequency(uint64_t ticks_per_second)
+{
+    const unsigned ms[]={1,5,20,100,250};
+    for(unsigned i=0;i<5;++i)
+        journal_latency_limits[i]=(ticks_per_second/1000U)*ms[i]+((ticks_per_second%1000U)*ms[i]+999U)/1000U;
 }
 void amiga_content_service_profile_snapshot(mt_amiga_ide_profile_t *out)
 {
@@ -170,10 +239,19 @@ static int drive_status(void)
     int r=select_io(1U);if(r==0)r=xfer(status,NULL);const int end=select_io(0U);return r==0 ? end:r;
 }
 static int ide_read(unsigned address,uint16_t *value)
-{ return host(MT_AMIGA_HOST_IDE_READ,address<<16U,value); }
+{
+    const bool timed=profile.running && profile_ata && address!=15U;
+    const uint64_t start=timed ? profile_now():0U;
+    const int result=host(MT_AMIGA_HOST_IDE_READ,address<<16U,value);
+    if(timed)record_stage(&profile.taskfile_read,profile_now()-start,result==0 ? 2U:0U);
+    return result;
+}
 static int ide_write(unsigned address,uint16_t value)
 {
+    const bool timed=profile.running && profile_ata && address!=15U;
+    const uint64_t start=timed ? profile_now():0U;
     const int result=host(MT_AMIGA_HOST_IDE_WRITE,(address<<16U)|value,NULL);
+    if(timed)record_stage(&profile.taskfile_write,profile_now()-start,result==0 ? 2U:0U);
     if(result==0 && profile.running && profile_ata && address==5U && (value&0x0800U)!=0U) {
         profile_drq=profile_now();profile_drq_pending=true;profile_zero_seen=false;
     }
@@ -219,7 +297,7 @@ static void settings_load(void)
     bool valid=r.size==sizeof(settings_wire) && memcmp(settings_wire,"MTAMSET1",8U)==0 &&
         expected==crc32(settings_wire,sizeof(settings_wire)) && mt_amiga_config_decode(settings_wire+8U,&candidate);
     if(valid && ((aga_pal && candidate.cpu==MT_AMIGA_CPU_68020_14) ||
-                 (!ap68040 && (candidate.cpu==MT_AMIGA_CPU_AP68040_2X || candidate.cpu==MT_AMIGA_CPU_AP68040_3X || candidate.fast_mib==16U))))valid=false;
+                 (!ap68040 && (candidate.cpu==MT_AMIGA_CPU_AP68040_2X || candidate.cpu==MT_AMIGA_CPU_AP68040_3X || candidate.fast_mib>=16U))))valid=false;
     for(unsigned i=0U;valid && i<MT_AMIGA_DRIVE_COUNT;++i) {
         const char *name=(const char *)settings_wire+24U+i*AM_NAME;
         valid=memchr(name,0,AM_NAME)!=NULL && (*name=='\0' || mt_amiga_media_path_valid(name));
@@ -231,17 +309,30 @@ static void settings_load(void)
 static int apply_journal(am_drive_t *d)
 {
     invalidate_read_cache();
-    bool found=false;d->pending=true;
+    if(d->wal!=NULL) {
+        if(!d->pending)return 0;
+        const mt_sd_result_t saved=amiga_hdd_journal_write_many(d->wal,d->pending_lba,
+                                                                 write_batch.data,write_batch.count);
+        if(saved.status!=MT_SD_OK)return sd_fail(saved);
+        d->pending=false;d->writes+=write_batch.count;write_batch.count=0;return 0;
+    }
+    mt_sd_result_t r;
+    d->pending=true;
     if(d->uncommitted) {
         const mt_sd_result_t saved=mt_sd_storage_journal_replace(d->journal,d->recovery,d->retained,sizeof(d->retained));
         if(saved.status!=MT_SD_OK)return sd_fail(saved);
         d->uncommitted=false;
+        /* journal_replace has synced these exact bytes. Recovery and retries
+         * still verify the on-disk record before replaying it. */
+        memcpy(journal_wire,d->retained,sizeof(journal_wire));
+    } else {
+        bool found=false;
+        r=mt_sd_storage_journal_recover(d->journal,d->recovery,journal_wire,sizeof(journal_wire));
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        r=mt_sd_storage_read_file_optional_exact(d->journal,journal_wire,sizeof(journal_wire),&found);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        if(!found) { d->pending=false;return 0; }
     }
-    mt_sd_result_t r=mt_sd_storage_journal_recover(d->journal,d->recovery,journal_wire,sizeof(journal_wire));
-    if(r.status!=MT_SD_OK)return sd_fail(r);
-    r=mt_sd_storage_read_file_optional_exact(d->journal,journal_wire,sizeof(journal_wire),&found);
-    if(r.status!=MT_SD_OK)return sd_fail(r);
-    if(!found) { d->pending=false;return 0; }
     const uint32_t expected=le32(journal_wire+28U);put32(journal_wire+28U,0U);
     const uint64_t offset=(uint64_t)le32(journal_wire+8U)|((uint64_t)le32(journal_wire+12U)<<32U);
     const uint64_t bytes=(uint64_t)le32(journal_wire+16U)|((uint64_t)le32(journal_wire+20U)<<32U);
@@ -260,12 +351,31 @@ static int disk_write(am_drive_t *d,uint32_t lba)
     if(lba<d->hardfile.first_lba)return fail("Virtual Amiga partition table is read-only");
     const uint64_t offset=(uint64_t)(lba-d->hardfile.first_lba)*512U;
     if(d->file==NULL || !d->writable || offset>d->size || d->size-offset<512U)return fail("Amiga disk write out of bounds or protected");
+    if(d->wal!=NULL) {
+        const bool timing=profile.running && profile_ata;
+        const uint64_t start=timing ? profile_now():0U;
+        if(!write_batch.count)d->pending_lba=lba-d->hardfile.first_lba;
+        memcpy(write_batch.data+write_batch.count*sizeof(sector),sector,sizeof(sector));
+        ++write_batch.count;
+        if(timing)record_stage(&profile.retain_write,profile_now()-start,sizeof(sector));
+        if(ata.left>1U && write_batch.count<MT_IIGS_HDD_JOURNAL_ENTRIES)return 0;
+        d->pending=true;
+        return apply_journal(d);
+    }
+    const bool timed=profile.running && profile_ata;
+    const uint64_t start=timed ? profile_now():0U;
     memset(journal_wire,0,sizeof(journal_wire));memcpy(journal_wire,"MTAMBLK1",8U);
     put32(journal_wire+8U,(uint32_t)offset);put32(journal_wire+12U,(uint32_t)(offset>>32U));
     put32(journal_wire+16U,(uint32_t)d->size);put32(journal_wire+20U,(uint32_t)(d->size>>32U));
     memcpy(journal_wire+32U,sector,512U);put32(journal_wire+28U,crc32(journal_wire,sizeof(journal_wire)));
     memcpy(d->retained,journal_wire,sizeof(d->retained));d->pending=true;d->uncommitted=true;
-    return apply_journal(d);
+    const int result=apply_journal(d);
+    if(timed) {
+        const uint64_t elapsed=profile_now()-start;
+        record_stage(&profile.legacy_journal,elapsed,result==0 ? 512U:0U);
+        profile_add(&poll_journal_ticks,elapsed);
+    }
+    return result;
 }
 static int disk_read_backend(am_drive_t *d,uint32_t lba,uint8_t *data,size_t bytes)
 {
@@ -274,9 +384,15 @@ static int disk_read_backend(am_drive_t *d,uint32_t lba,uint8_t *data,size_t byt
     const bool timed=profile.running && profile_ata;
     const uint64_t began=timed ? profile_now():0U;
     if(timed)profile_add(&profile.sd_read_calls,1U);
+#if MT_SD_SYNC_PROFILE
+    if(timed)mt_sd_trace_scope(MT_TRACE_READ);
+#endif
     mt_sd_result_t r=mt_sd_file_seek(d->file,(int64_t)offset,SEEK_SET);
     size_t received=0U;
     if(r.status==MT_SD_OK) { r=mt_sd_file_read(d->file,data,bytes);received=r.size; }
+#if MT_SD_SYNC_PROFILE
+    if(timed)mt_sd_trace_scope(MT_TRACE_SCOPE_COUNT);
+#endif
     if(timed) {
         profile_span(&profile.sd_read_ticks,&profile.sd_read_max_ticks,profile_now()-began);
         profile_add(&profile.read_bytes,received);
@@ -326,8 +442,22 @@ static int ata_read_sector(am_drive_t *d,uint32_t lba)
         if(prefix<count && disk_read_backend(d,lba+prefix-first,read_ahead+(size_t)prefix*512U,
             (size_t)(count-prefix)*512U)!=0)return -1;
         read_cache.drive=d;read_cache.file=d->file;read_cache.lba=lba;read_cache.count=count;
+    } else if(timed)profile_add(&profile.read_cache_hits,1U);
+    bool found=false;
+    if(d->wal!=NULL && d->wal->count!=0U && lba>=d->hardfile.first_lba) {
+        const uint64_t start=timed ? profile_now():0U;
+        const mt_sd_result_t latest=iigs_hdd_journal_read(d->wal,lba-d->hardfile.first_lba,sector,&found);
+        if(timed) {
+            record_stage(&profile.read_overlay,profile_now()-start,found ? 512U:0U);
+            if(found)profile_add(&profile.overlay_hits,1U);
+        }
+        if(latest.status!=MT_SD_OK)return sd_fail(latest);
     }
-    memcpy(sector,read_ahead+(size_t)read_cache.used*512U,sizeof(sector));
+    if(!found) {
+        const uint64_t start=timed ? profile_now():0U;
+        memcpy(sector,read_ahead+(size_t)read_cache.used*512U,sizeof(sector));
+        if(timed)record_stage(&profile.read_cache_copy,profile_now()-start,sizeof(sector));
+    }
     if(++read_cache.used==read_cache.count)invalidate_read_cache();
     if(timed) {
         profile_add(&profile.read_sectors,1U);
@@ -343,11 +473,14 @@ static int ata_read_sector(am_drive_t *d,uint32_t lba)
 static int floppy_poll(bool *writing)
 {
     uint16_t status=0U,sync=0U,count=0U;
-    int r=select_io(1U);if(r==0)r=xfer(0U,&status);if(r==0)r=xfer(0U,&sync);if(r==0)r=xfer(0U,&count);
+    int r=select_io(1U);if(r==0)r=xfer(0U,&status);
     if(r!=0) { (void)select_io(0U);return r; }
     const unsigned drive=status>>14U,track=status&255U;
     *writing=(status&0x200U)!=0U;
-    if(drive>=2U || track>=160U || drives[drive].file==NULL) { (void)select_io(0U);return 0; }
+    if(!(status&0x300U) || drive>=2U || track>=160U || drives[drive].file==NULL)return select_io(0U);
+    r=xfer(0U,&sync);
+    if(r==0)r=xfer(0U,&count);
+    if(r!=0) { (void)select_io(0U);return r; }
     am_drive_t *const d=&drives[drive];
     if(status&0x100U) {
         /* SD access cannot run while the FIFO transaction is selected. */
@@ -449,7 +582,9 @@ static int ata_data(bool writing)
     const int result=(link->read32(link->context,MT_AMIGA_HOST_PORT)&MT_AMIGA_HOST_BULK)!=0U ?
         ata_data_bulk(writing):ata_data_legacy(writing);
     if(timed) {
-        profile_span(&profile.fifo_ticks,&profile.fifo_max_ticks,profile_now()-began);
+        const uint64_t ticks=profile_now()-began;
+        profile_span(&profile.fifo_ticks,&profile.fifo_max_ticks,ticks);
+        record_stage(&profile.fifo_direction[writing ? 1:0],ticks,result==0 ? 512U:0U);
         if(result==0)profile_add(&profile.fifo_bytes,512U);
     }
     return result;
@@ -459,6 +594,7 @@ static int ata_poll(void)
     const uint32_t snapshot=link->read32(link->context,MT_AMIGA_HOST_PORT);
     const unsigned request=(snapshot>>16U)&7U;
     if(profile.running) {
+        poll_control_class=request==0U ? 0U:request==5U ? 2U:1U;
         if(request==0U) {
             profile_add(&profile.idle_ata_polls,1U);
             if(profile_drq_pending) {
@@ -486,6 +622,7 @@ static int ata_poll(void)
     if(request==0U)return 0;
     if(request==6U) {
         invalidate_read_cache();
+        write_batch.count=0; /* The interrupted command never completed. */
         profile_invalidate(MT_AMIGA_PROFILE_LIFECYCLE);
         ata.active=false;ata.captured=false;ata.task_head=0xa0U;
         for(unsigned d=2U;d<MT_AMIGA_DRIVE_COUNT;++d)ata_default_geometry(&drives[d]);
@@ -494,18 +631,26 @@ static int ata_poll(void)
     }
     if(request==4U) {
         invalidate_read_cache();
-        uint16_t regs[6];for(unsigned i=0U;i<6U;++i)if(ide_read(i,&regs[i])!=0)return -1;
+        write_batch.count=0; /* A replacement command cancels a partial transfer. */
+        uint16_t regs[6]={0};
+        if(ide_read(5U,&regs[5])!=0)return -1;
         ata.drive=(uint8_t)(2U+((regs[5]>>4U)&1U));ata.command=(uint8_t)(regs[5]>>8U);
         ata.task_head=(uint8_t)regs[5];
         ata.lba_mode=(regs[5]&0x40U)!=0U;
+        if(ata.command==0x20U || ata.command==0x21U || ata.command==0x30U || ata.command==0x31U) {
+            if(ide_read(1U,&regs[1])!=0 || ide_read(2U,&regs[2])!=0)return -1;
+        } else if(ata.command==0x91U && ide_read(1U,&regs[1])!=0)return -1;
         ata.left=regs[1]&255U;if(ata.left==0U)ata.left=256U;
-        if(profile.running && (ata.command==0x20U || ata.command==0x21U)) {
-            profile_add(&profile.read_commands,1U);profile_add(&profile.requested_read_sectors,ata.left);
+        if(profile.running && (ata.command==0x20U || ata.command==0x21U || ata.command==0x30U || ata.command==0x31U)) {
             unsigned bin=0U,limit=1U;
             while(ata.left>limit && bin<8U) { ++bin;limit<<=1U; }
-            profile_add(&profile.read_command_hist[bin],1U);
+            if(ata.command>=0x30U) {
+                profile_add(&profile.write_commands,1U);profile_add(&profile.write_command_hist[bin],1U);
+            } else {
+                profile_add(&profile.read_commands,1U);profile_add(&profile.requested_read_sectors,ata.left);
+                profile_add(&profile.read_command_hist[bin],1U);
+            }
         }
-        if(profile.running && (ata.command==0x30U || ata.command==0x31U))profile_add(&profile.write_commands,1U);
         am_drive_t *const d=&drives[ata.drive];ata.active=false;ata.captured=false;
         if(d->file==NULL)return ata_status(0x5100U,4U);
         if(ata.command==0xecU) { identify(d);if(ata_data(false)!=0)return -1;return ata_status(0x5e00U,0U); }
@@ -530,7 +675,14 @@ static int ata_poll(void)
                 return ata_status(0x5100U,4U);
             ata.active=true;
             if(ide_write(0U,1U)!=0)return -1;
-        } else if(ata.command==0xe7U || ata.command==0x10U || ata.command==0x70U || ata.command==0xefU)
+        } else if(ata.command==0xe7U) {
+            if(profile.running)profile_add(&profile.flush_commands,1U);
+            if(d->wal!=NULL) {
+                const mt_sd_result_t flushed=iigs_hdd_journal_checkpoint(d->wal);
+                if(flushed.status!=MT_SD_OK)return sd_fail(flushed);
+            }
+            return ata_status(0x5400U,0U);
+        } else if(ata.command==0x10U || ata.command==0x70U || ata.command==0xefU)
             return ata_status(0x5400U,0U);
         else return ata_status(0x5100U,4U);
     }
@@ -544,6 +696,7 @@ static int ata_poll(void)
             if(disk_write(d,ata.lba)!=0)return -1;
         }
         if(d->pending)return -1;
+        if(((link->read32(link->context,MT_AMIGA_HOST_PORT)>>16U)&7U)==6U)return 0;
     } else {
         if(ata_read_sector(d,ata.lba)!=0)return -1;
         /* A guest reset can arrive while a synchronous SD batch is in
@@ -578,6 +731,9 @@ void amiga_content_service_init(mt_core_link_t *l,const char *media_root,mt_amig
     profile_invalidate(MT_AMIGA_PROFILE_LIFECYCLE);
     profile_native_capable=false;profile_native_faulted=false;
     link=l;progress=p;progress_context=context;memset(drives,0,sizeof(drives));memset(remembered,0,sizeof(remembered));
+    memset(hdf_wal,0,sizeof(hdf_wal));
+    write_batch.count=0;
+    memset(hdf_extents,0,sizeof(hdf_extents));
     root[0]='\0';rom_root[0]='\0';error[0]='\0';ready=false;faulted=false;paused=true;settings_invalid=false;bulk_failed=false;ata.active=false;
     pfs_handler_bytes=0U;
     mt_amiga_rtc_init(&rtc);cached_clock_valid=false;clock_now_ms=0U;
@@ -593,9 +749,10 @@ void amiga_content_service_init(mt_core_link_t *l,const char *media_root,mt_amig
     for(unsigned i=0U;i<MT_AMIGA_DRIVE_COUNT;++i) { drives[i].read_track=160U;drives[i].write_track=160U; }
     settings_load();
     preferred_cpu=config.cpu;
-    if(ap68040 && amiga_content_service_fast_ram_16_available())config.fast_mib=16U;
+    const unsigned z3_mib=ap68040 ? mt_amiga_z3_fast_mib(link):0U;
+    if(z3_mib!=0U)config.fast_mib=(uint16_t)z3_mib;
     preferred_fast_mib=config.fast_mib;
-    if(config.fast_mib==16U && !amiga_content_service_fast_ram_16_available())config.fast_mib=8U;
+    if(config.fast_mib>=16U && z3_mib==0U)config.fast_mib=8U;
     if(config.cpu==MT_AMIGA_CPU_68020_14 && !amiga_content_service_cpu14_available()) {
         config.cpu=MT_AMIGA_CPU_68020_TURBO;
         (void)snprintf(error,sizeof(error),"14 MHz unavailable on this core; using 28 MHz; preference retained");
@@ -665,15 +822,21 @@ void amiga_content_service_poll(void)
     if(timed)profile_span(&profile.fdd_ticks,&profile.fdd_max_ticks,fdd_end-began);
     const uint64_t sd_before=profile.sd_read_ticks,fifo_before=profile.fifo_ticks;
     profile_poll_before=fdd_end;
+    if(timed) { poll_journal_ticks=0U;poll_control_class=1U; }
     profile_ata=timed;
     if(floppy_result==0)(void)ata_poll();
     profile_ata=false;
     if(timed) {
         const uint64_t end=profile_now(),ata_ticks=end-fdd_end;
         const uint64_t sd_ticks=profile.sd_read_ticks-sd_before,fifo_ticks=profile.fifo_ticks-fifo_before;
-        if(sd_ticks>ata_ticks || fifo_ticks>ata_ticks-sd_ticks) {
+        if(sd_ticks>ata_ticks || fifo_ticks>ata_ticks-sd_ticks || poll_journal_ticks>ata_ticks-sd_ticks-fifo_ticks) {
             profile.running=false;profile.valid=false;profile.reason=MT_AMIGA_PROFILE_OVERFLOW;
-        } else profile_span(&profile.ata_other_ticks,&profile.ata_other_max_ticks,ata_ticks-sd_ticks-fifo_ticks);
+        } else {
+            const uint64_t other=ata_ticks-sd_ticks-fifo_ticks;
+            profile_span(&profile.ata_other_ticks,&profile.ata_other_max_ticks,other);
+            profile_span(&profile.ata_control_ticks,&profile.ata_control_max_ticks,other-poll_journal_ticks);
+            record_stage(&profile.ata_poll_control[poll_control_class],other-poll_journal_ticks,0U);
+        }
         profile_span(&profile.service_ticks,&profile.service_max_ticks,end-began);
         profile_service_end=end;profile_in_service=false;
     }
@@ -711,7 +874,13 @@ int amiga_content_service_prepare_reset(void)
             if(floppy_poll(&writing)!=0 || ata_poll()!=0) { (void)uio(1U,0U);return -1; }
             pending=ata.active || ((link->read32(link->context,MT_AMIGA_HOST_PORT)>>16U)&7U)!=0U;
             for(unsigned d=0U;d<MT_AMIGA_DRIVE_COUNT;++d)pending|=drives[d].pending;
-            if(!writing && !pending) { invalidate_read_cache();paused=true;return 0; }
+            if(!writing && !pending) {
+                for(unsigned unit=2U;unit<MT_AMIGA_DRIVE_COUNT;++unit)if(drives[unit].wal!=NULL) {
+                    const mt_sd_result_t saved=iigs_hdd_journal_checkpoint(drives[unit].wal);
+                    if(saved.status!=MT_SD_OK) { (void)uio(1U,0U);return sd_fail(saved); }
+                }
+                invalidate_read_cache();paused=true;return 0;
+            }
             if(uio(1U,0U)!=0)return -1;
         }
         if(progress!=NULL)progress(progress_context);
@@ -764,6 +933,46 @@ static int configure_hardfile(am_drive_t *d)
     return 0;
 }
 
+static int close_drive(am_drive_t *d)
+{
+    if(d->wal!=NULL) {
+        const mt_sd_result_t r=iigs_hdd_journal_close(d->wal);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        d->wal=NULL;
+    }
+    if(d->file!=NULL) {
+        const mt_sd_result_t r=mt_sd_file_close_retryable(d->file);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        d->file=NULL;
+    }
+    return 0;
+}
+
+static int recover_media(unsigned drive)
+{
+    am_drive_t *d=&drives[drive];
+    if(drive<2U || strlen(d->path)>MT_HDD_JOURNAL_MAX_PATH)return apply_journal(d);
+    mt_iigs_hdd_journal_t *wal=&hdf_wal[drive-2U];
+    mt_sd_info_t info;
+    const mt_sd_result_t old=mt_sd_file_stat(d->journal,&info);
+    const mt_sd_result_t temp=mt_sd_file_stat(d->recovery,&info);
+    if(old.status!=MT_SD_OK && !mt_sd_result_is_missing(old))return sd_fail(old);
+    if(temp.status!=MT_SD_OK && !mt_sd_result_is_missing(temp))return sd_fail(temp);
+    if(old.status==MT_SD_OK || temp.status==MT_SD_OK) {
+        /* There is no ordering between formats. Only replay the old record
+         * after proving the new journal has no outstanding writes. */
+        mt_sd_result_t r=amiga_hdd_journal_open(wal,d->file,d->path,d->size,false);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        r=iigs_hdd_journal_close(wal);
+        if(r.status!=MT_SD_OK)return sd_fail(r);
+        if(apply_journal(d)!=0)return -1;
+    }
+    const mt_sd_result_t r=amiga_hdd_journal_open(wal,d->file,d->path,d->size,d->writable);
+    if(r.status!=MT_SD_OK)return sd_fail(r);
+    d->wal=wal;
+    return 0;
+}
+
 int amiga_content_service_mount(unsigned drive,const char *name)
 {
     invalidate_read_cache();
@@ -783,12 +992,23 @@ int amiga_content_service_mount(unsigned drive,const char *name)
         (void)mt_sd_file_close(d->file);d->file=NULL;return fail("ADF must be 880 KiB; HDF must contain 512-byte sectors");
     }
     d->size=(uint64_t)bytes;
+    if(drive>=2U) {
+        r=mt_sd_file_map_fixed(d->file,hdf_cluster_maps[drive-2U],4098U);
+        if(r.status!=MT_SD_OK) { (void)close_drive(d);return sd_fail(r); }
+        hdf_extents[drive-2U]=(unsigned)r.size;
+    }
+    if(recover_media(drive)!=0) {
+        /* open can retain a handle on a failed close; keep it retriable. */
+        if(drive>=2U && (hdf_wal[drive-2U].opened || hdf_wal[drive-2U].file!=NULL))
+            d->wal=&hdf_wal[drive-2U];
+        if(close_drive(d)==0)d->pending=false;
+        return -1;
+    }
     memset(&d->hardfile,0,sizeof(d->hardfile));
     if(drive>=2U && configure_hardfile(d)!=0) {
-        (void)mt_sd_file_close(d->file);d->file=NULL;return -1;
+        (void)close_drive(d);return -1;
     }
     ata_default_geometry(d);
-    if(apply_journal(d)!=0)return -1;
     memcpy(d->name,name,strlen(name)+1U);memcpy(remembered[drive],d->name,AM_NAME);
     d->read_track=160U;d->write_track=160U;d->write_used=0U;
     if(settings_save()!=0 || drive_status()!=0 || ide_presence()!=0)return -1;
@@ -803,7 +1023,7 @@ int amiga_content_service_eject(unsigned drive)
     if(running && amiga_content_service_prepare_reset()!=0)return -1;
     am_drive_t *const d=&drives[drive];
     if(d->pending && apply_journal(d)!=0)return -1;
-    if(d->file!=NULL) { const mt_sd_result_t r=mt_sd_file_close(d->file);if(r.status!=MT_SD_OK)return sd_fail(r);d->file=NULL; }
+    if(close_drive(d)!=0)return -1;
     d->name[0]='\0';remembered[drive][0]='\0';
     if(settings_save()!=0 || drive_status()!=0 || ide_presence()!=0)return -1;
     return running ? amiga_content_service_resume_after_reset():0;
@@ -816,7 +1036,7 @@ int amiga_content_service_shutdown(void)
     ready=false;
     for(unsigned i=0U;i<MT_AMIGA_DRIVE_COUNT;++i) {
         if(drives[i].pending && apply_journal(&drives[i])!=0)return -1;
-        if(drives[i].file!=NULL) { const mt_sd_result_t r=mt_sd_file_close(drives[i].file);if(r.status!=MT_SD_OK)return sd_fail(r);drives[i].file=NULL; }
+        if(close_drive(&drives[i])!=0)return -1;
     }
     return 0;
 }
@@ -841,17 +1061,19 @@ int amiga_content_service_configure(const mt_amiga_config_t *candidate)
         return fail("56.75 MHz requires an updated AP68040 core");
     if(candidate->cpu==MT_AMIGA_CPU_68020_14 && !amiga_content_service_cpu14_available())
         return fail("14 MHz requires an updated Amiga core");
-    if(candidate->fast_mib==16U && !amiga_content_service_fast_ram_16_available()) {
-        (void)snprintf(error,sizeof(error),"16 MiB Fast RAM requires an updated AP68040 core");
+    const unsigned z3_mib=ap68040 ? mt_amiga_z3_fast_mib(link):0U;
+    if(candidate->fast_mib>=16U && candidate->fast_mib!=z3_mib) {
+        (void)snprintf(error,sizeof(error),"%u MiB Fast RAM unavailable on this core",(unsigned)candidate->fast_mib);
         return -1;
     }
-    if(amiga_content_service_fast_ram_16_available() && candidate->fast_mib!=16U) {
-        (void)snprintf(error,sizeof(error),"This AP68040 core uses 16 MiB Fast RAM");
+    if(z3_mib!=0U && candidate->fast_mib!=z3_mib) {
+        (void)snprintf(error,sizeof(error),"This AP68040 core uses %u MiB Fast RAM",z3_mib);
         return -1;
     }
     if(amiga_content_service_prepare_reset()!=0)return -1;
     const mt_amiga_config_t previous=config;
-    const uint8_t previous_cpu=preferred_cpu,previous_fast_mib=preferred_fast_mib;
+    const uint8_t previous_cpu=preferred_cpu;
+    const uint16_t previous_fast_mib=preferred_fast_mib;
     /* Other option changes retain an unavailable saved CPU preference. An
      * explicit reapply of the current CPU/profile accepts its actual speed. */
     if(candidate->cpu!=config.cpu || (candidate->ntsc==config.ntsc &&
@@ -930,5 +1152,7 @@ bool amiga_content_service_read_only(unsigned drive)
 const char *amiga_content_service_error(void) { return error; }
 bool amiga_content_service_ready(void) { return ready; }
 bool amiga_content_service_faulted(void) { return faulted; }
+unsigned amiga_content_service_mapped_extents(unsigned drive)
+{ return drive>=2U && drive<MT_AMIGA_DRIVE_COUNT && drives[drive].file ? hdf_extents[drive-2U]:0U; }
 void amiga_content_service_activity(unsigned drive,uint32_t *reads,uint32_t *writes)
 { if(reads!=NULL)*reads=drive<MT_AMIGA_DRIVE_COUNT ? drives[drive].reads:0U;if(writes!=NULL)*writes=drive<MT_AMIGA_DRIVE_COUNT ? drives[drive].writes:0U; }

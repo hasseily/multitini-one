@@ -17,7 +17,7 @@ import patch_sd_sync_profile as patch
 
 class PatchTest(unittest.TestCase):
     def test_exact_idempotent_transforms_reject_missing_or_stale_hooks(self):
-        for edits in (patch.fatfs_edits(), patch.sdps_edits(), patch.command_edits()):
+        for edits in (patch.fatfs_edits(), patch.sdps_edits(), patch.command_edits(), patch.card_edits(), patch.diskio_edits()):
             # Minimal source containing just the matched vendor contexts. The
             # --bsp run below also checks against the actual generated sources.
             source = "\n".join(old for old, new in edits)
@@ -85,7 +85,7 @@ def vendor_gate(bsp, compiler):
         sdps.mkdir(parents=True)
         shutil.copyfile(xilffs / "ff.c", ff)
         shutil.copyfile(xilffs / "diskio.c", ff.parent / "diskio.c")
-        for name in ("xsdps.c", "xsdps_host.c"):
+        for name in ("xsdps.c", "xsdps_host.c", "xsdps_card.c"):
             shutil.copyfile(bsp / "libsrc/sdps/src" / name, sdps / name)
         # Use the BSP's actual production FatFs configuration and headers.
         for name in ("ff.h", "ffconf.h", "xilffs.h", "xilffs_config.h", "diskio.h"):

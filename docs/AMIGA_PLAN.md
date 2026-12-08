@@ -138,13 +138,15 @@ speed** offers **28 MHz** (28.375 MHz), **56.75 MHz** and **85.125 MHz**.
 Changing speed flushes disks and restarts Amiga. The chipset and the CPU
 external bus run at 28.375 MHz at all three settings.
 
-On a capable 68040 image, Kickstart sees one **16 MiB Zorro III Fast RAM**
-bank backed by `0x26000000–0x26FFFFFF` in board DDR. Options displays the
-active capacity. Older settings automatically use the full bank and retain
-their disk mounts. Older FPGA images use their supported Zorro II capacity.
-ECS and ordinary AGA keep their 4 and 8 MiB selections.
+A946 exposes **16 MiB of Zorro III Fast RAM** at board DDR addresses
+`0x26000000–0x26FFFFFF`. The next 68040 image exposes one **256 MiB**
+Zorro III board backed by `0x30000000–0x3FFFFFFF`. Kickstart assigns the
+guest address through Autoconfig. The firmware detects each FPGA's capacity,
+keeps existing disk mounts and shows the active size in Options. ECS and
+ordinary AGA keep their 4 and 8 MiB selections. The 256 MiB configuration
+has passed simulation and awaits board validation.
 
-With 16 MiB selected, the bridge returns a registered 16-byte Fast RAM data
+In Zorro III Fast RAM, the bridge returns a registered 16-byte data
 cache line in one transaction. An aligned load can complete when the cache
 installs a clean line. Instruction fills and MOVE16 retain their four bus
 beats, beginning at the requested longword. Chipset accesses use native
@@ -152,7 +154,7 @@ transfers. After two sequential DDR lines, the
 memory controller can fetch one line ahead. Speculative reads use a separate
 buffer so chip writes can still use the shared cache. A chip miss that arrives
 during a speculative burst uses the normal native clock hold until DDR is
-available. In the 16 MiB bank, adjacent CPU stores can share a 64-bit DDR
+available. In this bank, adjacent CPU stores can share a 64-bit DDR
 write and MOVE16 uses one four-longword CPU bus burst. Writes remain
 write-through. The CPU may cache instructions in the canonical Kickstart
 windows at $E00000 and $F80000 when the ROM is mapped and the guest enables

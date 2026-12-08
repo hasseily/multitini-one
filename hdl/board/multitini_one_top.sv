@@ -49,8 +49,8 @@ module multitini_one_top #(
     inout  wire        a2fpga_nmi_n,
     inout  wire        a2fpga_reset_n,
     inout  wire        a2fpga_irq_n,
-    output logic       a2fpga_oe_n,
-    output logic       a2fpga_oe_n_aux,
+    input  wire        a2fpga_oe_n,
+    input  wire        a2fpga_oe_n_aux,
     output logic       a2fpga_dir_a,
     output logic       a2fpga_dir_d,
     inout  wire [15:0] a2fpga_a,
@@ -229,7 +229,7 @@ module multitini_one_top #(
     wire amiga_host_wr_select=ACTIVE_MACHINE==7 && reg_wr_addr==16'hd000;
     wire [31:0] amiga_host_status;
     wire amiga_features_rd_select=ACTIVE_MACHINE==7 && reg_rd_addr==16'hd004;
-    localparam [31:0] AMIGA_FEATURES={29'd0,AMIGA_AGA_PAL && AMIGA_AP68040,1'b1,AMIGA_AGA_PAL && AMIGA_AP68040};
+    localparam [31:0] AMIGA_FEATURES={28'd0,{2{AMIGA_AGA_PAL && AMIGA_AP68040}},1'b1,1'b0};
     wire amiga_block_rd_select=ACTIVE_MACHINE==7 && reg_rd_addr>=16'hd100 && reg_rd_addr<16'hd400;
     wire amiga_block_wr_select=ACTIVE_MACHINE==7 && reg_wr_addr>=16'hd100 && reg_wr_addr<16'hd400;
     wire [31:0] amiga_block_rdata;
@@ -2112,7 +2112,7 @@ module multitini_one_top #(
             wire [11:0] gs_video_y;
             wire amiga_frame_start,amiga_frame_alt,amiga_frame_weave;
             wire [1:0] amiga_frame_profile;
-            wire [24:0] amiga_memory_addr;
+            wire [28:0] amiga_memory_addr;
             wire gs_video_pal;
             assign c64_rom_loaded={2'd0,gs_rom_loaded};
             assign c64_prg_loaded=0,c64_cart_loaded=0,c64_cart_hardware_type=0,c64_prg_run_busy=0;
@@ -2798,8 +2798,10 @@ module multitini_one_top #(
     assign a2ctrl_dma_n   = 1'b1;
     assign a2ctrl_inh_n   = 1'b1;
     assign a2ctrl_reset_n = 1'b1;
-    assign a2fpga_oe_n    = 1'b1;
-    assign a2fpga_oe_n_aux = 1'b0;
+    // The resistor idle levels are opposite on ONE and ONE+. Input-only
+    // buffers have no output-enable transition at startup or on a core load.
+    (* DONT_TOUCH = "TRUE" *) IBUF slot_v18 (.I(a2fpga_oe_n), .O());
+    (* DONT_TOUCH = "TRUE" *) IBUF slot_y20 (.I(a2fpga_oe_n_aux), .O());
     assign a2fpga_dir_a   = 1'b0;
     assign a2fpga_dir_d   = 1'b0;
     assign a2fpga_a       = 16'hzzzz;

@@ -30,7 +30,7 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire [15:0] chip_rdata2,
     input wire [47:0] chip_rdata48,
     output wire cpu_req,
-    output wire [28:1] cpu_addr,
+    output wire [29:1] cpu_addr,
     output wire [15:0] cpu_wdata,
     output wire [1:0] cpu_state,
     output wire cpu_ub_n,cpu_lb_n,
@@ -148,7 +148,8 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     wire [3:0] cpu_cacr;
     wire [2:0] cachecfg;
     wire bootrom,ide_ena;
-    wire [15:0] fastchip_dout,classic_ide_rdata,fast_ide_rdata;
+    wire fastchip_pair_request,fastchip_pair_ready;
+    wire [15:0] fastchip_dout,fastchip_dout_next,classic_ide_rdata,fast_ide_rdata;
     wire [5:0] classic_ide_req,fast_ide_req;
     wire [5:0] classic_ide_monitor,fast_ide_monitor;
     wire fastchip_sel,fastchip_lds,fastchip_uds,fastchip_rnw,fastchip_lw;
@@ -205,7 +206,8 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         .chip_rw(cpu_chip_rw),.chip_dtack(cpu_chip_dtack),.chip_ipl(cpu_chip_ipl),
         .chip32_en(chip32_en),.chip_long(cpu_chip_long),
         .chip_din2(chip_cpu_din2),.chip_dout2(chipset_cpu_data2),
-        .fastchip_dout(fastchip_dout),.fastchip_sel(fastchip_sel),.fastchip_lds(fastchip_lds),.fastchip_uds(fastchip_uds),
+        .fastchip_dout(fastchip_dout),.fastchip_dout_next(fastchip_dout_next),
+        .fastchip_pair_request(fastchip_pair_request),.fastchip_pair_ready(fastchip_pair_ready),.fastchip_sel(fastchip_sel),.fastchip_lds(fastchip_lds),.fastchip_uds(fastchip_uds),
         .fastchip_rnw(fastchip_rnw),.fastchip_lw(fastchip_lw),.fastchip_selack(fastchip_selack),.fastchip_ready(fastchip_ready),
         .ramsel(cpu_ram_sel),.ramaddr(cpu_addr),.ramdin(cpu_wdata),
         .ramdout(cpu_rdata),.ramdout2(cpu_rdata),.ramready(native_cpu_ready),
@@ -227,7 +229,8 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     fastchip fastchip_i(
         .clk_sys(clk_chip),.reset(!cpu_reset_n || !cpu_reset_out),
         .sel(fastchip_sel),.sel_ack(fastchip_selack),.ready(fastchip_ready),
-        .addr({cpu_chip_addr,1'b0}),.din(cpu_chip_din),.dout(fastchip_dout),
+        .addr({cpu_chip_addr,1'b0}),.din(cpu_chip_din),.dout(fastchip_dout),.dout_next(fastchip_dout_next),
+        .pair_request(fastchip_pair_request),.pair_ready(fastchip_pair_ready),
         .lds(!fastchip_lds),.uds(!fastchip_uds),.rnw(fastchip_rnw),.longword(fastchip_lw),
         .ide_ena(ide_ena && ide_fast),.ide_irq(fast_ide_irq),.ide_req(fast_ide_req),.monitor(fast_ide_monitor),
         .ide_address(ide_address),.ide_write(ide_write && ide_fast),.ide_read(ide_read && ide_fast),

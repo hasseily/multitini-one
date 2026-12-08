@@ -16,7 +16,7 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire [7:0] load_data,load_kind,
     input wire load_valid,load_first,load_last,load_epoch,load_abort,load_abort_epoch,
     input wire [31:0] load_offset,load_total,output wire load_ready,
-    output wire [24:0] memory_addr,output wire memory_write,
+    output wire [28:0] memory_addr,output wire memory_write,
     output wire [63:0] memory_wdata,output wire [7:0] memory_wstrb,
     output wire memory_burst,memory_valid,memory_busy,input wire memory_ready,
     input wire [63:0] memory_rdata,input wire memory_rvalid,memory_fault,
@@ -37,7 +37,7 @@ module multitini_amiga_adapter #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     wire [47:0] chip_rdata48;
     wire chip_oe_n,chip_we_n,chip_ub_n,chip_lb_n,chip_long;
     wire cpu_req,cpu_ub_n,cpu_lb_n,cpu_long,cpu_ready,cpu_reset_n;
-    wire [28:1] cpu_addr;
+    wire [29:1] cpu_addr;
     wire [15:0] cpu_wdata,cpu_wdata2,cpu_rdata,cpu_rdata2;
     wire cpu_line,cpu_line_ready;
     wire [127:0] cpu_line_data;

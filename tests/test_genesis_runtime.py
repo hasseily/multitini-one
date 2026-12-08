@@ -25,6 +25,9 @@ FIXTURE = r'''
 #include "multitini_gameboy_interface.h"
 #include "multitini_vectrex_interface.h"
 #include "multitini_nes_interface.h"
+#include "multitini_amiga_interface.h"
+#include "multitini_spectrum_interface.h"
+#include "multitini_atari_xt_interface.h"
 #include "multitini_iigs_interface.h"
 #include "multitini_ui.h"
 #include "pl_loader.h"
@@ -34,6 +37,7 @@ FIXTURE = r'''
 static uint32_t current_core, control, status;
 static bool genesis_service_initialized, gameboy_service_initialized;
 static bool nes_service_initialized, iigs_service_initialized;
+static bool amiga_service_initialized;
 static bool c64_services_initialized, c64_core_reset_active;
 static bool c64_iec_initialized;
 static bool c64_uci_initialized, c64_title_initialized, usb_sd_modal;
@@ -91,6 +95,11 @@ static int gameboy_content_service_resume_after_reset(void) {assert(0); return -
 static int nes_content_service_prepare_reset(void) {assert(0); return -1;}
 static int nes_content_service_resume_after_reset(void) {assert(0); return -1;}
 static int iigs_content_service_prepare_reset(void) {assert(0); return -1;}
+static bool atari_xt_disk_quiesce(void) {assert(0); return false;}
+static int amiga_content_service_prepare_reset(void) {assert(0); return -1;}
+static int amiga_content_service_resume_after_reset(void) {assert(0); return -1;}
+static int amiga_content_service_shutdown(void) {assert(0); return -1;}
+static void amiga_display_guest_restarted(void) {assert(0);}
 static int iigs_content_service_resume_after_reset(void) {assert(0); return -1;}
 int genesis_content_service_prepare_reset(void) {++prepares; mark('P'); return prepare_fail ? -1:0;}
 int genesis_content_service_resume_after_reset(void) {++resumes; mark('R'); return resume_fail ? -1:0;}

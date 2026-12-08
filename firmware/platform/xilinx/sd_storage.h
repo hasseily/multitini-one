@@ -89,6 +89,35 @@ mt_sd_result_t mt_sd_storage_journal_replace(const char *path,
                                              const uint8_t *src,
                                              size_t size);
 #if MT_SD_SYNC_PROFILE
+#include "sd_bsp_profile.h"
+typedef enum {
+    MT_TRACE_PREPARE, MT_TRACE_APPEND, MT_TRACE_IMAGE_WRITE, MT_TRACE_IMAGE_SYNC,
+    MT_TRACE_HEADER, MT_TRACE_READ, MT_TRACE_SCOPE_COUNT
+} mt_sd_trace_scope_t;
+enum {
+    MT_TRACE_SEEK=MT_SD_BSP_EVENT_COUNT, MT_TRACE_FREAD, MT_TRACE_FWRITE,
+    MT_TRACE_FULL_SYNC, MT_TRACE_DATA_SYNC, MT_TRACE_PAYLOAD_CRC, MT_TRACE_PACK,
+    MT_TRACE_SEAL, MT_TRACE_PUBLISH, MT_TRACE_RUN_SCAN, MT_TRACE_HEADER_ENCODE, MT_TRACE_EVENT_COUNT
+};
+typedef struct { uint64_t ticks,calls,max_ticks,bytes; } mt_sd_trace_metric_t;
+typedef struct {
+    uint64_t ticks,start_offset;
+    uint32_t lba,sectors,drive;
+    mt_sd_trace_metric_t events[MT_TRACE_EVENT_COUNT];
+} mt_sd_trace_operation_t;
+typedef struct {
+    mt_sd_trace_metric_t scope[MT_TRACE_SCOPE_COUNT][MT_TRACE_EVENT_COUNT];
+    mt_sd_trace_operation_t worst_append,worst_checkpoint;
+    uint64_t timer_pair_min;
+    bool valid;
+} mt_sd_trace_t;
+void mt_sd_trace_start(uint64_t (*clock)(void));
+void mt_sd_trace_stop(void);
+const mt_sd_trace_t *mt_sd_trace_report(void);
+void mt_sd_trace_scope(mt_sd_trace_scope_t scope); /* SCOPE_COUNT ends the scope. */
+void mt_sd_trace_operation_start(unsigned drive,uint32_t lba,unsigned sectors,uint64_t start);
+void mt_sd_trace_operation_metric(unsigned event,uint64_t ticks,size_t bytes);
+void mt_sd_trace_operation_end(bool checkpoint,uint64_t ticks);
 typedef struct { uint64_t ticks, calls; } mt_sd_profile_sample_t;
 enum {
     MT_SD_SYNC_DIR_WRITE, MT_SD_SYNC_OTHER_WRITE, MT_SD_SYNC_DISK_READ,
@@ -184,6 +213,10 @@ mt_sd_result_t mt_sd_file_sync(mt_sd_file_t *file);
 /* SD CID, volume/creation timestamp tag and file start cluster. */
 bool mt_sd_file_identity(const mt_sd_file_t *file, uint8_t id[24]);
 mt_sd_result_t mt_sd_file_seek(mt_sd_file_t *file, int64_t offset, int origin);
+/* Map a fixed-size file for fast seeks. Caller owns the words until close.
+ * A fragmented file exceeding capacity keeps ordinary seeking (size=0).
+ * On success size is the number of mapped extents. */
+mt_sd_result_t mt_sd_file_map_fixed(mt_sd_file_t *file,uint32_t *words,unsigned capacity);
 int64_t mt_sd_file_tell(const mt_sd_file_t *file);
 int mt_sd_file_eof(const mt_sd_file_t *file); /* 0/1; -1 invalid handle */
 mt_sd_result_t mt_sd_file_close(mt_sd_file_t *file);

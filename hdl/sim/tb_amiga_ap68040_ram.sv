@@ -23,7 +23,7 @@ module tb_amiga_ap68040_ram;
     wire [15:0] wdata, wdata_low, rdata, rdata_low;
     wire [1:0] bus_state;
     wire uds_n, lds_n, wide, ready, busy, fault;
-    wire [24:0] memory_addr;
+    wire [28:0] memory_addr;
     wire [63:0] memory_wdata;
     wire [7:0] memory_wstrb, monitor;
     wire memory_write, memory_burst, memory_valid;
@@ -36,7 +36,7 @@ module tb_amiga_ap68040_ram;
     integer cpu_2x = 0;
     integer cpu_3x = 0;
     integer movem_read = 0;
-    integer fast16 = 0;
+    integer fast256 = 0;
     integer kick_test = 0;
     logic kick_mapped = 1;
     logic [7:0] rom_version = 1;
@@ -45,15 +45,15 @@ module tb_amiga_ap68040_ram;
     // MOVEQ #version,D3; DBRA D0,self; JMP (A4).
     wire [31:0] kick_word = address[4:2] == 0 ? {8'h76,rom_version,16'h51c8} :
                             address[4:2] == 1 ? 32'hfffe4ed4 : 32'h4e714e71;
-    wire high_ram = fast16 != 0 && address[31:24] == 8'h40;
-    wire [28:1] routed_address = high_ram ? {5'b01000,address[23:1]} : address[28:1];
-    wire [31:0] guest_base = fast16 != 0 ? 32'h40000000 : 0;
-    wire [24:0] physical_base = fast16 != 0 ? 25'h1000000 : 0;
+    wire high_ram = fast256 != 0 && address[31:28] == 4'h4;
+    wire [29:1] routed_address = high_ram ? {2'b10,address[27:1]} : {1'b0,address[28:1]};
+    wire [31:0] guest_base = fast256 != 0 ? 32'h40000000 : 0;
+    wire [28:0] physical_base = fast256 != 0 ? 29'h10000000 : 0;
 
     multitini_amiga_ap68040 dut (
         .clk(clk), .cpu_clk(cpu_3x ? clk_triple : cpu_2x ? clk_fast : clk),
         .cpu_bclk(cpu_3x ? triple_phase==0 : !cpu_2x || aligned), .reset_n(!reset),
-        .ipl_n(3'b111), .fast_top(8'ha0), .kick_mapped(kick_mapped), .fast16_enabled(fast16 != 0), .fast16_base(8'h40),
+        .ipl_n(3'b111), .fast_top(8'ha0), .kick_mapped(kick_mapped), .z3_fast_enabled(fast256 != 0), .z3_fast_base(4'h4),
         .wide_selected(1'b1), .fast_ram_selected(expect_burst != 0 && (high_ram ||
                           (address >= 32'h00200000 && address < 32'h00a00000))), .ready(kick_address || ready),
         .line_request(cpu_line), .line_ready(cpu_line_ready), .line_in(cpu_line_data),
@@ -88,7 +88,7 @@ module tb_amiga_ap68040_ram;
         if ($value$plusargs("cpu_2x=%d", cpu_2x) && cpu_2x > 1) $fatal(1, "Invalid CPU clock ratio");
         if ($value$plusargs("cpu_3x=%d", cpu_3x) && (cpu_3x > 1 || cpu_2x && cpu_3x)) $fatal(1, "Invalid CPU clock ratio");
         if ($value$plusargs("movem_read=%d", movem_read) && movem_read > 1) $fatal(1, "Invalid read mode");
-        if ($value$plusargs("fast16=%d", fast16) && fast16 > 1) $fatal(1, "Invalid Fast RAM bank");
+        if ($value$plusargs("fast256=%d", fast256) && fast256 > 1) $fatal(1, "Invalid Fast RAM bank");
         if ($value$plusargs("kick_test=%d", kick_test) && kick_test > 1) $fatal(1, "Invalid ROM test");
         repeat (10) @(negedge clk);
         reset = 0;
@@ -102,21 +102,21 @@ module tb_amiga_ap68040_ram;
         return 8'(pattern(byte_addr) >> ((3 - int'(byte_addr[1:0])) * 8));
     endfunction
 
-    function automatic [7:0] read_byte(input [24:0] byte_addr);
+    function automatic [7:0] read_byte(input [28:0] byte_addr);
         // SP=$00200000, PC=$00200000. The first KiB of Fast RAM holds the test.
         case (byte_addr)
             25'h000001, 25'h000005: return 8'h20;
             default: begin
                 if (byte_addr < 8) return 0;
-                if (byte_addr[24:10] == 15'h800) return rom[byte_addr[9:0]];
-                return pattern_byte({7'd0, byte_addr});
+                if (byte_addr[28:10] == 19'h800) return rom[byte_addr[9:0]];
+                return pattern_byte({3'd0, byte_addr});
             end
         endcase
     endfunction
 
     integer delay_left = 0, beat = 0, copied_bytes = 0, move16_bytes = 0;
     reg held_write, held_burst;
-    reg [24:0] held_addr;
+    reg [28:0] held_addr;
     always @(posedge clk) begin
         response_valid <= 0;
         if (memory_valid && !response_busy && !response_valid) begin
@@ -148,7 +148,7 @@ module tb_amiga_ap68040_ram;
                 response_valid <= 1;
                 if (!held_write)
                     for (int lane = 0; lane < 8; lane++)
-                        response_data[lane*8+:8] <= read_byte(25'(held_addr + beat*8 + lane));
+                        response_data[lane*8+:8] <= read_byte(29'(held_addr + beat*8 + lane));
                 if (!held_burst || beat == 3) response_busy <= 0;
                 else beat <= beat + 1;
             end
@@ -176,7 +176,7 @@ module tb_amiga_ap68040_ram;
             int line, word_index;
             line = int'(line_address[5:4]);
             word_index = (line + probe_beats[line]) % 4;
-            if (fast16 != 0) begin
+            if (fast256 != 0) begin
                 if (!dut.cpu.b_whole_line || !dut.cpu.b_done[0] || probe_beats[line] != 0 ||
                     dut.cpu.b_rbeat !== 2'(line))
                     $fatal(1, "Invalid whole-line completion for probe %0d", line);
@@ -251,14 +251,14 @@ module tb_amiga_ap68040_ram;
                 read_cycles = cycles - phase_cycle;
                 $display("Stream read: %0d bytes, %0d cycles, %0d DDR fills",
                          movem_read ? 261120 : STREAM_BYTES, read_cycles, phase_fills);
-                if (fast16 != 0 && movem_read != 0 && cpu_2x != 0 && latency == 8 && read_cycles > 296373)
+                if (fast256 != 0 && movem_read != 0 && cpu_2x != 0 && latency == 8 && read_cycles > 296373)
                     $fatal(1,"Modeled Zorro III read is below 25 MB/s");
             end
             if (phase == 2) begin
                 copy_cycles = cycles - phase_cycle;
                 $display("Stream copy: %0d bytes, %0d cycles, %0d DDR fills, %0d DDR writes",
                          STREAM_BYTES, copy_cycles, phase_fills, phase_writes);
-                if (fast16 != 0 && latency == 8 && phase_writes > STREAM_BYTES / 8 + 4)
+                if (fast256 != 0 && latency == 8 && phase_writes > STREAM_BYTES / 8 + 4)
                     $fatal(1, "Sequential Fast RAM stores did not combine into DDR beats");
             end
             phase++;
@@ -272,10 +272,10 @@ module tb_amiga_ap68040_ram;
                     $fatal(1, "Unexpected transfer count for line %0d: TS=%0d data=%0d",
                            line, probe_starts[line], probe_beats[line]);
             if (copied_bytes != STREAM_BYTES) $fatal(1, "Copied %0d bytes", copied_bytes);
-            if (move16_write_starts != (fast16 != 0 ? 1 : 4) || move16_bytes != 16)
+            if (move16_write_starts != (fast256 != 0 ? 1 : 4) || move16_bytes != 16)
                 $fatal(1, "Wrong MOVE16 write: TS=%0d bytes=%0d", move16_write_starts, move16_bytes);
-            $display("PASS AP68040 RAM, model DDR latency=%0d, AP burst=%0d, PCLK2x=%0d, Fast16=%0d",
-                     latency, expect_burst, cpu_2x, fast16);
+            $display("PASS AP68040 RAM, DDR latency=%0d, burst=%0d, PCLK multiplier=%0d, Zorro III 256 MiB=%0d",
+                     latency, expect_burst, cpu_3x ? 3 : cpu_2x ? 2 : 1, fast256);
             $finish;
         end
     end

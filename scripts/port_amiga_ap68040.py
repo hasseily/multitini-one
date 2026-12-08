@@ -54,8 +54,8 @@ def amiga_cache_ports(name, text):
     # address translation and before selecting a bus size.
     text = replace_once(text, "\tinput  logic        clk,",
                         "\tinput  logic [7:0]  amiga_fast_top,\n"
-                        "\tinput  logic        amiga_fast16_enabled,\n"
-                        "\tinput  logic [7:0]  amiga_fast16_base,\n\tinput  logic        clk,")
+                        "\tinput  logic        amiga_z3_fast_enabled,\n"
+                        "\tinput  logic [3:0]  amiga_z3_fast_base,\n\tinput  logic        clk,")
     if name != "ap68040_dmu.sv":
         text = replace_once(text, "\tinput  logic [7:0]  amiga_fast_top,",
                             "\tinput  logic        amiga_kick_mapped,\n\tinput  logic [7:0]  amiga_fast_top,")
@@ -63,8 +63,8 @@ def amiga_cache_ports(name, text):
         for instance in ("dmu", "fetch"):
             text = replace_once(text, f" {instance} (",
                                 f" {instance} (\n\t.amiga_fast_top(amiga_fast_top),"
-                                "\n\t.amiga_fast16_enabled(amiga_fast16_enabled),"
-                                "\n\t.amiga_fast16_base(amiga_fast16_base),")
+                                "\n\t.amiga_z3_fast_enabled(amiga_z3_fast_enabled),"
+                                "\n\t.amiga_z3_fast_base(amiga_z3_fast_base),")
         text = replace_once(text, " fetch (", " fetch (\n\t.amiga_kick_mapped(amiga_kick_mapped),")
     elif name == "ap68040_dmu.sv":
         # A translated, aligned longword store with no resident line has
@@ -85,7 +85,7 @@ def amiga_cache_ports(name, text):
                     e_ret <= E_W_DONE; e_st <= E_BUS;
                 end else e_st <= E_W_START;
             end""")
-        text = replace_once(text, "\ttg = x.pa[31:10];", """	if (!(amiga_fast16_enabled && x.pa[31:24] == amiga_fast16_base) &&
+        text = replace_once(text, "\ttg = x.pa[31:10];", """	if (!(amiga_z3_fast_enabled && x.pa[31:28] == amiga_z3_fast_base) &&
 	    (x.pa[31:24] != 0 || x.pa[23:16] < 8'h20 || x.pa[23:16] >= amiga_fast_top))
 		x.cm = 2'b11;
 	tg = x.pa[31:10];""")
@@ -93,7 +93,7 @@ def amiga_cache_ports(name, text):
         text = replace_once(text, "\tx_cach = x_ok && ic_en && !x_cm[1];",
                             """	if (!(kick_cache_ready && amiga_kick_mapped &&
 	      (x_pa[31:19] == 13'h01f || x_pa[31:19] == 13'h01c)) &&
-	    !(amiga_fast16_enabled && x_pa[31:24] == amiga_fast16_base) &&
+	    !(amiga_z3_fast_enabled && x_pa[31:28] == amiga_z3_fast_base) &&
 	    (x_pa[31:24] != 0 || x_pa[23:16] < 8'h20 || x_pa[23:16] >= amiga_fast_top))
 		x_cm = 2'b11;
 	x_cach = x_ok && ic_en && !x_cm[1];""")
@@ -155,12 +155,12 @@ wire  [127:0] cur_wd""")
     input  logic [7:0]  amiga_fast_top,""")
     # Leave all the existing eligibility checks for cacheable, non-split,
     # non-locked data reads intact. Start replacement one state earlier for
-    # a translated Fast16 miss with no pending older store to that line.
+    # a translated Zorro III miss with no pending older store to that line.
     text = replace_once(text, "wire [31:0] fast_data =", """wire aligned_load = m2.r.mem == M_LD &&
     (m2.r.msz == SZ_B || (m2.r.msz == SZ_W && !m2.r.a[0]) ||
      (m2.r.msz == SZ_L && m2.r.a[1:0] == 0));
 wire [31:0] fast_data =""")
-    text = replace_once(text, "if (m2.sfast) begin", """if (amiga_fast16_enabled && m2.x.pa[31:24] == amiga_fast16_base &&
+    text = replace_once(text, "if (m2.sfast) begin", """if (amiga_z3_fast_enabled && m2.x.pa[31:28] == amiga_z3_fast_base &&
                 aligned_load &&
                 m2.x.ok && !m2.x.flt && !m2.x.hit && !m2.x.cm[1] &&
                 dc_look && dc_en && !m2.r.noalloc && !m2.r.lock && !m2.r.ack &&
@@ -181,7 +181,7 @@ wire [31:0] fast_data =""")
                     end
                     if (b_rbeat == bo_pa[3:2]) bo_rd <= b_rdata;""")
     return replace_once(text, "else if (pv_v) e_st <= E_PUSHV_B;", """else if (pv_v) e_st <= E_PUSHV_B;
-            else if (amiga_fast16_enabled && e_x.pa[31:24] == amiga_fast16_base &&
+            else if (amiga_z3_fast_enabled && e_x.pa[31:28] == amiga_z3_fast_base &&
                      aligned_load &&
                      !m2.split && e_sret == E_S_XL && !e_kill && !pbe_r) begin
                 // The critical word is already registered. Install the line

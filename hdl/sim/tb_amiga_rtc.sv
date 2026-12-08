@@ -14,7 +14,7 @@ module tb_amiga_rtc #(parameter integer CPU_MODE=0);
     wire [47:0] chip_rdata48;
     wire chip_oe_n,chip_we_n,chip_ub_n,chip_lb_n,chip_long;
     wire cpu_req,cpu_ub_n,cpu_lb_n,cpu_long,cpu_ready,cpu_reset_n;
-    wire [28:1] cpu_addr;
+    wire [29:1] cpu_addr;
     wire [15:0] cpu_wdata,cpu_wdata2,cpu_rdata,cpu_rdata2;
     wire [1:0] cpu_state;
     reg io_uio=0,io_strobe=0;reg [15:0] io_din=0;

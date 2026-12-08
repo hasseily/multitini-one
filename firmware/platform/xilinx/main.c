@@ -3496,7 +3496,6 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.amiga_ap68040=amiga_content_service_ap68040();
         state.amiga_ap68040_2x_available=amiga_content_service_ap68040_2x_available();
         state.amiga_ap68040_3x_available=amiga_content_service_ap68040_3x_available();
-        state.amiga_fast_ram_16_available=amiga_content_service_fast_ram_16_available();
         state.amiga_cpu14_available=amiga_content_service_cpu14_available();
         state.amiga_cpu14_fallback=amiga_content_service_cpu14_fallback();
         state.amiga_fast_ide_available=amiga_content_service_fast_ide_available();
@@ -4088,6 +4087,13 @@ static int supervisor_quiesce(void *context)
     set_audio(true, (control & MT_CONTROL_AUDIO_TEST_ENABLE) != 0U);
     usb_hid_service_set_core_ready(false);
     return 0;
+}
+
+static int supervisor_preflight(void *context, const mt_core_selection_t *selection)
+{
+    (void)context;
+    return (int)mt_pl_check_selection(selection->directory,
+        &selection->package.variants[selection->variant_index]);
 }
 
 static int supervisor_load(void *context,
@@ -4830,6 +4836,8 @@ static void print_amiga_media_status(void)
     for(unsigned d=0U;d<MT_AMIGA_DRIVE_COUNT;++d) {
         uint32_t reads,writes;amiga_content_service_activity(d,&reads,&writes);
         const char *name=amiga_content_service_name(d);
+        if(d>=2U && name!=NULL)
+            xil_printf("[Amiga] HDF%u mapped_extents=%u\r\n",d-2U,amiga_content_service_mapped_extents(d));
         xil_printf("[Amiga] drive%u: %s reads=%u writes=%u\r\n",d,name!=NULL ? name:"ejected",(unsigned)reads,(unsigned)writes);
     }
 }
@@ -5088,6 +5096,48 @@ static void amiga_profile_metric(const char *name,uint64_t ticks,uint64_t count,
         profile_decimal(c,count),profile_decimal(d,bytes),
         profile_decimal(e,profile_microseconds(maximum)));
 }
+#if MT_SD_SYNC_PROFILE
+static void amiga_print_trace_rows(const char *scope,const mt_sd_trace_metric_t *rows)
+{
+    static const char *const names[MT_TRACE_EVENT_COUNT]={
+        [MT_SD_BSP_DISK_READ]="disk_read",[MT_SD_BSP_DIR_WRITE]="directory_write",
+        [MT_SD_BSP_OTHER_WRITE]="disk_write",[MT_SD_BSP_CTRL_SYNC]="ctrl_sync",
+        [MT_SD_BSP_READ_WAIT]="read_transfer_wait",[MT_SD_BSP_WRITE_WAIT]="write_transfer_busy_wait",
+        [MT_SD_BSP_COMMAND_WAIT]="command_response_wait",[MT_SD_BSP_DMA_SETUP]="dma_cache_setup",
+        [MT_SD_BSP_CMD_SETUP]="command_setup",[MT_SD_BSP_CMD_SEND]="command_issue",
+        [MT_SD_BSP_CARD_STATUS]="cmd13_status",[MT_SD_BSP_CARD_RETRY_DELAY]="card_retry_sleep",
+        [MT_SD_BSP_CACHE_CHECK]="card_cache_probe",[MT_TRACE_SEEK]="fatfs_seek",
+        [MT_TRACE_FREAD]="fatfs_read",[MT_TRACE_FWRITE]="fatfs_write",
+        [MT_TRACE_FULL_SYNC]="fatfs_full_sync",[MT_TRACE_DATA_SYNC]="fatfs_data_sync",
+        [MT_TRACE_PAYLOAD_CRC]="payload_crc",[MT_TRACE_PACK]="pack",[MT_TRACE_SEAL]="seal_crc",
+        [MT_TRACE_PUBLISH]="ram_publish",[MT_TRACE_RUN_SCAN]="run_scan",[MT_TRACE_HEADER_ENCODE]="header_encode"};
+    for(unsigned i=0;i<MT_TRACE_EVENT_COUNT;++i) {
+        if(!rows[i].calls)continue;
+        char name[80];
+        (void)snprintf(name,sizeof(name),"%s.%s",scope,names[i]);
+        amiga_profile_metric(name,rows[i].ticks,rows[i].calls,rows[i].bytes,rows[i].max_ticks);
+    }
+}
+static void amiga_print_storage_trace(void)
+{
+    const mt_sd_trace_t *trace=mt_sd_trace_report();
+    const char *const scopes[MT_TRACE_SCOPE_COUNT]={"prepare","append","image_write","image_sync","header","read"};
+    char timer[21];
+    xil_printf("[Amiga IDE detail] valid=%u timer_pair_min_ticks=%s; FatFs contains disk I/O, which contains controller events; CMD13 contains its own command events. Zero calls omitted.\r\n",
+        trace->valid?1U:0U,profile_decimal(timer,trace->timer_pair_min));
+    for(unsigned i=0;i<MT_TRACE_SCOPE_COUNT;++i)amiga_print_trace_rows(scopes[i],trace->scope[i]);
+    for(unsigned i=0;i<2;++i) {
+        const mt_sd_trace_operation_t *op=i ? &trace->worst_checkpoint:&trace->worst_append;
+        if(!op->ticks)continue;
+        const char *name=i ? "worst_checkpoint":"worst_append";
+        char elapsed[21],offset[21];
+        xil_printf("[Amiga IDE detail] %s drive=%u first_hdf_lba=%u sectors=%u start_us=%s elapsed_us=%s\r\n",
+            name,(unsigned)op->drive,(unsigned)op->lba,(unsigned)op->sectors,
+            profile_decimal(offset,profile_microseconds(op->start_offset)),profile_decimal(elapsed,profile_microseconds(op->ticks)));
+        amiga_print_trace_rows(name,op->events);
+    }
+}
+#endif
 static uint64_t amiga_profile_native_microseconds(uint64_t cycles,uint32_t hz)
 {
     if(hz==0U)return 0U;
@@ -5152,6 +5202,7 @@ static bool amiga_ide_profile_command(const char *line)
             set_supervisor_warning("IDE profile requires a ready Amiga with menu/reset/storage/display idle");return true;
         }
         xil_printf("[Amiga IDE profile] starting after this message; run disk test, then stop/status; no guest reset or media changes\r\n");
+        amiga_content_service_profile_frequency(COUNTS_PER_SECOND);
         if(amiga_content_service_profile_start(profile_timer_ticks,NULL)!=0)
             set_supervisor_warning("IDE profile could not start");
         return true;
@@ -5169,7 +5220,20 @@ static bool amiga_ide_profile_command(const char *line)
     xil_printf("[Amiga IDE profile] exclusive service stages follow; service_inclusive also includes instrumentation overhead\r\n");
     amiga_profile_metric("SD_read",p.sd_read_ticks,p.sd_read_calls,p.read_bytes,p.sd_read_max_ticks);
     amiga_profile_metric("FIFO",p.fifo_ticks,p.fifo_calls,p.fifo_bytes,p.fifo_max_ticks);
-    amiga_profile_metric("ATA_other",p.ata_other_ticks,p.polls,0U,p.ata_other_max_ticks);
+    amiga_profile_metric("ATA_control",p.ata_control_ticks,p.polls,0U,p.ata_control_max_ticks);
+    static const char *const stage_names[MT_HDD_STAGE_COUNT]={
+        [MT_HDD_PREPARE]="journal_prepare", [MT_HDD_APPEND]="journal_append",
+        [MT_HDD_CHECKPOINT]="HDF_checkpoint", [MT_HDD_IMAGE_WRITE]="checkpoint_image_write",
+        [MT_HDD_IMAGE_SYNC]="checkpoint_image_sync", [MT_HDD_HEADER_SYNC]="checkpoint_header_sync",
+        [MT_HDD_PAYLOAD_CRC]="append_payload_crc",[MT_HDD_RECORD_PACK]="append_record_pack",
+        [MT_HDD_RECORD_SEAL]="append_record_seal_crc",[MT_HDD_APPEND_IO]="append_storage",
+        [MT_HDD_RAM_PUBLISH]="append_ram_publish",[MT_HDD_RUN_SCAN]="checkpoint_run_scan",
+        [MT_HDD_HEADER_ENCODE]="checkpoint_header_encode",[MT_HDD_HEADER_IO]="checkpoint_header_io"};
+    for(unsigned i=0;i<MT_HDD_STAGE_COUNT;++i) {
+        const mt_amiga_profile_stage_t *stage=&p.journal[i];
+        amiga_profile_metric(stage_names[i],stage->ticks,stage->calls,stage->bytes,stage->max_ticks);
+    }
+    amiga_profile_metric("legacy_journal",p.legacy_journal.ticks,p.legacy_journal.calls,p.legacy_journal.bytes,p.legacy_journal.max_ticks);
     amiga_profile_metric("FDD_poll",p.fdd_ticks,p.polls,0U,p.fdd_max_ticks);
     amiga_profile_metric("idle_ATA_polls",0U,p.idle_ata_polls,0U,0U);
     amiga_profile_metric("REQ4",0U,p.req4,0U,0U);
@@ -5177,15 +5241,42 @@ static bool amiga_ide_profile_command(const char *line)
     amiga_profile_metric("REQ6",0U,p.req6,0U,0U);
     amiga_profile_metric("read_commands",0U,p.read_commands,0U,0U);
     amiga_profile_metric("write_commands",0U,p.write_commands,0U,0U);
+    amiga_profile_metric("flush_commands",0U,p.flush_commands,0U,0U);
+    const struct { const char *name;const mt_amiga_profile_stage_t *stage; } control_detail[]={
+        {"taskfile_read",&p.taskfile_read},{"taskfile_write",&p.taskfile_write},{"journal_overlay_lookup",&p.read_overlay},
+        {"read_cache_copy",&p.read_cache_copy},{"retain_guest_sector",&p.retain_write}};
+    for(unsigned i=0;i<sizeof control_detail/sizeof control_detail[0];++i) {
+        const mt_amiga_profile_stage_t *s=control_detail[i].stage;
+        amiga_profile_metric(control_detail[i].name,s->ticks,s->calls,s->bytes,s->max_ticks);
+    }
+    amiga_profile_metric("read_ahead_hits",0,p.read_cache_hits,0,0);
+    amiga_profile_metric("pending_journal_read_hits",0,p.overlay_hits,0,0);
+    const char *const limits[]={"lt1","1..5","5..20","20..100","100..250","ge250"};
+    for(unsigned i=0;i<6U;++i) {
+        char a[21],c[21];
+        xil_printf("[Amiga IDE detail] latency_ms=%s append=%s checkpoint=%s\r\n",limits[i],
+            profile_decimal(a,p.append_latency[i]),profile_decimal(c,p.checkpoint_latency[i]));
+    }
+    const char *const controls[]={"control_idle","control_command_or_reset","control_data_request"};
+    for(unsigned i=0;i<3U;++i) {
+        const mt_amiga_profile_stage_t *s=&p.ata_poll_control[i];
+        amiga_profile_metric(controls[i],s->ticks,s->calls,0U,s->max_ticks);
+    }
+    for(unsigned i=0;i<2U;++i) {
+        const mt_amiga_profile_stage_t *s=&p.fifo_direction[i];
+        amiga_profile_metric(i ? "FIFO_guest_write":"FIFO_to_guest",s->ticks,s->calls,s->bytes,s->max_ticks);
+    }
     amiga_profile_metric("requested_read_sectors",0U,p.requested_read_sectors,0U,0U);
     amiga_profile_metric("successful_read_sectors",0U,p.read_sectors,0U,0U);
     amiga_profile_metric("sequential_reads",0U,p.sequential_reads,0U,0U);
     amiga_profile_metric("nonsequential_reads",0U,p.nonsequential_reads,0U,0U);
-    xil_printf("[Amiga IDE profile] ATA_other includes command/control and any write-journal work; only SD reads are split out\r\n");
+    amiga_profile_metric("ATA_other",p.ata_other_ticks,p.polls,0U,p.ata_other_max_ticks);
+    xil_printf("[Amiga IDE profile] ATA_other = ATA_control + journal_prepare + journal_append + HDF_checkpoint + legacy_journal. checkpoint_* detail is inside HDF_checkpoint.\r\n");
     static const char *const bins[]={"1","2","3..4","5..8","9..16","17..32","33..64","65..128","129..256"};
     for(unsigned i=0U;i<9U;++i) {
         char value[21];xil_printf("[Amiga IDE profile] command_sectors=%s count=%s\r\n",
             bins[i],profile_decimal(value,p.read_command_hist[i]));
+        xil_printf("[Amiga IDE profile] write_command_sectors=%s count=%s\r\n",bins[i],profile_decimal(value,p.write_command_hist[i]));
     }
     amiga_profile_metric("DRQ_to_REQ_combined_NON_ADDITIVE",p.drq_to_request_ticks,p.drq_intervals,0U,p.max_drq_to_request_ticks);
     xil_printf("[Amiga IDE profile] DRQ gap overlaps other totals: guest work + CDC visibility + ARM polling; not pure guest PIO time\r\n");
@@ -5193,6 +5284,9 @@ static bool amiga_ide_profile_command(const char *line)
     amiga_profile_metric("poll_unbracketed_intervals",0U,p.poll_unbracketed_intervals,0U,0U);
     xil_printf("[Amiga IDE profile] bracketed polling tail lies in [0,upper]; no-zero intervals are unbracketed, not zero delay; native assertion/CDC excluded; NON_ADDITIVE\r\n");
     amiga_profile_native_report(&p);
+#if MT_SD_SYNC_PROFILE
+    amiga_print_storage_trace();
+#endif
     return true;
 }
 static bool amiga_ide_bench_command(const char *line)
@@ -6362,6 +6456,10 @@ static void handle_menu_action(mt_menu_action_t action)
                      : mt_supervisor_switch(&supervisor, &selection);
         if (result == MT_SUPERVISOR_INCOMPATIBLE_ABI) {
             set_supervisor_error("Update core package for the smaller text interface");
+            return;
+        }
+        if (result == MT_SUPERVISOR_PREFLIGHT_FAILED) {
+            set_supervisor_error(mt_pl_load_status_name((mt_pl_load_status_t)supervisor.last_backend_error));
             return;
         }
         if (result == MT_SUPERVISOR_OK) {
@@ -7690,7 +7788,7 @@ static void initialize_supervisor_menu(void)
 {
     const mt_supervisor_ops_t ops = {
         supervisor_quiesce, supervisor_load, supervisor_probe,
-        supervisor_activate, supervisor_recover
+        supervisor_activate, supervisor_recover, supervisor_preflight
     };
     const uint32_t current_core = shell_read(MT_REG_CORE_ID);
     mt_settings_result_t load_result;
@@ -7755,6 +7853,8 @@ static void initialize_supervisor_menu(void)
                 mt_supervisor_switch(&supervisor, &startup_auto_selection);
             if (switch_result == MT_SUPERVISOR_INCOMPATIBLE_ABI) {
                 set_supervisor_error("Autoboot needs an updated core package");
+            } else if (switch_result == MT_SUPERVISOR_PREFLIGHT_FAILED) {
+                set_supervisor_error(mt_pl_load_status_name((mt_pl_load_status_t)supervisor.last_backend_error));
             } else if (switch_result != MT_SUPERVISOR_OK) {
                 set_supervisor_error(
                     supervisor.recovered ?
@@ -8009,6 +8109,7 @@ int main(void)
     xil_printf("\r\nMultitini One firmware " MT_FIRMWARE_VERSION " build=%08x\r\n",
                (unsigned int)MT_FIRMWARE_BUILD_ID);
     xil_printf(MB_MULTITINI_MARKER "\r\n");
+    xil_printf(MT_BOARD_COMPAT_MARKER " straps=%u\r\n", mt_pl_detect_board());
     Xil_SetTlbAttributes(MT_SHELL_BASE_ADDRESS, DEVICE_MEMORY);
     /* CPU1 is still stopped. No cacheable alias may survive REU DMA writes.
      * Normal memory permits the unaligned first/last bytes of raw .reu loads. */

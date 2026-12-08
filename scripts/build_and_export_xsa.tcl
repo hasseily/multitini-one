@@ -275,6 +275,8 @@ launch_runs impl_1 -to_step write_bitstream -jobs $jobs
 wait_on_run impl_1
 require_complete_run impl_1
 open_run impl_1
+source [file join $script_dir check_standalone_slot.tcl]
+check_standalone_slot $report_dir
 
 if {$atari_320xe} {
     require_atari_320xe_ram implementation

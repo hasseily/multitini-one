@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STAMP = ".multitini-sd-sync-profile"
-DESCRIPTION = "sd-sync-profile=1\n"
+DESCRIPTION = "sd-sync-profile=2\n"
 MARKER = "/* Multitini SD sync diagnostic v1 */"
 DATA_STAMP = ".multitini-fatfs-data-sync"
 DATA_DESCRIPTION = "fatfs-data-sync=1\n"
@@ -68,11 +68,32 @@ def command_edits():
               "\t\tMask |= XSDPS_INTR_BRR_MASK;\n\t}\n\n\t")
     poll = ("Status = Xil_WaitForEvents(InstancePtr->Config.BaseAddress + XSDPS_NORM_INTR_STS_OFFSET,\n"
             "\t\t\t\t   Mask, Mask, Timeout, &StatusReg);")
-    return [
+    edits = [
         (include, include + "\n" + hooks("sdps_command") + "\n"),
         (prefix + poll, prefix + "mt_profile_event(MT_SD_BSP_COMMAND_WAIT, 1, BlkCnt);\n\t" + poll +
          "\n\tmt_profile_event(MT_SD_BSP_COMMAND_WAIT, 0, BlkCnt);")
     ]
+    for call, event in (("XSdPs_SetupCmd(InstancePtr, Arg, BlkCnt)", "CMD_SETUP"),
+                        ("XSdPs_SendCmd(InstancePtr, Cmd)", "CMD_SEND")):
+        line = f"Status = {call};"
+        edits.append((line, f"mt_profile_event(MT_SD_BSP_{event}, 1, BlkCnt);\n\t" + line +
+                      f"\n\tmt_profile_event(MT_SD_BSP_{event}, 0, BlkCnt);"))
+    return edits
+
+
+def card_edits():
+    include = '#include "xsdps_core.h"\n'
+    edits = [(include, include + "\n" + hooks("sdps_dma") + "\n")]
+    for direction in ("Read", "Write"):
+        call = f"XSdPs_Setup{direction}Dma(InstancePtr, (u16)BlkCnt, (u16)InstancePtr->BlkSize, Buff);"
+        edits.append((call, "mt_profile_event(MT_SD_BSP_DMA_SETUP, 1, BlkCnt);\n\t\t" + call +
+                      "\n\t\tmt_profile_event(MT_SD_BSP_DMA_SETUP, 0, BlkCnt);"))
+    return edits
+
+
+def diskio_edits():
+    include = '#include "diskio.h"'
+    return [(include, include + "\n" + hooks("diskio"))]
 
 
 def patched(source, edits):
@@ -90,7 +111,9 @@ def patched(source, edits):
 def apply(bsp):
     paths = [(bsp / "libsrc/xilffs/src/ff.c", fatfs_edits()),
              (bsp / "libsrc/sdps/src/xsdps.c", sdps_edits()),
-             (bsp / "libsrc/sdps/src/xsdps_host.c", command_edits())]
+             (bsp / "libsrc/sdps/src/xsdps_host.c", command_edits()),
+             (bsp / "libsrc/sdps/src/xsdps_card.c", card_edits()),
+             (bsp / "libsrc/xilffs/src/diskio.c", diskio_edits())]
     changes = []
     for path, edits in paths:
         source = path.read_text(encoding="utf-8")

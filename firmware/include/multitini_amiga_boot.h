@@ -22,6 +22,7 @@ mt_link_result_t mt_amiga_diag_read(mt_core_link_t *,uint16_t sequence,
  * must not replay this sector or fall back to the word transport. */
 mt_link_result_t mt_amiga_bulk_transfer(mt_core_link_t *,bool capture,
     uint8_t sector[MT_AMIGA_SECTOR_BYTES],uint32_t polls,bool *submitted);
+unsigned mt_amiga_z3_fast_mib(const mt_core_link_t *);
 bool mt_amiga_fast_ram_16_available(const mt_core_link_t *);
 bool mt_amiga_ap68040_3x_available(const mt_core_link_t *);
 mt_link_result_t mt_amiga_stage(mt_core_link_t *,const mt_amiga_config_t *,bool aga_pal,const uint8_t *rom,

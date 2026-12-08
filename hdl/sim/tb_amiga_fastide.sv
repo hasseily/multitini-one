@@ -4,8 +4,11 @@
 // Only the reset timer is shortened. The native bus, clock gate and coherent
 // production memory adapter are unmodified. The DDR responder adds variable
 // latency so the CPU has to survive real timeline holds.
-module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0);
-    reg clk=0;always #17.62 clk=~clk;
+module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0, AP040=0, SPLIT_READS=0);
+    reg clk=1,clk56=1,clk85=1;
+    always #17.622 clk<=!clk;
+    always #8.811 clk56<=!clk56;
+    always #5.874 clk85<=!clk85;
     reg reset=1,guest_reset=1;
     wire chip_clk,chip_tick,c1,c3,en7,en7n,run_enable;
     wire memory_run;reg injected_hold=0;assign run_enable=memory_run && !injected_hold;
@@ -14,7 +17,7 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
     wire [47:0] chip_rdata48;
     wire chip_oe_n,chip_we_n,chip_ub_n,chip_lb_n,chip_long;
     wire cpu_req,cpu_ub_n,cpu_lb_n,cpu_long,cpu_ready,cpu_reset_n;
-    wire [28:1] cpu_addr;
+    wire [29:1] cpu_addr;
     wire [15:0] cpu_wdata,cpu_wdata2,cpu_rdata,cpu_rdata2;
     wire [1:0] cpu_state;
     reg io_uio=0,io_strobe=0;reg [15:0] io_din=0;
@@ -77,20 +80,23 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
         $display("TG consume addr=%h state=%b din=%h chipaddr=%h chipdata=%h ready=%b",dut.cpu.cpu_addr,cpu_state,dut.cpu.cpu_din,{chip_addr,1'b0},chip_rdata,dut.cpu.chipready);
     end
 
-    multitini_amiga_machine dut(
-        .clk_service28(clk),.reset(reset),.guest_reset(guest_reset),.run_enable(run_enable),
+    wire cpu_line,cpu_line_ready;wire [127:0] cpu_line_data;
+    multitini_amiga_machine #(.AGA_PAL(AP040),.USE_AP68040(AP040)) dut(
+        .clk_service28(clk),.clk_service56(clk56),.clk_service85(clk85),
+        .cpu_double_speed(1'b0),.cpu_triple_speed(AP040),.reset(reset),.guest_reset(guest_reset),.run_enable(run_enable),
         .clk_chip(chip_clk),.chip_tick(chip_tick),.chip_c1(c1),.chip_c3(c3),.chip_clk7_en(en7),.chip_clk7n_en(en7n),
         .chip_addr(chip_addr),.chip_wdata(chip_wdata),.chip_wdata2(chip_wdata2),
         .chip_oe_n(chip_oe_n),.chip_we_n(chip_we_n),.chip_ub_n(chip_ub_n),.chip_lb_n(chip_lb_n),.chip_long(chip_long),
         .chip_rdata(chip_rdata),.chip_rdata2(chip_rdata2),.chip_rdata48(chip_rdata48),
         .cpu_req(cpu_req),.cpu_addr(cpu_addr),.cpu_wdata(cpu_wdata),.cpu_wdata2(cpu_wdata2),
         .cpu_state(cpu_state),.cpu_ub_n(cpu_ub_n),.cpu_lb_n(cpu_lb_n),.cpu_long(cpu_long),
-        .cpu_rdata(cpu_rdata),.cpu_rdata2(cpu_rdata2),.cpu_ready(cpu_ready),.cpu_ready_long(cpu_ready),
+        .cpu_rdata(cpu_rdata),.cpu_rdata2(cpu_rdata2),.cpu_ready(cpu_ready),.cpu_ready_long(cpu_ready),.cpu_line(cpu_line),
+        .cpu_line_ready(cpu_line_ready),.cpu_line_data(cpu_line_data),
         .io_uio(io_uio),.io_fpga(1'b0),.io_strobe(io_strobe),.io_din(io_din),.io_wait(),.io_dout(),
         .ide_address(ide_address),.ide_read(ide_read),.ide_write(ide_write),.ide_wdata(ide_wdata),.ide_rdata(ide_rdata),.ide_req(ide_req),.ide_fast(actual_fast),.memcfg(memcfg),.ide_monitor(ide_monitor),
         .joy1(16'hffff),.joy2(16'hffff),.mouse_buttons(3'd0),.kms_level(1'b0),
         .kbd_mouse_type(2'd0),.kbd_mouse_data(8'd0),.rtc(65'd0),.cpucfg(cpucfg),.cpu_reset_n(cpu_reset_n));
-    multitini_amiga_memory memory_i(
+    multitini_amiga_memory #(.USE_AP68040(AP040),.AP_REQUEST_GAP(AP040)) memory_i(
         .clk(clk),.reset(reset),.chip_c1(c1 && !guest_reset),.chip_addr(chip_addr),
         .chip_wdata(chip_wdata),.chip_wdata2(chip_wdata2),.chip_oe_n(chip_oe_n),.chip_we_n(chip_we_n),
         .chip_ub_n(chip_ub_n),.chip_lb_n(chip_lb_n),.chip_long(chip_long),
@@ -98,6 +104,7 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
         .cpu_req(cpu_req && cpu_reset_n && !guest_reset),.cpu_addr(cpu_addr),.cpu_wdata(cpu_wdata),.cpu_wdata2(cpu_wdata2),
         .cpu_state(cpu_state),.cpu_ub_n(cpu_ub_n),.cpu_lb_n(cpu_lb_n),.cpu_long(cpu_long),
         .cpu_rdata(cpu_rdata),.cpu_rdata2(cpu_rdata2),.cpu_ready(cpu_ready),
+        .cpu_line(cpu_line),.cpu_line_stop(guest_reset || !cpu_reset_n),.cpu_line_ready(cpu_line_ready),.cpu_line_data(cpu_line_data),
         .load_valid(1'b0),.load_addr(24'd0),.load_data(8'd0),.load_ready(),.load_done(),
         .run_enable(memory_run),.busy(memory_busy),.fault(memory_fault),.monitor(memory_monitor),
         .memory_addr(memory_addr),.memory_write(memory_write),.memory_wdata(memory_wdata),.memory_wstrb(memory_wstrb),
@@ -125,7 +132,16 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
             end
         end
     endfunction
+    // Withheld pair replies reproduce the A946 two-word transfer in the same fixture.
+    if(SPLIT_READS)initial force dut.cpu.fastchip_pair_request=0;
     integer lane,service_cycle=0,fast_reads=0,classic_reads=0,irq_edges=0,held_reads=0;
+    integer read_strobes=0,paired_reads=0,first_read_cycle=0,last_read_cycle=0;
+    always @(posedge chip_clk)if(cpu_reset_n && (|ide_monitor[2:1]))begin
+        if(!read_strobes)first_read_cycle=service_cycle;
+        last_read_cycle=service_cycle;
+        read_strobes=read_strobes+1;
+        if(ide_monitor[2])paired_reads=paired_reads+1;
+    end
     always @(negedge clk)begin
         service_cycle=service_cycle+1;
         injected_hold=(service_cycle%127>=113);
@@ -289,7 +305,7 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
         legacy(3,5,16'h54e0,0);repeat(8)@(negedge chip_clk);
         if((actual_fast ? dut.fast_ide_irq : dut.chipset.gayle_irq)!==1)$fatal(1,"Selected IDE completion IRQ not held after publication");
         if(n==100000 || irq_edges==0 || holds<50)$fatal(1,"Guest completion/IRQ/holds missing marker=%h irq=%0d holds=%0d classicEnable=%b fastEnable=%b",ram_word(4096),irq_edges,holds,dut.chipset.GAYLE1.intena,dut.fastchip_i.gayle.intena);
-        if(actual_fast && (fast_reads<256 || classic_reads!=0 || (CPU_MODE==7 && held_reads==0)))$fatal(1,"Fast actual CPU/held CE coverage missing");
+        if(actual_fast && (fast_reads<(AP040 ? 128:256) || classic_reads!=0 || (CPU_MODE==7 && held_reads==0)))$fatal(1,"Fast actual CPU/held CE coverage missing");
         if(!actual_fast && classic_reads==0)$fatal(1,"Classic guest path not exercised");
         legacy(12,0,16'h0102,0);
         if(status[15:0]!==1)$fatal(1,"Native diagnostics STOP sequence mismatch");
@@ -297,6 +313,11 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
         legacy(13,0,4,0);if(status[15:0]!==3)$fatal(1,"Native diagnostics capture invalid:%h",status);
         legacy(13,0,16+4*4,0);if(status[15:0]!==1)$fatal(1,"Native diagnostics closed interval count");
         legacy(13,0,16+4*11,0);if(status[15:0]!==256)$fatal(1,"Native diagnostics guest FIFO words expected256 got%0d",status[15:0]);
+        if(AP040)begin
+            $display("AP040 PIO strobes=%0d pairs=%0d read_window=%0d native clocks",read_strobes,paired_reads,last_read_cycle-first_read_cycle);
+            if(read_strobes+paired_reads!=256 || ((paired_reads!=0) == SPLIT_READS))
+                $fatal(1,"Actual 68040 sector width/count mismatch");
+        end
         // Partial management transfer aborts into a poisoned epoch. A guest
         // reset cannot silently permit another descriptor or a late write.
         fill(2);start_block(3,0);
@@ -323,6 +344,8 @@ module tb_amiga_fastide #(parameter integer CPU_MODE=3, parameter bit CLASSIC=0)
     end
     initial begin #100000000;$fatal(1,"Fast IDE native test timed out");end
 endmodule
+module tb_amiga_fastide_040;tb_amiga_fastide #(.AP040(1)) test();endmodule
+module tb_amiga_fastide_040split;tb_amiga_fastide #(.AP040(1),.SPLIT_READS(1)) test();endmodule
 module tb_amiga_fastide_28;tb_amiga_fastide #(.CPU_MODE(3)) test();endmodule
 module tb_amiga_fastide_14;tb_amiga_fastide #(.CPU_MODE(7)) test();endmodule
 module tb_amiga_fastide_stock;tb_amiga_fastide #(.CPU_MODE(0)) test();endmodule

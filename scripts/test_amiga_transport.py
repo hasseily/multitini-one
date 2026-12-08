@@ -20,6 +20,7 @@ SOURCES = ["third_party/appletini/hdl/cdc_bit_sync.sv",
            "hdl/core/amiga/multitini_amiga_loader.sv",
            "hdl/core/amiga/ports/ide.v",
            "hdl/core/amiga/ports/amiga_ram.sv",
+           "hdl/core/amiga/ports/multitini_amiga_ddr_path.sv",
            "hdl/sim/tb_amiga_transport.sv",
            "hdl/sim/tb_amiga_loader.sv",
            "hdl/sim/tb_amiga_native_ide.sv"]
@@ -40,7 +41,7 @@ def main():
         return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in tracked}
     before = hashes()
     guard = [sys.executable, str(ROOT / "scripts/run_native_tool.py"), "--"] if os.name == "nt" else []
-    for name in ("transport", "loader", "native_ide"):
+    for name, completions in (("transport", 2), ("loader", 2), ("native_ide", 1), ("ddr_aperture", 1)):
         executable = output / (name + ".vvp")
         commands = [("compile", [tool("iverilog"), "-g2012", "-s", "tb_amiga_" + name,
                                   "-o", str(executable), *[str(ROOT / source) for source in SOURCES]]),
@@ -52,8 +53,8 @@ def main():
             print(log[-12000:], flush=True)
             if result.returncode:
                 return result.returncode
-        if log.count("PASS AMIGA") != (1 if name == "native_ide" else 2):
-            raise RuntimeError(name + " simulation did not reach both test completions")
+        if log.count("PASS AMIGA") != completions:
+            raise RuntimeError(name + " simulation did not reach all test completions")
     if before != hashes():
         raise RuntimeError("Amiga transport sources changed during verification")
     (output / "validation.json").write_text(json.dumps({"passed": True,

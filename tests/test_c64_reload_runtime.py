@@ -20,6 +20,8 @@ def function(source, signature):
 HARNESS = r'''
 #include "multitini_supervisor.h"
 #include "multitini_regs.h"
+#include "multitini_amiga_interface.h"
+#include "multitini_c64_interface.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -27,6 +29,8 @@ HARNESS = r'''
 static mt_supervisor_t supervisor;
 static bool usb_sd_modal, c64_uci_initialized, c64_title_initialized, c64_iec_initialized;
 static bool c64_debug_pause_active, c64_services_initialized;
+static bool amiga_service_initialized;
+static int amiga_content_service_shutdown(void) { assert(0); return -1; }
 static bool is_c64, reload_required, hold, softiec_lease, cleaned;
 static bool screenshot_ok, video_ready, core_ready, network_running;
 static int disk_error, reset_error, close_error, directory_error, retry_error;
@@ -43,7 +47,10 @@ static void event(char c) { assert(event_count+1<sizeof(events));events[event_co
 static bool shell_is_c64(void) { return is_c64; }
 static bool c64_uci_service_reload_required(void) { return reload_required; }
 static int c64_content_service_flush(void) { return 0; }
-static uint32_t shell_read(uint32_t reg) { assert(reg==MT_REG_CONTROL);return control; }
+static uint32_t shell_read(uint32_t reg) {
+    if(reg==MT_REG_CORE_ID) return is_c64 ? MT_C64_CORE_ID : 0U;
+    assert(reg==MT_REG_CONTROL);return control;
+}
 static uint64_t monotonic_ms(void *p) { assert(!p);return now_ms; }
 static void usb_hid_service_poll_deferred(void) { ++polls;now_ms+=100U; }
 static int c64_d64_service_prepare_reset(void) { ++disk_calls;event('D');return disk_error; }
@@ -132,7 +139,7 @@ static void setup(void) {
     disk_calls=reset_calls=prepare_calls=directory_calls=0;
     normal_reset_calls=ordinary_uci_resets=shutdowns=title_clears=0;
     loads=probes=activations=retries=polls=control=directory_resets=0;now_ms=0;event_count=0;events[0]=0;
-    mt_supervisor_ops_t ops={supervisor_quiesce,load,probe,activate,NULL};
+    mt_supervisor_ops_t ops={supervisor_quiesce,load,probe,activate,NULL,NULL};
     mt_supervisor_init(&supervisor,&ops,NULL);
     mt_core_selection_t s={0};strcpy(s.directory,"0:/multitini/cores/c64");
     strcpy(s.package.id,"c64");strcpy(s.package.name,"Commodore 64");

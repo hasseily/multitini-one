@@ -24,7 +24,8 @@ def main():
         extract(source,'amiga_profile_metric','const char *name,uint64_t ticks,uint64_t count, uint64_t bytes,uint64_t maximum','void')+'\n\n'+
         extract(source,'amiga_profile_native_microseconds','uint64_t cycles,uint32_t hz','uint64_t')+'\n\n'+
         extract(source,'amiga_profile_native_report','const mt_amiga_ide_profile_t *p','void')+'\n\n'+
-        extract(source,'amiga_ide_profile_command')+'\n\n'+
+        '#if MT_SD_SYNC_PROFILE\n'+extract(source,'amiga_print_trace_rows','const char *scope,const mt_sd_trace_metric_t *rows','void')+'\n'+
+        extract(source,'amiga_print_storage_trace','void','void')+'\n#endif\n'+extract(source,'amiga_ide_profile_command')+'\n\n'+
         extract(source,'amiga_ide_bench_command')+'\n\n'+
         extract(source,'amiga_cpu_command')+'\n\n'+
         extract(source,'amiga_ide_command')+'\n\n'+
@@ -37,7 +38,7 @@ def main():
     compile=[args.cc,'-std=c11','-Wall','-Wextra','-Werror','-Wpedantic','-I'+str(out),
              '-I'+str(ROOT/'firmware/include'),'-I'+str(ROOT/'firmware/platform/xilinx'),
              str(ROOT/'tests/host/test_amiga_serial.c'),'-o',str(binary)]
-    for command in (compile,[str(binary)]):
+    for command in (compile,[str(binary)],compile[:1]+['-DMT_SD_SYNC_PROFILE=1']+compile[1:],[str(binary)]):
         result=subprocess.run(guard+command,cwd=ROOT,env=environment)
         if result.returncode:return result.returncode
     return 0

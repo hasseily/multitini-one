@@ -29,6 +29,7 @@ static uint8_t expected[BLOCKS][512], before_expected[BLOCKS][512], id[24];
 static jmp_buf reset;
 static unsigned event, stop_event, tear, cuts, syncs, data_syncs, writes, unlinks;
 static bool reject_next_sync;
+static bool amiga_media;
 
 static mt_sd_result_t result(mt_sd_status_t status, size_t size)
 {
@@ -136,10 +137,10 @@ mt_sd_result_t mt_sd_file_write_journal(mt_sd_file_t *f,const void *data,size_t 
 mt_sd_result_t mt_sd_file_overwrite_journal_data(mt_sd_file_t *f,uint64_t allocated_size,
                                                  uint64_t offset,const void *data,size_t size)
 {
-    assert(!strcmp(f->durable.path,IMAGE ".gswal"));
+    assert(!strcmp(f->durable.path,amiga_media ? IMAGE ".amwal":IMAGE ".gswal"));
     assert(f->cached.size==allocated_size && f->durable.size==allocated_size);
-    assert(size==MT_IIGS_HDD_JOURNAL_SLOT_BYTES && offset%size==0U);
-    assert(offset>=2U*size && offset<=allocated_size-size);
+    assert(size && size%MT_IIGS_HDD_JOURNAL_SLOT_BYTES==0 && offset%MT_IIGS_HDD_JOURNAL_SLOT_BYTES==0);
+    assert(offset>=2U*MT_IIGS_HDD_JOURNAL_SLOT_BYTES && offset<=allocated_size-size);
     f->pos=(size_t)offset;
     mt_sd_result_t r=mt_sd_file_write_buffered(f,data,size);
     assert(r.status==MT_SD_OK && r.size==size);
@@ -193,6 +194,7 @@ bool mt_sd_file_identity(const mt_sd_file_t *f,uint8_t identity[24])
 
 static mt_sd_result_t mount(bool writable)
 {
+    if(amiga_media)return amiga_hdd_journal_open(&wal,&files[0],IMAGE,BLOCKS*512U,writable);
     return iigs_hdd_journal_open(&wal,&files[0],IMAGE,BLOCKS*512U,0,BLOCKS*512U,writable);
 }
 
@@ -315,6 +317,32 @@ static void verify_overlay(unsigned lba)
     assert(found && !memcmp(data,expected[lba],512));
 }
 
+static void check_amiga_groups(void)
+{
+    uint8_t batch[8*512];
+    for(unsigned i=0;i<8;i++)payload(17U+i,batch+i*512);
+    amiga_media=true;
+    initialize();store(0,83);save_state();
+    restore();OK(amiga_hdd_journal_write_many(&wal,1,batch,8));
+    const unsigned steps=event;
+    assert(steps==4); /* Write and barrier for followers, then for leader. */
+    for(unsigned n=1;n<=steps;n++)for(tear=0;tear<5;tear++) {
+        restore();stop_event=n;
+        if(setjmp(reset)==0) { OK(amiga_hdd_journal_write_many(&wal,1,batch,8));assert(0); }
+        ++cuts;cold_boot();OK(mount(true));
+        assert(!memcmp(files[0].durable.data,expected[0],512));
+        const uint8_t *actual=files[0].durable.data+512;
+        assert(!memcmp(actual,batch,sizeof batch) || !memcmp(actual,expected[1],sizeof batch));
+        /* Reuse the tail after a cut with a differently sized command. */
+        OK(amiga_hdd_journal_write_many(&wal,5,batch,3));
+        cold_boot();OK(mount(true));
+        assert(!memcmp(files[0].durable.data+5*512,batch,3*512));
+    }
+    restore();OK(amiga_hdd_journal_write_many(&wal,1,batch,8));
+    cold_boot();OK(mount(true));assert(!memcmp(files[0].durable.data+512,batch,sizeof batch));
+    amiga_media=false;
+}
+
 int main(void)
 {
     initialize(); assert(!mt_smartport_durable_write_active());
@@ -346,6 +374,7 @@ int main(void)
     uint8_t next[512]; payload(111,next); reject_next_sync=true;
     assert(iigs_hdd_journal_write(&wal,10,next).status!=MT_SD_OK);
     check_recovery(10,111); check_recovery(10,111);
+    check_amiga_groups();
     printf("Passed %u simulated power cuts, restart/replay, identity and sync failure checks.\n",cuts);
     return 0;
 }

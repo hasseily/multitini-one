@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "amiga_content_service.h"
 #include "sd_storage.h"
+#include "iigs_hdd_journal.h"
+#include "multitini_core_package.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#define FILE_COUNT 16U
+#define FILE_COUNT 32U
 #define ROOT "0:/multitini/cores/amiga/media"
 typedef struct { char name[512];uint8_t data[1048576];size_t size;bool used,readonly; } file_t;
 struct mt_sd_file { file_t *file;size_t pos;bool open; };
@@ -13,6 +15,7 @@ static uint32_t regs[1024],native_status;static unsigned select_pins,io_phase,ui
 static uint16_t native_config[16],ide_regs[16],fifo[4096],transmitted[2048];
 static unsigned fifo_position,fifo_count,transmitted_count,ide_pointer,ide_request,rom_streams;
 static bool floppy_read,floppy_write,fail_journal,fail_write,core_reset;
+static unsigned durable_records,image_batch_writes,image_batch_bytes;
 static unsigned floppy_track;
 static unsigned pio_ticks,pio_progress;
 static bool race_on_halt;
@@ -23,6 +26,7 @@ static uint32_t rtc_low,rtc_middle;
 static uint64_t rtc_value;
 static unsigned rtc_stage,rtc_commits,rtc_discards;
 static bool bulk_capable,bulk_timeout,cpu14_capable,fast_ide_capable,fast_ram_16_capable,triple_speed;
+static bool fast_ram_256_capable;
 static uint8_t staged_config[MT_AMIGA_CONFIG_BYTES];
 static uint32_t bulk_stage[128],bulk_status;
 static unsigned bulk_commands,legacy_data_words;
@@ -58,7 +62,9 @@ mt_sd_result_t mt_sd_storage_read_file_max(const char *p,uint8_t *b,size_t n)
 { bool found=false;mt_sd_result_t r=mt_sd_storage_read_file_optional_max(p,b,n,&found);if(!found)r.status=MT_SD_OPEN_FAILED;return r; }
 mt_sd_result_t mt_sd_file_open(const char *p,const char *mode,mt_sd_file_t **out)
 {
-    file_t *f=find(p,false);if(f==NULL || (f->readonly && strchr(mode,'+')!=NULL))return result(MT_SD_OPEN_FAILED,0U);
+    file_t *f=find(p,false);
+    if(mode[0]=='x') { if(f!=NULL)return result(MT_SD_OPEN_FAILED,0U);f=create(p,0U); }
+    if(f==NULL || (f->readonly && strchr(mode,'+')!=NULL))return result(MT_SD_OPEN_FAILED,0U);
     for(unsigned i=0U;i<16U;++i)if(!handles[i].open) { handles[i]=(struct mt_sd_file){f,0U,true};*out=&handles[i];return result(MT_SD_OK,0U); }
     return result(MT_SD_FILE_LIMIT,0U);
 }
@@ -67,12 +73,47 @@ mt_sd_result_t mt_sd_file_seek(mt_sd_file_t *f,int64_t offset,int origin)
     assert(f->open);int64_t p=origin==SEEK_END ? (int64_t)f->file->size:origin==SEEK_CUR ? (int64_t)f->pos:0;
     p+=offset;if(p<0 || (uint64_t)p>f->file->size)return result(MT_SD_SEEK_FAILED,0U);f->pos=(size_t)p;return result(MT_SD_OK,0U);
 }
+mt_sd_result_t mt_sd_file_map_fixed(mt_sd_file_t *f,uint32_t *words,unsigned capacity)
+{ assert(f->open && words && capacity>=4U);return result(MT_SD_OK,1U); }
 int64_t mt_sd_file_tell(const mt_sd_file_t *f) { assert(f->open);return (int64_t)f->pos; }
 mt_sd_result_t mt_sd_file_read(mt_sd_file_t *f,void *b,size_t n)
 { assert(!bench_timed && f->open);if(n>f->file->size-f->pos)n=f->file->size-f->pos;memcpy(b,f->file->data+f->pos,n);f->pos+=n;return result(MT_SD_OK,n); }
 mt_sd_result_t mt_sd_file_write(mt_sd_file_t *f,const void *b,size_t n)
 { assert(!bench_timed && f->open && f->pos+n<=f->file->size);if(fail_write)return result(MT_SD_SYNC_FAILED,0U);memcpy(f->file->data+f->pos,b,n);f->pos+=n;return result(MT_SD_OK,n); }
 mt_sd_result_t mt_sd_file_close(mt_sd_file_t *f) { assert(f->open);f->open=false;return result(MT_SD_OK,0U); }
+mt_sd_result_t mt_sd_file_close_retryable(mt_sd_file_t *f) { return mt_sd_file_close(f); }
+mt_sd_result_t mt_sd_file_stat(const char *p,mt_sd_info_t *info)
+{
+    file_t *f=find(p,false);if(f==NULL)return (mt_sd_result_t){MT_SD_OPEN_FAILED,4U,0U};
+    memset(info,0,sizeof(*info));info->size=f->size;return result(MT_SD_OK,0U);
+}
+bool mt_sd_result_is_missing(mt_sd_result_t r) { return r.status==MT_SD_OPEN_FAILED && r.backend_status==4U; }
+bool mt_sd_file_identity(const mt_sd_file_t *f,uint8_t id[24])
+{ assert(f->open);memset(id,0,24U);id[0]=(uint8_t)(1U+(unsigned)(f->file-files));return true; }
+void mt_sd_file_mark_journal(mt_sd_file_t *f) { assert(f->open); }
+mt_sd_result_t mt_sd_file_sync(mt_sd_file_t *f) { assert(f->open);return result(MT_SD_OK,0U); }
+mt_sd_result_t mt_sd_file_write_buffered(mt_sd_file_t *f,const void *data,size_t n)
+{
+    assert(f->open && f->pos+n<=sizeof(f->file->data));
+    const char *suffix=strrchr(f->file->name,'.');
+    if(suffix!=NULL && strcmp(suffix,".hdf")==0) { ++image_batch_writes;image_batch_bytes+=(unsigned)n; }
+    if(f->pos+n>f->file->size)f->file->size=f->pos+n;
+    memcpy(f->file->data+f->pos,data,n);f->pos+=n;return result(MT_SD_OK,n);
+}
+mt_sd_result_t mt_sd_file_write_journal(mt_sd_file_t *f,const void *data,size_t n)
+{ return mt_sd_file_write_buffered(f,data,n); }
+mt_sd_result_t mt_sd_file_overwrite_journal_data(mt_sd_file_t *f,uint64_t size,uint64_t offset,const void *data,size_t n)
+{
+    assert(f->open && f->file->size==size && offset+n<=size && n && n%1024U==0U);
+    if(fail_write)return result(MT_SD_SYNC_FAILED,0U);
+    durable_records+=(unsigned)(n/1024U);
+    f->pos=(size_t)offset;return mt_sd_file_write_buffered(f,data,n);
+}
+mt_sd_result_t mt_sd_file_rename(const char *old_path,const char *new_path)
+{
+    file_t *f=find(old_path,false);assert(f!=NULL && !find(new_path,false));
+    snprintf(f->name,sizeof(f->name),"%s",new_path);return result(MT_SD_OK,0U);
+}
 mt_sd_result_t mt_sd_file_remove(const char *p) { file_t *f=find(p,false);if(f!=NULL)f->used=false;return result(MT_SD_OK,0U); }
 const char *mt_sd_status_name(mt_sd_status_t s) { (void)s;return "test storage error"; }
 static uint32_t rd(void *ctx,uint32_t offset)
@@ -82,6 +123,7 @@ static uint32_t rd(void *ctx,uint32_t offset)
         (rtc_capable ? MT_AMIGA_HOST_RTC:0U)|(bulk_capable ? MT_AMIGA_HOST_BULK:0U)|(cpu14_capable ? MT_AMIGA_HOST_CPU14:0U)|
         (fast_ide_capable ? MT_AMIGA_HOST_FAST_IDE:0U);
     if(offset==MT_AMIGA_HOST_CAPABILITIES)return (fast_ram_16_capable ? MT_AMIGA_HOST_FAST_RAM_16M:0U)|
+        (fast_ram_256_capable ? MT_AMIGA_HOST_FAST_RAM_256M:0U)|
         (triple_speed ? MT_AMIGA_HOST_AP68040_3X:0U);
     if(offset==MT_AMIGA_BULK_STATUS)return bulk_status;
     if(offset==MT_AMIGA_BULK_PROGRESS)return 256U;
@@ -240,11 +282,11 @@ static void test_partition_hardfiles(void)
     for(unsigned i=0U;i<256U;++i)fifo[i]=0x3412U;
     ide_request=5U;fail_write=true;amiga_content_service_poll();
     assert(amiga_content_service_faulted());
-    const file_t *journal=find(ROOT "/Partition.hdf.amj",false);
-    assert(journal!=NULL && journal->data[8]==0U && journal->data[9]==4U);
+    assert(find(ROOT "/Partition.hdf.amwal",false)!=NULL);
     fail_write=false;assert(amiga_content_service_retry()==0);
     amiga_content_service_poll();
     assert(ide_request==0U && memcmp(ffs->data,"DOS\1",4U)==0);
+    command(0xe7U,1U,0U,0U);amiga_content_service_poll();
     for(unsigned i=1024U;i<1536U;i+=2U)assert(ffs->data[i]==0x12U && ffs->data[i+1U]==0x34U);
     command(0x20U,1U,1024U,1U);amiga_content_service_poll();
     assert(ide_request==0U && (ide_regs[0]>>8U)==0x10U);
@@ -300,7 +342,17 @@ int main(void)
     assert(amiga_content_service_boot()==0 && !core_reset && !load_failure && !native_error_latch);
     assert(load_error_clears==old_clears+1U);
     assert(amiga_content_service_mount(0U,"../bad.adf")!=0);assert(amiga_content_service_retry()==0);
+    /* A946 stored physical offsets in the old recovery record. Replay it
+     * before inspecting the HDF layout or publishing the drive to the guest. */
+    file_t *legacy=create(ROOT "/System.hdf.amj",544U);
+    memset(legacy->data,0,544U);memcpy(legacy->data,"MTAMBLK1",8U);
+    legacy->data[9]=14U; /* LBA 7 */
+    legacy->data[17]=16U; /* 4096-byte image */
+    memset(legacy->data+32U,0x79,512U);
+    uint32_t legacy_crc=mt_core_package_crc32(legacy->data,544U);
+    for(unsigned b=0;b<4U;++b)legacy->data[28U+b]=(uint8_t)(legacy_crc>>(8U*b));
     assert(amiga_content_service_mount(0U,"Workbench.adf")==0);assert(amiga_content_service_mount(2U,"System.hdf")==0);
+    assert(!find(ROOT "/System.hdf.amj",false) && hdf->data[7U*512U]==0x79U);
     assert(!amiga_content_service_read_only(0U) && !amiga_content_service_read_only(2U) &&
            !amiga_content_service_read_only(3U));
     floppy_read=true;floppy_track=7U;transmitted_count=0U;amiga_content_service_poll();floppy_read=false;
@@ -329,6 +381,7 @@ int main(void)
     fail_write=false;assert(amiga_content_service_retry()==0);amiga_content_service_poll();
     assert(bulk_commands==captured_bulk); /* Journal retry never consumes the FIFO twice. */
     assert(ide_request==0U && (ide_regs[5]&0xff00U)==0x5400U);
+    command(0xe7U,0U,0U,0U);amiga_content_service_poll();
     for(unsigned i=1024U;i<1536U;i+=2U)assert(hdf->data[i]==0xefU && hdf->data[i+1U]==0xbeU);
     command(0x20U,0U,8U,1U);amiga_content_service_poll();assert((ide_regs[5]&0xff00U)==0x5500U && (ide_regs[0]>>8U)==0x10U && ide_request==0U);
     command(0xecU,1U,0U,1U);amiga_content_service_poll();
@@ -348,6 +401,7 @@ int main(void)
     command(0x30U,0U,0U,1U);ide_regs[1]=0x0201U;ide_regs[2]=0U;ide_regs[5]=0x30a1U;
     amiga_content_service_poll();assert((ide_regs[5]&0xff00U)==0x5800U);
     for(unsigned i=0U;i<256U;++i)fifo[i]=0x8899U;ide_request=5U;amiga_content_service_poll();
+    command(0xe7U,0U,0U,0U);amiga_content_service_poll();
     assert(hdf->data[1536U]==0x99U && hdf->data[1537U]==0x88U);
     command(0xecU,0U,0U,0U);ide_regs[5]=0xeca0U;amiga_content_service_poll();
     assert(transmitted[54]==2U && transmitted[55]==2U && transmitted[56]==2U && transmitted[57]==8U && transmitted[60]==8U);
@@ -394,8 +448,8 @@ int main(void)
     pio_ticks=0U;ide_request=5U;
     for(unsigned i=0U;i<256U;++i)fifo[i]=0x1357U;
     assert(amiga_content_service_retry()==0);amiga_content_service_poll();assert(ide_request==0U);
-    assert(hdf->data[2048U]==0x57U && hdf->data[2049U]==0x13U);
     assert(amiga_content_service_shutdown()==0);
+    assert(hdf->data[2048U]==0x57U && hdf->data[2049U]==0x13U);
     for(unsigned i=0U;i<16U;++i)assert(!handles[i].open);
     assert(amiga_content_service_resume_after_reset()==0);
     assert(strcmp(amiga_content_service_name(0U),"Workbench.adf")==0 && strcmp(amiga_content_service_name(2U),"System.hdf")==0);
@@ -428,6 +482,7 @@ int main(void)
     assert(amiga_content_service_faulted() && ide_request==5U);
     fail_write=false;assert(amiga_content_service_retry()==0);amiga_content_service_poll();
     assert(bulk_commands==fast_captured && ide_request==0U && (ide_regs[5]&0xff00U)==0x5400U);
+    command(0xe7U,0U,0U,0U);amiga_content_service_poll();
     assert(hdf->data[3072U]==0x68U && hdf->data[3073U]==0x24U);
     command(0x20U,0U,6U,1U);amiga_content_service_poll();
     assert((ide_regs[5]&0xff00U)==0x5e00U);
@@ -549,6 +604,18 @@ int main(void)
     fast_ram_16_capable=true;
     amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
     assert(amiga_content_service_boot()==0 && staged_config[8]==16U && native_config[5]==0x43U);
+    assert(amiga_content_service_shutdown()==0);
+    fast_ram_16_capable=false;fast_ram_256_capable=true;
+    amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
+    assert(amiga_content_service_config()->fast_mib==256U && amiga_content_service_boot()==0);
+    assert(staged_config[8]==MT_AMIGA_FAST_256_CODE && native_config[5]==0x43U);
+    assert(strcmp(amiga_content_service_name(2U),"System.hdf")==0);
+    mt_amiga_config_t large=*amiga_content_service_config();large.floppy_turbo^=1U;
+    assert(amiga_content_service_configure(&large)==0 && ap_settings->data[16]==MT_AMIGA_FAST_256_CODE);
+    assert(amiga_content_service_shutdown()==0);
+    fast_ram_256_capable=false;fast_ram_16_capable=true;
+    amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
+    assert(amiga_content_service_boot()==0 && staged_config[8]==16U && strcmp(amiga_content_service_name(2U),"System.hdf")==0);
     assert(amiga_content_service_shutdown()==0);
     amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA,progress,NULL);
     assert(!amiga_content_service_ap68040() && !amiga_content_service_fast_ram_16_available());

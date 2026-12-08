@@ -26,6 +26,86 @@ static bool sd_external_owned;
 static unsigned sd_callback_depth;
 
 #if MT_SD_SYNC_PROFILE
+/* One active scope per synchronous operation. Disk I/O contains controller
+ * events and is itself nested in FatFs. Keep a clock per event. */
+static mt_sd_trace_t trace;
+static mt_sd_trace_operation_t current_operation;
+static uint64_t (*trace_clock)(void);
+static uint64_t trace_epoch,trace_start[MT_TRACE_EVENT_COUNT];
+static bool trace_open[MT_TRACE_EVENT_COUNT],tracing_operation;
+static mt_sd_trace_scope_t trace_scope=MT_TRACE_SCOPE_COUNT;
+
+void mt_sd_trace_stop(void)
+{
+    trace_scope=MT_TRACE_SCOPE_COUNT;
+    tracing_operation=false;
+    trace_clock=NULL;
+}
+void mt_sd_trace_start(uint64_t (*clock)(void))
+{
+    mt_sd_trace_stop();
+    memset(&trace,0,sizeof(trace));
+    memset(trace_open,0,sizeof(trace_open));
+    trace_clock=clock;
+    trace.valid=true;
+    trace.timer_pair_min=UINT64_MAX;
+    for(unsigned i=0;i<16;++i) {
+        const uint64_t start=clock();
+        const uint64_t ticks=clock()-start;
+        if(ticks<trace.timer_pair_min)trace.timer_pair_min=ticks;
+    }
+    trace_epoch=clock();
+}
+const mt_sd_trace_t *mt_sd_trace_report(void) { return &trace; }
+void mt_sd_trace_scope(mt_sd_trace_scope_t scope) { trace_scope=scope; }
+void mt_sd_trace_operation_start(unsigned drive,uint32_t lba,unsigned sectors,uint64_t start)
+{
+    if(!trace_clock)return;
+    memset(&current_operation,0,sizeof(current_operation));
+    current_operation.lba=lba;
+    current_operation.drive=drive;
+    current_operation.sectors=sectors;
+    current_operation.start_offset=start-trace_epoch;
+    tracing_operation=true;
+}
+void mt_sd_trace_operation_end(bool checkpoint,uint64_t ticks)
+{
+    if(!tracing_operation)return;
+    mt_sd_trace_operation_t *worst=checkpoint ? &trace.worst_checkpoint:&trace.worst_append;
+    if(ticks>worst->ticks) {
+        current_operation.ticks=ticks;
+        *worst=current_operation;
+    }
+    tracing_operation=false;
+}
+static void trace_record(mt_sd_trace_metric_t *m,uint64_t ticks,uint64_t bytes)
+{
+    if(ticks>UINT64_MAX-m->ticks || m->calls==UINT64_MAX || bytes>UINT64_MAX-m->bytes) {
+        trace.valid=false;
+        return;
+    }
+    m->ticks+=ticks;
+    m->bytes+=bytes;
+    ++m->calls;
+    if(ticks>m->max_ticks)m->max_ticks=ticks;
+}
+void mt_sd_trace_operation_metric(unsigned event,uint64_t ticks,size_t bytes)
+{
+    if(tracing_operation && event<MT_TRACE_EVENT_COUNT)
+        trace_record(&current_operation.events[event],ticks,bytes);
+}
+static void trace_event(unsigned event,bool begin,uint64_t bytes)
+{
+    if(trace_scope>=MT_TRACE_SCOPE_COUNT || !trace_clock || event>=MT_TRACE_EVENT_COUNT)return;
+    if(trace_open[event]==begin) { trace.valid=false; return; }
+    trace_open[event]=begin;
+    const uint64_t now=trace_clock();
+    if(begin) { trace_start[event]=now; return; }
+    const uint64_t ticks=now-trace_start[event];
+    trace_record(&trace.scope[trace_scope][event],ticks,bytes);
+    if(tracing_operation)trace_record(&current_operation.events[event],ticks,bytes);
+}
+#define MT_TRACE_EVENT(event,begin,bytes) trace_event(event,begin,bytes)
 static mt_sd_write_profile_t *write_profile;
 static uint64_t (*profile_clock)(void *);
 static void *profile_context;
@@ -58,6 +138,8 @@ static void profile_elapsed(mt_sd_profile_sample_t *sample, uint64_t start)
 
 void multitini_sd_profile_event(unsigned event, unsigned begin, unsigned sectors)
 {
+    if(event<MT_SD_BSP_EVENT_COUNT)
+        trace_event(event,begin!=0,(uint64_t)sectors*512U);
     if (active_sync == NULL) return;
     if (event == MT_SD_BSP_READ_WAIT || event == MT_SD_BSP_WRITE_WAIT || event == MT_SD_BSP_COMMAND_WAIT) {
         if (!active_io || io_event == MT_SD_BSP_CTRL_SYNC) return;
@@ -148,8 +230,17 @@ static FRESULT profiled_sync(FRESULT (*sync)(FIL *), FIL *file, enum sync_target
 #define SD_PROFILE_END(sample, start) do { \
     if (write_profile != NULL) profile_elapsed((sample), (start)); \
 } while (0)
-#define SD_SYNC(function, file, target) profiled_sync(function, file, target)
+static FRESULT traced_sync(FRESULT (*sync)(FIL *),FIL *file,enum sync_target target)
+{
+    const unsigned event=sync==journal_data_sync ? MT_TRACE_DATA_SYNC:MT_TRACE_FULL_SYNC;
+    trace_event(event,true,0U);
+    const FRESULT result=profiled_sync(sync,file,target);
+    trace_event(event,false,0U);
+    return result;
+}
+#define SD_SYNC(function, file, target) traced_sync(function, file, target)
 #else
+#define MT_TRACE_EVENT(event,begin,bytes) ((void)0)
 #define SD_PROFILE_START(name) ((void)0)
 #define SD_PROFILE_END(sample, start) ((void)0)
 #define SD_SYNC(function, file, target) function(file)
@@ -234,8 +325,10 @@ static mt_sd_result_t write_open_file(FIL *file, const uint8_t *src,
         const UINT request = remaining > (size_t)UINT_MAX ? UINT_MAX :
                              (UINT)remaining;
         UINT written = 0U;
+        MT_TRACE_EVENT(MT_TRACE_FWRITE,true,0);
         const FRESULT backend_status =
             f_write(file, src + total, request, &written);
+        MT_TRACE_EVENT(MT_TRACE_FWRITE,false,written);
         total += (size_t)written;
         if (backend_status != FR_OK || written != request) {
             return result(MT_SD_WRITE_FAILED, backend_status, total);
@@ -1008,13 +1101,17 @@ static mt_sd_result_t managed_read(mt_sd_file_t *file, void *data, size_t capaci
     if (file->position >= (uint64_t)f_size(&file->native)) {
         file->eof = true; return result(MT_SD_OK, FR_OK, 0U);
     }
+    MT_TRACE_EVENT(MT_TRACE_SEEK,true,0);
     status = f_lseek(&file->native, (FSIZE_t)file->position);
+    MT_TRACE_EVENT(MT_TRACE_SEEK,false,0);
     if (status != FR_OK) return result(MT_SD_SEEK_FAILED, status, 0U);
     while (total < capacity) {
         const size_t remaining = capacity - total;
         const UINT request = remaining > UINT_MAX ? UINT_MAX : (UINT)remaining;
         UINT received = 0U;
+        MT_TRACE_EVENT(MT_TRACE_FREAD,true,0);
         status = f_read(&file->native, (uint8_t *)data + total, request, &received);
+        MT_TRACE_EVENT(MT_TRACE_FREAD,false,received);
         total += received; file->position += received;
         if (status != FR_OK) return result(MT_SD_READ_FAILED, status, total);
         if (received != request) { file->eof = true; break; }
@@ -1065,13 +1162,19 @@ static mt_sd_result_t managed_write(mt_sd_file_t *file, const void *data, size_t
     const bool journal = mode == WRITE_JOURNAL || file->is_journal;
 #endif
     end = (uint64_t)f_size(&file->native);
+#if FF_USE_FASTSEEK
+    if(file->native.cltbl && (file->position>end || size>end-file->position))
+        return result(MT_SD_SIZE_MISMATCH,FR_INVALID_PARAMETER,0U);
+#endif
     if (file->append) file->position = end;
     if (file->position > INT64_MAX || size > INT64_MAX - file->position ||
         size > native_limit || file->position > native_limit - size)
         return result(MT_SD_TOO_LARGE, FR_INVALID_PARAMETER, 0U);
     /* Seek itself never changes length. Materialize a zero-filled gap only
      * when a later write goes beyond EOF, matching ordinary file semantics. */
+    MT_TRACE_EVENT(MT_TRACE_SEEK,true,0);
     status = f_lseek(&file->native, (FSIZE_t)(file->position > end ? end : file->position));
+    MT_TRACE_EVENT(MT_TRACE_SEEK,false,0);
     if (status != FR_OK) return result(MT_SD_SEEK_FAILED, status, 0U);
     while (end < file->position) {
         const size_t gap = file->position - end > sizeof(zeroes) ?
@@ -1131,6 +1234,21 @@ mt_sd_result_t mt_sd_file_seek(mt_sd_file_t *file, int64_t offset, int origin)
         return result(MT_SD_SEEK_FAILED, FR_INVALID_PARAMETER, 0U);
     file->position = position; file->eof = false;
     return result(MT_SD_OK, FR_OK, 0U);
+}
+
+mt_sd_result_t mt_sd_file_map_fixed(mt_sd_file_t *file,uint32_t *words,unsigned capacity)
+{
+    if(!managed_file_valid(file) || words==NULL || capacity<4U || file->append)
+        return result(MT_SD_INVALID_ARGUMENT,FR_INVALID_PARAMETER,0U);
+#if FF_USE_FASTSEEK
+    words[0]=capacity;
+    file->native.cltbl=words;
+    FRESULT rc=f_lseek(&file->native,CREATE_LINKMAP);
+    if(rc==FR_OK)return result(MT_SD_OK,rc,(words[0]-2U)/2U);
+    file->native.cltbl=NULL;
+    if(rc!=FR_NOT_ENOUGH_CORE)return result(MT_SD_SEEK_FAILED,rc,0U);
+#endif
+    return result(MT_SD_OK,FR_OK,0U);
 }
 
 int64_t mt_sd_file_tell(const mt_sd_file_t *file)

@@ -47,6 +47,7 @@ module tb_amiga_ide_block;
         .mgmt_read(delayed_read),.mgmt_readdata(ide_rdata));
     integer commands=0,completions=0,native_pulses=0,held_edges=0,service_cycles=0,ram_writes=0;
     reg strobe_old=0,auto_pause=0;
+    integer upload_edges=0;
     always @(posedge control_clk)begin
         if(control_resetn && block_write && $isunknown(command))
             $fatal(1,"unknown command before staging write");
@@ -59,6 +60,9 @@ module tb_amiga_ide_block;
     end
     always @(posedge clk)begin
         service_cycles<=service_cycles+1;
+        if(chip_tick && !host_i.block_i.direction &&
+           (host_i.block_i.state==host_i.block_i.PULSE || host_i.block_i.state==host_i.block_i.GAP))
+            upload_edges<=upload_edges+1;
         if(host_i.block_i.ram_native_write)ram_writes<=ram_writes+1;
         if(!native_enable)held_edges<=held_edges+1;
         if(auto_pause)begin
@@ -182,6 +186,8 @@ module tb_amiga_ide_block;
         fill(1);stage_check_sector(1);auto_pause=1;
         old_commands=commands;old_completions=completions;old_pulses=native_pulses;
         start_block(4,0);finish_block(4,0,256);
+        $display("512-byte upload: %0d accepted native pulse/gap edges",upload_edges);
+        if(upload_edges!=514)$fatal(1,"upload cadence changed");
         if(commands!=old_commands+1 || completions!=old_completions+1 || native_pulses!=old_pulses+257)
             $fatal(1,"sector transfer was not exactly1descriptor/1completion/257nativepulses");
         auto_pause=0;native_running=1;repeat(5)tick;

@@ -2,6 +2,13 @@
   "schema_version": 1,
   "sources": [
     {
+      "name": "Appletini ONE and ONE+ board capability",
+      "url": "https://github.com/hasseily/appletini-one.git",
+      "commit": "be9a227710098223b8dd515711d8c218cd4a5764",
+      "license": "GPL-3.0-only",
+      "use": "MIO16/17 input sampling and the bounded PCAP AXSS header check in firmware/platform/xilinx/pl_loader.c follow ps_sources/lib/board_revision.c and multiboot.c."
+    },
+    {
       "name": "Atari-XT FPGA machine HDL",
       "url": "https://github.com/ThrudTheBarbarian/fpga-xt",
       "commit": "a4340eb034503c6189197480bccc55564e7708a5",

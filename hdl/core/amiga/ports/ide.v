@@ -34,6 +34,7 @@ module ide
 	output            drq,
 	
 	input             use_fast, // 1 - supports fast read mode
+	output            pair_available,
 	output            no_data,  // pause for system when no data is available in fast mode
 
 	output [5:0] monitor,
@@ -100,6 +101,8 @@ assign monitor_retire =monitor_old_stb && !io_stb && !reset;
 
 
 assign drq      = status[3];
+// A pair must fit inside the current DRQ block, including at an odd FIFO index.
+assign pair_available = drq && ({2'b0, io_cnt} + 16'd1 < blk_size);
 assign drive_en = present;
 
 //------------------------------------------------------------------------------

@@ -462,6 +462,7 @@ core/amiga/multitini_amiga_ap68040.sv
 core/amiga/multitini_amiga_wait_profile.sv
 [common]
 ../third_party/appletini/constraints/multitini_pins.xdc
+board/multitini_slot.xdc
 board/multitini_psram_iob.xdc
 [vectrex]
 board/multitini_vectrex_psram_timing.xdc

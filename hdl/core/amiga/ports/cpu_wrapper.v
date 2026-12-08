@@ -58,7 +58,9 @@ module cpu_wrapper #(parameter USE_AP68040 = 1'b0)
 	output reg [15:0] chip_din2,
 	input      [15:0] chip_dout2,
 
-	input      [15:0] fastchip_dout,
+	input      [15:0] fastchip_dout, fastchip_dout_next,
+	input             fastchip_pair_ready,
+	output            fastchip_pair_request,
 	output reg        fastchip_sel,
 	output            fastchip_lds,
 	output            fastchip_uds,
@@ -68,7 +70,7 @@ module cpu_wrapper #(parameter USE_AP68040 = 1'b0)
 	input             fastchip_ready,
 
 	output            ramsel,
-	output     [28:1] ramaddr,
+	output     [29:1] ramaddr,
 	output     [15:0] ramdin,
 	input      [15:0] ramdout,
 	input      [15:0] ramdout2,
@@ -121,9 +123,9 @@ wire sel_chipram;
 wire sel_kickram;
 wire sel_zram, legacy_zram;
 wire [28:1] legacy_ramaddr;
-reg fast16_enabled;
-reg [7:0] fast16_base;
-wire fast16_select;
+reg z3_fast_enabled;
+reg [3:0] z3_fast_base;
+wire z3_fast_select;
 wire sel_dd;
 wire sel_rtg;
 wire sel_nmi_vector;
@@ -244,9 +246,9 @@ assign ec020 = !USE_AP68040 & (cpucfg[1:0] == 2'b11) & cpucfg[2];
 assign ec030 = (cpucfg[1:0] == 2'b10) & cpucfg[2];
 assign cpu_addr_m = ec020 ? {8'd0, cpu_addr_p[23:0]} : cpu_addr_p;
 assign ramsel_i = cpu_req & ~sel_nmi_vector & (sel_zram | sel_chipram | sel_kickram | sel_dd | sel_rtg);
-assign fast16_select = USE_AP68040 && fast16_enabled && cpu_addr[31:24] == fast16_base;
+assign z3_fast_select = USE_AP68040 && z3_fast_enabled && cpu_addr[31:28] == z3_fast_base;
 assign sel_nmi_vector = !USE_AP68040 && ((cpu_addr[31:1] == nmi_addr[31:1]) || (cpu_addr[31:1] == nmi_addr2[31:1])) && (cpustate == 2);
-assign zram_sel = |ramaddr[28:26];
+assign zram_sel = ramaddr[29] | (|ramaddr[28:26]);
 assign ramdat_sel = {ramsel_i & zram_sel, ramsel_i & (~zram_sel | sel_rtg)};
 assign cpu_din_o = fastchip_selack ? fastchip_dout :
                          cdtv_selack ? cdtv_din :
@@ -300,15 +302,16 @@ always @(posedge clk) nmi_addr2 <= vbr + 32'h7e;
 
 
 
+assign fastchip_pair_request = USE_AP68040 && long_cand && wr_p;
 
 
 
 
 
-assign sel_zram = legacy_zram || fast16_select;
-// The 16 MiB expansion has its own DDR bank. Keep guest base bits out of
+assign sel_zram = legacy_zram || z3_fast_select;
+// The 256 MiB expansion has its own DDR bank. Keep guest base bits out of
 // the bank offset so a different assigned base cannot alias low memory.
-assign ramaddr = fast16_select ? {4'b0100, 1'b0, cpu_addr[23:1]} : legacy_ramaddr;
+assign ramaddr = z3_fast_select ? {2'b10, cpu_addr[27:1]} : {1'b0,legacy_ramaddr};
 
 
 
@@ -440,10 +443,10 @@ generate if (USE_AP68040) begin : ap040
         .clk(clk), .cpu_clk(ap_clk), .cpu_bclk(ap_bclk),
         .pipeline_events(ap_pipeline_events), .bus_wait(ap_bus_wait),
         .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top), .kick_mapped(!bootrom && !cdtv_mode),
-        .fast16_enabled(fast16_enabled), .fast16_base(fast16_base),
-        .wide_selected(ramlong1 | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
+        .z3_fast_enabled(z3_fast_enabled), .z3_fast_base(z3_fast_base),
+        .wide_selected(ramlong1 | (fastchip_pair_request && fastchip_pair_ready) | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
         .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
-        .data_in(cpu_din), .data_next(ramdout_hi),
+        .data_in(cpu_din), .data_next(fastchip_selack ? fastchip_dout_next : ramdout_hi),
         .line_request(ram_line_req), .line_ready(ram_line_ready), .line_in(ram_line_data),
         .address(cpu_addr_p), .data_out(cpu_dout_p), .data_low(cpu_dout_lo_p),
         .bus_state(cpustate_p), .read_cycle(wr_p), .uds_n(uds_p), .lds_n(lds_p),
@@ -980,13 +983,13 @@ always @(*) begin
 			default: ;
 		endcase
 	end
-	// 16 MiB Zorro III AutoConfig in the Minimig $00E80000 window.
+	// 256 MiB Zorro III AutoConfig in the Minimig $00E80000 window.
 	else if (USE_AP68040 && ac_memcard == 3'd4) begin
 		case (chip_addr[6:1])
-			6'h00: autocfg_data = 4'ha; // er_Type $A0: Zorro III memory, size code 0
-			6'h01: autocfg_data = 4'h0;
+			6'h00: autocfg_data = 4'ha; // er_Type $A4: Zorro III memory, size code 4
+			6'h01: autocfg_data = 4'h4;
 			6'h02: autocfg_data = 4'he; // inverted product $10 and manufacturer $139C
-			6'h04: autocfg_data = 4'h4; // inverted er_Flags $B0: 16 MiB, full size, shutup
+			6'h04: autocfg_data = 4'h4; // inverted er_Flags $B0: 256 MiB, full size, shutup
 			6'h08: autocfg_data = 4'he;
 			6'h09: autocfg_data = 4'hc;
 			6'h0a: autocfg_data = 4'h6;
@@ -1026,8 +1029,8 @@ always @(posedge clk) begin
 		ac_cdtv     <= 1'b0;
 		cdtv_base   <= 8'hE9;
 		z2ram_ena   <= 0;
-		fast16_enabled <= 1'b0;
-		fast16_base <= 8'd0;
+		z3_fast_enabled <= 1'b0;
+		z3_fast_base <= 4'd0;
 		z3ram_ena0  <= 0;
 		z3ram_ena1  <= 0;
 		z3ram_base0 <= 1;
@@ -1063,10 +1066,10 @@ always @(posedge clk) begin
 		end
 		else if (USE_AP68040 && ac_memcard == 3'd4) begin
 			// Kickstart writes the low address byte at $48, then the base
-			// word at $44. A 16 MiB card uses only address bits 31:24.
-			if (chip_addr[6:1] == 6'h22 && cpu_dout[15:8] != 0) begin
-				fast16_base <= cpu_dout[15:8];
-				fast16_enabled <= 1'b1;
+			// word at $44. A 256 MiB card uses only address bits 31:28.
+			if (chip_addr[6:1] == 6'h22 && cpu_dout[15:12] != 0 && cpu_dout[11:8] == 0) begin
+				z3_fast_base <= cpu_dout[15:12];
+				z3_fast_enabled <= 1'b1;
 				ac_memcard <= 0;
 			end else if (chip_addr[6:1] == 6'h26) begin
 				ac_memcard <= 0;

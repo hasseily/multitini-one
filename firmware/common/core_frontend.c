@@ -658,11 +658,11 @@ static void build_amiga(mt_core_frontend_t *frontend,const mt_core_frontend_stat
     frontend->core_options[view->core_option_count++]=item("Chipset",
         state->amiga_aga_pal ? "AGA PAL / 2 MiB chip RAM":"ECS PAL / 2 MiB chip RAM",
         "CPU speed is independent of the PAL chipset clock.",MT_MENU_ACTION_NONE,1U,false,MT_UI_COLOR_TEXT);
-    const char *const fast_ram=state->amiga_config.fast_mib==16U ? "16 MiB":
+    const char *const fast_ram=state->amiga_config.fast_mib==256U ? "256 MiB":state->amiga_config.fast_mib==16U ? "16 MiB":
         state->amiga_config.fast_mib==4U ? "4 MiB":"8 MiB";
     frontend->core_options[view->core_option_count++]=item("Fast RAM",fast_ram,
-        state->amiga_fast_ram_16_available ? "Zorro III Fast RAM for the 68040.":
-        state->amiga_ap68040 ? "Zorro II Fast RAM. Update the 68040 core for 16 MiB.":
+        state->amiga_config.fast_mib>=16U ? "Zorro III Fast RAM for the 68040.":
+        state->amiga_ap68040 ? "Zorro II Fast RAM. Update the 68040 core for Zorro III memory.":
         "Zorro II fast memory; chipset always has 2 MiB chip RAM.",
         state->amiga_ap68040 ? MT_MENU_ACTION_NONE:MT_MENU_ACTION_TOGGLE_CORE_OPTION,
         2U,!state->amiga_ap68040,state->amiga_ap68040 ? MT_UI_COLOR_TEXT:MT_UI_COLOR_BLUE);

@@ -44,7 +44,7 @@ module multitini_amiga_memory #(
     input wire chip_oe_n,chip_we_n,chip_ub_n,chip_lb_n,chip_long,
     output wire [15:0] chip_rdata,chip_rdata2,
     output wire [47:0] chip_rdata48,
-    input wire cpu_req,input wire [28:1] cpu_addr,
+    input wire cpu_req,input wire [29:1] cpu_addr,
     input wire [15:0] cpu_wdata,input wire [1:0] cpu_state,
     input wire cpu_ub_n,cpu_lb_n,cpu_long,input wire [15:0] cpu_wdata2,
     output wire [15:0] cpu_rdata,cpu_rdata2,output wire cpu_ready,
@@ -55,7 +55,7 @@ module multitini_amiga_memory #(
     output wire run_enable,busy,output reg fault,
     output wire [2:0] profile_events,
     output wire [7:0] monitor,
-    output reg [24:0] memory_addr,output reg memory_write,
+    output reg [28:0] memory_addr,output reg memory_write,
     output reg [63:0] memory_wdata,output reg [7:0] memory_wstrb,
     output reg memory_burst,
     output wire memory_valid,input wire memory_ready,
@@ -64,7 +64,7 @@ module multitini_amiga_memory #(
     localparam integer LINES=1<<INDEX_BITS;
     localparam integer WORD_BITS=INDEX_BITS+2;
     localparam integer WORDS=1<<WORD_BITS;
-    localparam integer TAG_BITS=20-INDEX_BITS;
+    localparam integer TAG_BITS=24-INDEX_BITS;
     localparam integer WB_DEPTH=1<<WB_BITS;
     localparam [1:0] IDLE=0,SEND=1,WAIT=2;
     // Request owners; DRAIN marks a posted-write transaction.
@@ -76,12 +76,12 @@ module multitini_amiga_memory #(
 
     reg [1:0] state,owner;
     reg chip_done,cpu_done,chip_seen;
-    reg [64:0] cpu_key;
+    reg [65:0] cpu_key;
     wire cpu_write=cpu_state==2'b11;
     wire [15:0] key_data=cpu_write ?
         {cpu_ub_n ? 8'd0 : cpu_wdata[15:8],cpu_lb_n ? 8'd0 : cpu_wdata[7:0]} : 16'd0;
     wire [15:0] key_data2=cpu_write && cpu_long ? cpu_wdata2 : 16'd0;
-    wire [64:0] current_cpu_key={cpu_addr,key_data,cpu_state,cpu_ub_n,cpu_lb_n,cpu_long,key_data2};
+    wire [65:0] current_cpu_key={cpu_addr,key_data,cpu_state,cpu_ub_n,cpu_lb_n,cpu_long,key_data2};
     wire chip_need=chip_c1 && (!chip_oe_n || !chip_we_n) && !chip_done;
 
 
@@ -101,12 +101,12 @@ module multitini_amiga_memory #(
             if(long)place_mask[((position+2'd1)&2'b11)*2+:2]=2'b11;
         end
     endfunction
-    // The 040 wrapper marks its 16 MiB window separately from the legacy
+    // The 040 wrapper marks its 256 MiB window separately from the legacy
     // banks. Keep the bank in all cache tags and posted-write addresses.
-    wire extra_fast=USE_AP68040 && cpu_addr[28:24]==5'b01000;
+    wire extra_fast=USE_AP68040 && cpu_addr[29];
     wire line_selected=cpu_req && cpu_line && extra_fast && !cpu_line_stop;
-    wire [24:0] cpu_memory_addr=extra_fast ? {1'b1,cpu_addr[23:1],1'b0} :
-        {1'b0,|cpu_addr[28:26],cpu_addr[22:1],1'b0};
+    wire [28:0] cpu_memory_addr=extra_fast ? {1'b1,cpu_addr[27:1],1'b0} :
+        {5'd0,|cpu_addr[28:26],cpu_addr[22:1],1'b0};
 
 
     // Tag invalidation sweep after reset; nothing is looked up until done.
@@ -114,31 +114,31 @@ module multitini_amiga_memory #(
     wire initialized=sweep[INDEX_BITS];
     // Line fill in flight.
     reg [1:0] beat,fill_word,fill_pos;
-    reg [24:5] fill_line;
+    reg [28:5] fill_line;
     reg fill_ok,drain_cpu;
     // AP68040 Zorro III streaming read buffer. Adjacent DDR lines use
     // different slots. Register the selected 16-byte reply before sending
     // it to the gated native clock and retain it until the request retires.
     reg line_fill,speculative;
     reg [255:0] line_store[0:1];
-    reg [24:5] line_tag_full[0:1];
+    reg [28:5] line_tag_full[0:1];
     reg [3:0] line_present[0:1];
-    wire [24:5] cpu_line_tag=cpu_memory_addr[24:5];
+    wire [28:5] cpu_line_tag=cpu_memory_addr[28:5];
     wire [1:0] cpu_line_first_beat={cpu_memory_addr[4],1'b0};
     wire line_slot=cpu_line_tag[5];
     wire [1:0] cpu_line_present=line_present[line_slot][cpu_line_first_beat+:2];
     reg line_seen,prefetch_pending;
-    reg [24:5] last_cpu_line,prefetch_tag;
+    reg [28:5] last_cpu_line,prefetch_tag;
     wire new_cpu_line=line_selected && (!line_seen || last_cpu_line!=cpu_line_tag);
     wire prefetch_slot=prefetch_tag[5];
     wire prefetch_resident=line_tag_full[prefetch_slot]==prefetch_tag && (&line_present[prefetch_slot]);
     wire [63:0] cpu_line_first=line_store[line_slot][cpu_line_first_beat*64+:64];
     wire [63:0] cpu_line_second=line_store[line_slot][(cpu_line_first_beat+2'd1)*64+:64];
     reg line_reply_valid;
-    reg [24:4] line_reply_tag;
+    reg [28:4] line_reply_tag;
     reg [127:0] line_reply_data;
     wire line_buffer_hit=line_tag_full[line_slot]==cpu_line_tag && (&cpu_line_present);
-    wire line_reply_hit=line_reply_valid && line_reply_tag==cpu_memory_addr[24:4];
+    wire line_reply_hit=line_reply_valid && line_reply_tag==cpu_memory_addr[28:4];
     assign cpu_line_ready=line_selected && line_reply_hit && !fault;
     assign cpu_line_data=line_reply_data;
     wire completed_request=cpu_done && (AP_REQUEST_GAP || cpu_key==current_cpu_key);
@@ -147,8 +147,8 @@ module multitini_amiga_memory #(
     wire line_need=line_selected && !line_buffer_hit && !line_reply_hit;
     wire request_valid=chip_need || cpu_need || line_need || load_valid;
     wire [1:0] request_owner=chip_need ? CHIP : (cpu_need || line_need) ? CPU : load_valid ? LOAD : CHIP;
-    wire [24:0] request_addr=chip_need ? {2'b00,chip_addr[22:1],1'b0} :
-        (cpu_need || line_need) ? cpu_memory_addr : load_valid ? {1'b0,load_addr} : 25'd0;
+    wire [28:0] request_addr=chip_need ? {6'd0,chip_addr[22:1],1'b0} :
+        (cpu_need || line_need) ? cpu_memory_addr : load_valid ? {5'd0,load_addr} : 29'd0;
     wire request_write=chip_need ? !chip_we_n : cpu_need ? cpu_state==2'b11 : line_need ? 1'b0 : load_valid;
     wire [63:0] request_data=chip_need ? place_data(chip_addr[2:1],chip_wdata,chip_wdata2,chip_long) :
         cpu_need ? place_data(cpu_addr[2:1],cpu_wdata,cpu_wdata2,cpu_long) :
@@ -160,11 +160,11 @@ module multitini_amiga_memory #(
     // Retire slot: one accepted write, merged and applied on the next edge.
     // Its payload loads every edge; only rs_valid records an acceptance.
     reg rs_valid,rs_cpu;
-    reg [24:3] rs_addr;
+    reg [28:3] rs_addr;
     reg [63:0] rs_data;
     reg [7:0] rs_mask;
     // Posted write buffer: unlaunched entries only, oldest at wb_head.
-    (* ram_style="registers" *) reg [24:3] wb_addr[0:WB_DEPTH-1];
+    (* ram_style="registers" *) reg [28:3] wb_addr[0:WB_DEPTH-1];
     (* ram_style="registers" *) reg [63:0] wb_data[0:WB_DEPTH-1];
     (* ram_style="registers" *) reg [7:0] wb_strb[0:WB_DEPTH-1];
     reg [WB_DEPTH-1:0] wb_valid,wb_cpu;
@@ -177,8 +177,8 @@ module multitini_amiga_memory #(
     // Lookup of the selected chip or CPU request, every service edge.
     wire [INDEX_BITS-1:0] line_index=request_addr[INDEX_BITS+4:5];
     wire [TAG_BITS:0] line_tag=tags[line_index];
-    wire tag_hit=line_tag[TAG_BITS] && line_tag[TAG_BITS-1:0]==request_addr[24:INDEX_BITS+5];
-    wire rs_word=rs_valid && rs_addr==request_addr[24:3];
+    wire tag_hit=line_tag[TAG_BITS] && line_tag[TAG_BITS-1:0]==request_addr[28:INDEX_BITS+5];
+    wire rs_word=rs_valid && rs_addr==request_addr[28:3];
     wire lookup=initialized && !fault && request_valid && request_owner!=LOAD;
     wire hit=lookup && !request_write && tag_hit && !rs_word && (chip_need || !line_need);
     // Write acceptance uses registered state only: room in the buffer, with
@@ -193,29 +193,29 @@ module multitini_amiga_memory #(
     wire [WB_DEPTH-1:0] wb_line_match;
     genvar g;
     generate for(g=0;g<WB_DEPTH;g=g+1)begin:g_wb_line
-        assign wb_line_match[g]=wb_valid[g] && wb_addr[g][24:5]==request_addr[24:5];
+        assign wb_line_match[g]=wb_valid[g] && wb_addr[g][28:5]==request_addr[28:5];
     end endgenerate
-    wire wb_line_hit=(|wb_line_match) || (rs_valid && rs_addr[24:5]==request_addr[24:5]);
+    wire wb_line_hit=(|wb_line_match) || (rs_valid && rs_addr[28:5]==request_addr[28:5]);
     wire launch_fill=lookup && !request_write && !hit && state==IDLE && !wb_line_hit;
     // Keep an isolated partial Zorro III beat open for its neighbouring
     // longword. Bound the delay for a lone store, and drain immediately on
     // an ordering dependency, another queued beat, or a lifecycle request.
     reg [4:0] combine_age;
-    wire combine_wait=USE_AP68040 && wb_count==1 && wb_addr[wb_head][24] &&
+    wire combine_wait=USE_AP68040 && wb_count==1 && wb_addr[wb_head][28] &&
         wb_strb[wb_head]!=8'hff && !(&combine_age) && !load_valid && !cpu_line_stop &&
         !(wb_line_hit && lookup && !request_write) && !(rs_valid && rs_addr!=wb_addr[wb_head]);
     wire launch_drain=state==IDLE && initialized && !fault && !wb_empty && !launch_fill && !combine_wait;
     wire drained=state==IDLE && initialized && !fault && wb_empty && !rs_valid;
     assign load_ready=drained && !chip_need && !cpu_need && !line_need;
     wire launch_load=load_valid && load_ready;
-    // The top bit selects the 16 MiB bank. An increment past its end clears
+    // The top bit selects the 256 MiB bank. An increment past its end clears
     // that bit. Start only with a drained write queue and no demand owner.
     wire launch_prefetch=USE_AP68040 && !cpu_line_stop && prefetch_pending &&
-        !prefetch_resident && !new_cpu_line && prefetch_tag[24] && drained && !request_valid;
-    wire line_invalidate=accept_write && request_addr[24] &&
-        line_tag_full[request_addr[5]]==request_addr[24:5];
+        !prefetch_resident && !new_cpu_line && prefetch_tag[28] && drained && !request_valid;
+    wire line_invalidate=accept_write && request_addr[28] &&
+        line_tag_full[request_addr[5]]==request_addr[28:5];
     wire line_cancel=cpu_line_stop || memory_fault ||
-        (line_invalidate && fill_line==request_addr[24:5]);
+        (line_invalidate && fill_line==request_addr[28:5]);
 
     // One block-RAM write port: fill beats or the retire slot updating a
     // resident line. They never coincide: no write is accepted during a fill,
@@ -228,7 +228,7 @@ module multitini_amiga_memory #(
     wire cache_last=fill_last && !speculative;
     wire [TAG_BITS:0] rs_tag=tags[rs_addr[INDEX_BITS+4:5]];
     wire rs_update=rs_valid && initialized && !fault &&
-        rs_tag[TAG_BITS] && rs_tag[TAG_BITS-1:0]==rs_addr[24:INDEX_BITS+5];
+        rs_tag[TAG_BITS] && rs_tag[TAG_BITS-1:0]==rs_addr[28:INDEX_BITS+5];
     wire bram_we=cache_beat || rs_update;
     wire [WORD_BITS-1:0] bram_waddr=cache_beat ? {fill_line[INDEX_BITS+4:5],beat} : rs_addr[WORD_BITS+2:3];
     wire [63:0] bram_wdata=cache_beat ? memory_rdata : rs_data;
@@ -239,7 +239,7 @@ module multitini_amiga_memory #(
     wire [INDEX_BITS-1:0] tag_waddr=!initialized ? sweep[INDEX_BITS-1:0] :
         cache_last ? fill_line[INDEX_BITS+4:5] : launch_load ? load_addr[INDEX_BITS+4:5] : line_index;
     wire [TAG_BITS:0] tag_wdata=initialized && cache_last && fill_ok && !memory_fault ?
-        {1'b1,fill_line[24:INDEX_BITS+5]} : {(TAG_BITS+1){1'b0}};
+        {1'b1,fill_line[28:INDEX_BITS+5]} : {(TAG_BITS+1){1'b0}};
 
     always @(posedge clk)if(hit)bram_q<=data[request_addr[WORD_BITS+2:3]];
     integer lane;
@@ -329,7 +329,7 @@ module multitini_amiga_memory #(
             if(!line_selected || fault)line_reply_valid<=0;
             else if(!line_reply_hit && line_buffer_hit)begin
                 line_reply_valid<=1;
-                line_reply_tag<=cpu_memory_addr[24:4];
+                line_reply_tag<=cpu_memory_addr[28:4];
                 line_reply_data<={word_at(cpu_line_first,0),word_at(cpu_line_first,1),
                                   word_at(cpu_line_first,2),word_at(cpu_line_first,3),
                                   word_at(cpu_line_second,0),word_at(cpu_line_second,1),
@@ -376,7 +376,7 @@ module multitini_amiga_memory #(
             end
             if(launch_fill && request_owner==CPU)begin cpu_done<=0;cpu_key<=current_cpu_key;cpu_fill_live<=!line_need;end
             rs_valid<=accept_write;rs_cpu<=request_owner==CPU;
-            rs_addr<=request_addr[24:3];rs_data<=request_data;rs_mask<=request_mask;
+            rs_addr<=request_addr[28:3];rs_data<=request_data;rs_mask<=request_mask;
             // Write buffer: pop on launch; the retire slot merges into the
             // youngest unlaunched entry for the same word, otherwise appends.
             if(merge)begin
@@ -397,14 +397,14 @@ module multitini_amiga_memory #(
             if(cache_beat && rs_update)fault<=1;
             case(state)
                 IDLE:if(launch_fill)begin
-                    owner<=request_owner;fill_line<=request_addr[24:5];fill_word<=request_addr[4:3];
+                    owner<=request_owner;fill_line<=request_addr[28:5];fill_word<=request_addr[4:3];
                     fill_pos<=request_addr[2:1];beat<=0;fill_ok<=1;
-                    memory_addr<={request_addr[24:5],5'b00000};memory_write<=0;memory_burst<=1;
+                    memory_addr<={request_addr[28:5],5'b00000};memory_write<=0;memory_burst<=1;
                     memory_wdata<=0;memory_wstrb<=0;state<=SEND;
                     speculative<=0;
                     line_fill<=request_owner==CPU && line_need;
                     if(request_owner==CPU && line_need)begin
-                        line_tag_full[request_addr[5]]<=request_addr[24:5];
+                        line_tag_full[request_addr[5]]<=request_addr[28:5];
                         line_present[request_addr[5]]<=0;
                     end
                 end else if(launch_drain)begin
@@ -415,7 +415,7 @@ module multitini_amiga_memory #(
                 end else if(launch_load)begin
                     speculative<=0;
                     owner<=LOAD;cpu_done<=0;
-                    memory_addr<={1'b0,load_addr[23:3],3'b000};memory_write<=1;memory_burst<=0;
+                    memory_addr<={5'd0,load_addr[23:3],3'b000};memory_write<=1;memory_burst<=0;
                     memory_wdata<=request_data;memory_wstrb<=request_mask;state<=SEND;
                 end else if(launch_prefetch)begin
                     owner<=CPU;fill_line<=prefetch_tag;fill_word<=0;fill_pos<=0;beat<=0;fill_ok<=1;

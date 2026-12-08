@@ -135,7 +135,8 @@ def fastchip() -> str:
     input wire clk_sys,reset,sel,
     output wire sel_ack,ready,
     input wire [23:0] addr,input wire [15:0] din,
-    output wire [15:0] dout,
+    output wire [15:0] dout,dout_next,
+    output wire pair_ready,input wire pair_request,
     input wire lds,uds,rnw,longword,ide_ena,
     output wire ide_irq,output wire [5:0] ide_req,
     input wire [4:0] ide_address,input wire ide_write,ide_read,
@@ -148,6 +149,8 @@ assign ready=ide_ready;
 assign dout=ide_dout;
 """
     body=text[start:stop]
+    body=replace_once(body, ".data_out(ide_dout),", ".data_out(ide_dout), .data_next(dout_next), .pair_ready(pair_ready),")
+    body=replace_once(body, ".longword(longword),", ".longword(longword | (pair_request && pair_ready)),")
     body=replace_once(body,"\t.ide_req(ide_req),","\t.monitor(monitor),\n\t.ide_req(ide_req),")
     return NOTICE + header + interface + body + "\nendmodule\n"
 
@@ -155,6 +158,10 @@ assign dout=ide_dout;
 def ide() -> str:
     text=(SOURCE / "rtl/ide.v").read_text()
     text=replace_once(text,"\toutput      [1:0] drive_en,","\toutput [5:0] monitor,\n\toutput      [1:0] drive_en,")
+    text=replace_once(text,"output            no_data,", "output            pair_available,\n\toutput            no_data,")
+    text=replace_once(text,"assign drq      = status[3];", """assign drq      = status[3];
+// A pair must fit inside the current DRQ block, including at an odd FIFO index.
+assign pair_available = drq && ({2'b0, io_cnt} + 16'd1 < blk_size);""")
     text=replace_once(text,"endmodule", """// Read-only diagnostics. Retire words on the SAME falling-strobe edge as
 // io_cnt, and qualify this pre-edge bundle by the accepted native clock.
 reg monitor_old_stb=0,monitor_wide=0,monitor_read=0;
@@ -190,6 +197,14 @@ endmodule""")
 
 def gayle() -> str:
     text=(SOURCE / "rtl/gayle.v").read_text()
+    text=replace_once(text, "output [15:0] data_out,", "output [15:0] data_out,data_next,\n\toutput pair_ready,")
+    text=replace_once(text, "wire [31:0] tfr", """wire pair0,pair1;
+assign pair_ready = sel_tfr && rd && addr[4:1]==0 && (port_num ? pair1 : pair0);
+assign data_next = tfr[31:16];
+wire [31:0] tfr""")
+    for port in (0,1):
+        token=f".no_data(ide{port}_nodata)"
+        text=replace_once(text, token, f".pair_available(pair{port}),\n\t"+token)
     text=replace_once(text,"\toutput        led\n", "\toutput [5:0] monitor,\n\toutput        led\n")
     text=replace_once(text,"\t.request(ide_req[2:0]),", "\t.monitor(monitor),\n\t.request(ide_req[2:0]),")
     return NOTICE+text
@@ -274,15 +289,19 @@ def cpu() -> str:
     (!bootrom && (&cpu_addr_m[23:22])) : (turbokick_d & !cpustate);""")
     text = replace_once(text, "long_cand & s21_en & sel_zram &",
                         "long_cand & s21_en & (sel_zram | (USE_AP68040 & sel_kickram)) &")
+    text = replace_once(text, "input      [15:0] fastchip_dout,", "input      [15:0] fastchip_dout, fastchip_dout_next,\n\tinput             fastchip_pair_ready,\n\toutput            fastchip_pair_request,")
+    text = replace_once(text, "wire sel_zram;", "assign fastchip_pair_request = USE_AP68040 && long_cand && wr_p;\nwire sel_zram;")
+    text = replace_once(text, "output     [28:1] ramaddr,", "output     [29:1] ramaddr,")
+    text = replace_once(text, "|ramaddr[28:26]", "ramaddr[29] | (|ramaddr[28:26])")
     text = replace_once(text, "wire sel_zram;", """wire sel_zram, legacy_zram;
 wire [28:1] legacy_ramaddr;
-reg fast16_enabled;
-reg [7:0] fast16_base;
-wire fast16_select = USE_AP68040 && fast16_enabled && cpu_addr[31:24] == fast16_base;
-assign sel_zram = legacy_zram || fast16_select;
-// The 16 MiB expansion has its own DDR bank. Keep guest base bits out of
+reg z3_fast_enabled;
+reg [3:0] z3_fast_base;
+wire z3_fast_select = USE_AP68040 && z3_fast_enabled && cpu_addr[31:28] == z3_fast_base;
+assign sel_zram = legacy_zram || z3_fast_select;
+// The 256 MiB expansion has its own DDR bank. Keep guest base bits out of
 // the bank offset so a different assigned base cannot alias low memory.
-assign ramaddr = fast16_select ? {4'b0100, 1'b0, cpu_addr[23:1]} : legacy_ramaddr;""")
+assign ramaddr = z3_fast_select ? {2'b10, cpu_addr[27:1]} : {1'b0,legacy_ramaddr};""")
     text = replace_once(text, ".sel_zram      (sel_zram      )", ".sel_zram      (legacy_zram   )")
     text = replace_once(text, ".ramaddr       (ramaddr       )", ".ramaddr       (legacy_ramaddr)")
     # The 040 presents both halves together. Use the existing arbitrated AGA
@@ -306,10 +325,10 @@ reg ap_chip_wide; // Width actually granted for the cycle returning chipready.""
         .clk(clk), .cpu_clk(ap_clk), .cpu_bclk(ap_bclk),
         .pipeline_events(ap_pipeline_events), .bus_wait(ap_bus_wait),
         .reset_n(reset), .ipl_n(chip_ipl), .fast_top(fast_top), .kick_mapped(!bootrom && !cdtv_mode),
-        .fast16_enabled(fast16_enabled), .fast16_base(fast16_base),
-        .wide_selected(ramlong1 | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
+        .z3_fast_enabled(z3_fast_enabled), .z3_fast_base(z3_fast_base),
+        .wide_selected(ramlong1 | (fastchip_pair_request && fastchip_pair_ready) | (ap_chip_wide & chipready & ~ramsel_i & ~fastchip_selack)),
         .fast_ram_selected(sel_zram), .ready(clkena_p_throttled),
-        .data_in(cpu_din), .data_next(ramdout_hi),
+        .data_in(cpu_din), .data_next(fastchip_selack ? fastchip_dout_next : ramdout_hi),
         .line_request(ram_line_req), .line_ready(ram_line_ready), .line_in(ram_line_data),
         .address(cpu_addr_p), .data_out(cpu_dout_p), .data_low(cpu_dout_lo_p),
         .bus_state(cpustate_p), .read_cycle(wr_p), .uds_n(uds_p), .lds_n(lds_p),
@@ -348,13 +367,13 @@ assign cpu_step = clkena_p_throttled;""")
     text = replace_once(text, "ac_cdtv     <= cdtv_mode;", "ac_cdtv     <= 1'b0;")
     text = replace_once(text, "assign toccata_ena = ~ac_toccata & ~cdtv_mode;", "assign toccata_ena = 1'b0;")
     text = replace_once(text, "assign a2065_ena   = ~ac_a2065;", "assign a2065_ena   = 1'b0;")
-    text = replace_once(text, "\t// Zorro III RAM 128MB/256MB/384MB", """\t// 16 MiB Zorro III AutoConfig in the Minimig $00E80000 window.
+    text = replace_once(text, "\t// Zorro III RAM 128MB/256MB/384MB", """\t// 256 MiB Zorro III AutoConfig in the Minimig $00E80000 window.
 \telse if (USE_AP68040 && ac_memcard == 3'd4) begin
 \t\tcase (chip_addr[6:1])
-\t\t\t6'h00: autocfg_data = 4'ha; // er_Type $A0: Zorro III memory, size code 0
-\t\t\t6'h01: autocfg_data = 4'h0;
+\t\t\t6'h00: autocfg_data = 4'ha; // er_Type $A4: Zorro III memory, size code 4
+\t\t\t6'h01: autocfg_data = 4'h4;
 \t\t\t6'h02: autocfg_data = 4'he; // inverted product $10 and manufacturer $139C
-\t\t\t6'h04: autocfg_data = 4'h4; // inverted er_Flags $B0: 16 MiB, full size, shutup
+\t\t\t6'h04: autocfg_data = 4'h4; // inverted er_Flags $B0: 256 MiB, full size, shutup
 \t\t\t6'h08: autocfg_data = 4'he;
 \t\t\t6'h09: autocfg_data = 4'hc;
 \t\t\t6'h0a: autocfg_data = 4'h6;
@@ -365,14 +384,14 @@ assign cpu_step = clkena_p_throttled;""")
 \tend
 \t// Zorro III RAM 128MB/256MB/384MB""")
     text = replace_once(text, "\t\tz2ram_ena   <= 0;", """\t\tz2ram_ena   <= 0;
-\t\tfast16_enabled <= 1'b0;
-\t\tfast16_base <= 8'd0;""")
+\t\tz3_fast_enabled <= 1'b0;
+\t\tz3_fast_base <= 4'd0;""")
     text = replace_once(text, "\t\telse if(ac_memcard[2]) begin", """\t\telse if (USE_AP68040 && ac_memcard == 3'd4) begin
 \t\t\t// Kickstart writes the low address byte at $48, then the base
-\t\t\t// word at $44. A 16 MiB card uses only address bits 31:24.
-\t\t\tif (chip_addr[6:1] == 6'h22 && cpu_dout[15:8] != 0) begin
-\t\t\t\tfast16_base <= cpu_dout[15:8];
-\t\t\t\tfast16_enabled <= 1'b1;
+\t\t\t// word at $44. A 256 MiB card uses only address bits 31:28.
+\t\t\tif (chip_addr[6:1] == 6'h22 && cpu_dout[15:12] != 0 && cpu_dout[11:8] == 0) begin
+\t\t\t\tz3_fast_base <= cpu_dout[15:12];
+\t\t\t\tz3_fast_enabled <= 1'b1;
 \t\t\t\tac_memcard <= 0;
 \t\t\tend else if (chip_addr[6:1] == 6'h26) begin
 \t\t\t\tac_memcard <= 0;
@@ -393,7 +412,7 @@ def userio() -> str:
 			cpu_cfg <= t_cpu_config[1:0]==2'b11 && !t_cpu_config[5] ? 5'h03 : 5'h07;
 		else
 			cpu_cfg <= {1'b0, (t_cpu_config[1:0]==2'b11) & t_cpu_config[6], (t_cpu_config[1:0]==2'b11) & t_cpu_config[5], {2{t_cpu_config[1:0]==2'b11}}}; // bit3 selects alternate-edge 68020 execution""")
-    text = replace_once(text, "memory_config[5:0] <= t_memory_config[5:0];", """// The host's $43 selects the 16 MiB card on AGA + 68040. Bit 6
+    text = replace_once(text, "memory_config[5:0] <= t_memory_config[5:0];", """// The host's $43 selects the 256 MiB card on AGA + 68040. Bit 6
 \t\t// remains disabled in the native register, where it controls HRTMon.
 \t\tmemory_config[5:0] <= {((AGA_PAL && USE_AP68040 && t_memory_config == 8'h43) ? 2'd0 :
 \t\t                        t_memory_config[5:4] == 2'd2 ? 2'd2 : 2'd3), 4'h3};""")
@@ -576,9 +595,9 @@ def generated() -> dict[str, str]:
     ddr=replace_once(ddr,"module multitini_apple_iigs_ddr_path",NOTICE+"// Adapt the IIgs AXI protocol to the Amiga DDR banks.\nmodule multitini_amiga_ddr_path")
     ddr=replace_once(ddr,"Dedicated IIgs RAM/ROM aperture", "Dedicated Amiga RAM/ROM apertures")
     ddr=replace_once(ddr,"in the IIgs image", "in the Amiga image")
-    ddr=replace_once(ddr,"input wire [23:0] core_memory_addr", "input wire [24:0] core_memory_addr")
+    ddr=replace_once(ddr,"input wire [23:0] core_memory_addr", "input wire [28:0] core_memory_addr")
     ddr=replace_once(ddr,"localparam [31:0] APERTURE=32'h24000000;",
-                     "wire [7:0] memory_bank=core_memory_addr[24] ? 8'h26 : 8'h24;")
+                     "wire [7:0] memory_bank=core_memory_addr[28] ? {4'h3,core_memory_addr[27:24]} : 8'h24;")
     ddr=replace_once(ddr,"APERTURE|{8'd0,core_memory_addr[23:3],3'b000}",
                      "{memory_bank,core_memory_addr[23:3],3'b000}")
     ddr=replace_once(ddr,"APERTURE|(core_memory_burst ?\n"

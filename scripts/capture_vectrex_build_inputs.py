@@ -29,7 +29,7 @@ def inputs(machine: str, *, amiga_ap68040: bool = False) -> list[Path]:
         ROOT / "scripts/build_and_export_xsa.tcl",
         ROOT / "scripts/run_native_tool.py",
         *[ROOT / "scripts" / name for name in (
-            "configure_vivado_run_profile.tcl", "vivado_run_threads.tcl",
+            "configure_vivado_run_profile.tcl", "vivado_run_threads.tcl", "check_standalone_slot.tcl",
             "optimize_c64_control_sets.tcl",
             "c64_timing_policy.tcl",
             "finish_c64_timing.tcl", "optimize_c64_cpu_margin.tcl",

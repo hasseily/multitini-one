@@ -28,6 +28,7 @@
 #define MT_AMIGA_HOST_FAST_IDE UINT32_C(0x00800000)
 #define MT_AMIGA_HOST_DIAGNOSTICS UINT32_C(0x00400000)
 #define MT_AMIGA_HOST_CAPABILITIES UINT32_C(0xd004)
+#define MT_AMIGA_HOST_FAST_RAM_256M UINT32_C(0x00000008)
 #define MT_AMIGA_HOST_FAST_RAM_16M UINT32_C(0x00000001)
 #define MT_AMIGA_HOST_CD32_BUTTONS UINT32_C(0x00000002)
 #define MT_AMIGA_HOST_AP68040_3X UINT32_C(0x00000004)
@@ -81,8 +82,12 @@ enum { MT_AMIGA_DIAG_CAPTURE_CYCLES,MT_AMIGA_DIAG_CAPTURE_ACCEPTED,
 enum { MT_AMIGA_CPU_STOCK=0, MT_AMIGA_CPU_68000_TURBO=1,
     MT_AMIGA_CPU_68020_TURBO=2, MT_AMIGA_CPU_68020_14=3, MT_AMIGA_CPU_AP68040_2X=4,
     MT_AMIGA_CPU_AP68040_3X=5 };
+/* AM01 byte 8 retains literal sizes for the original 4/8/16 MiB profiles. */
+#define MT_AMIGA_FAST_256_CODE UINT8_C(0xff)
 enum { MT_AMIGA_IDE_AUTO=0, MT_AMIGA_IDE_CLASSIC=1 };
 typedef struct {
-    uint8_t cpu, ntsc, fast_blitter, floppy_turbo, fast_mib, ide_compat;
+    uint8_t cpu, ntsc, fast_blitter, floppy_turbo;
+    uint16_t fast_mib;
+    uint8_t ide_compat;
 } mt_amiga_config_t;
 #endif

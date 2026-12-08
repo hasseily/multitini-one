@@ -106,7 +106,7 @@ static mt_supervisor_t make_supervisor(fake_backend_t *backend)
 {
     mt_supervisor_t supervisor;
     const mt_supervisor_ops_t ops = {
-        fake_quiesce, fake_load, fake_probe, fake_activate, fake_recover
+        fake_quiesce, fake_load, fake_probe, fake_activate, fake_recover, NULL
     };
     mt_supervisor_init(&supervisor, &ops, backend);
     return supervisor;

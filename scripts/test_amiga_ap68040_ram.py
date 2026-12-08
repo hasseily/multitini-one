@@ -15,9 +15,9 @@ sys.path.insert(0, str(ROOT / "software/amiga"))
 from m68k import Assembler
 
 
-def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False, operands: bool = False) -> bytes:
+def guest_code(movem_read: bool, fast256: bool, kick_test: bool = False, operands: bool = False) -> bytes:
     asm = Assembler()
-    ram_base = 0x40000000 if fast16 else 0
+    ram_base = 0x40000000 if fast256 else 0
     asm.ins("move.l", "#$80008000", "d0")
     asm.word(0x4e7b)  # MOVEC D0,CACR. Enable both AP68040 caches.
     asm.word(0x0002)
@@ -44,7 +44,7 @@ def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False, operands
                 addr = 0x270000 + (size * 8 + index) * 64 + offset
                 expected = 0
                 for lane in range(1 << size):
-                    byte = 0x1000000 + addr + lane
+                    byte = 0x10000000 + addr + lane
                     word = 0xb5ca0000 ^ (byte & ~3)
                     expected = (expected << 8) | ((word >> (8 * (3 - byte % 4))) & 255)
                 asm.ins("moveq", "#0", "d0")
@@ -102,20 +102,20 @@ def main() -> int:
     clocks = parser.add_mutually_exclusive_group()
     clocks.add_argument("--cpu-2x", action="store_true", help="Double PCLK while keeping the native bus speed")
     clocks.add_argument("--cpu-3x", action="store_true", help="Triple PCLK while keeping the native bus speed")
-    parser.add_argument("--operands", action="store_true", help="Verify cold Fast16 loads at 24 sizes and offsets")
+    parser.add_argument("--operands", action="store_true", help="Verify cold Fast256 loads at 24 sizes and offsets")
     parser.add_argument("--movem-read", action="store_true", help="Use the longer SysInfo-style MOVEM read sweep")
-    parser.add_argument("--fast16", action="store_true", help="Use the 16 MiB Zorro III bank for the data sweep")
+    parser.add_argument("--fast256", action="store_true", help="Use the 256 MiB Zorro III bank for the data sweep")
     parser.add_argument("--kick-test", action="store_true", help="Exercise ROM instruction hits, mapping changes and reload")
     args = parser.parse_args()
     build = args.build_dir.resolve()
     if not build.is_relative_to(ROOT / "build") or args.latency < 0:
         parser.error("Use a directory under build/ and a nonnegative latency")
     build.mkdir(parents=True, exist_ok=True)
-    if args.fast16 and not args.expect_burst:
-        parser.error("--fast16 requires --expect-burst")
-    if args.operands and (not args.fast16 or args.kick_test):
-        parser.error("--operands requires the Fast16 data sweep")
-    program = guest_code(args.movem_read, args.fast16, args.kick_test, args.operands)
+    if args.fast256 and not args.expect_burst:
+        parser.error("--fast256 requires --expect-burst")
+    if args.operands and (not args.fast256 or args.kick_test):
+        parser.error("--operands requires the Fast256 data sweep")
+    program = guest_code(args.movem_read, args.fast256, args.kick_test, args.operands)
     if len(program)>1024:
         raise ValueError("Guest exceeds the fixture ROM")
     (build / "guest.hex").write_text("".join(f"{byte:02x}\n" for byte in program.ljust(1024, b"\x00")))
@@ -145,7 +145,7 @@ def main() -> int:
         f"--testplusarg latency={args.latency}\n--testplusarg expect_burst={int(args.expect_burst)}\n"
         f"--testplusarg cpu_2x={int(args.cpu_2x)}\n--testplusarg movem_read={int(args.movem_read)}\n"
         f"--testplusarg cpu_3x={int(args.cpu_3x)}\n"
-        f"--testplusarg fast16={int(args.fast16)}\n--testplusarg kick_test={int(args.kick_test)}\n"
+        f"--testplusarg fast256={int(args.fast256)}\n--testplusarg kick_test={int(args.kick_test)}\n"
     )
     result = run("xsim", [top, "--runall", "--file", "xsim.args"])
     print(result)

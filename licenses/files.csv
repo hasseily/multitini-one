@@ -1,4 +1,5 @@
 path,origin,commit,license,status,notes
+firmware/platform/xilinx/pl_loader.c,Multitini and Appletini One,be9a227710098223b8dd515711d8c218cd4a5764,GPL-3.0-only,adapted,MIO strap read and bounded AXSS packet check adapted from ps_sources/lib/board_revision.c and multiboot.c
 third_party/atari-xt/upstream/LICENSE,Atari-XT by ThrudTheBarbarian,a4340eb034503c6189197480bccc55564e7708a5,LicenseRef-CERN-OHL-S-2.0-with-attribution,reference,Exact pinned Atari-XT source with upstream license and attribution retained
 third_party/atari-xt/upstream/README.md,Atari-XT by ThrudTheBarbarian,a4340eb034503c6189197480bccc55564e7708a5,LicenseRef-CERN-OHL-S-2.0-with-attribution,reference,Exact pinned Atari-XT source with upstream license and attribution retained
 third_party/atari-xt/upstream/hdl/a8_core.sv,Atari-XT by ThrudTheBarbarian,a4340eb034503c6189197480bccc55564e7708a5,LicenseRef-CERN-OHL-S-2.0-with-attribution,reference,Exact pinned Atari-XT source with upstream license and attribution retained
@@ -1217,3 +1218,6 @@ hdl/core/amiga/ap68040/ap68040_backend.sv,AP68040 and Multitini One,b16aa6a43d8e
 hdl/core/amiga/ap68040/ap040_fpu.v,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_fpif.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 third_party/amiga/ap68040/tools/isa.py,AP68040,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,imported,Microcode generator dependency
+hdl/sim/tb_amiga_ap68040_ram.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
+hdl/sim/tb_amiga_cd32.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
+scripts/test_amiga_ap68040_ram.py,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance

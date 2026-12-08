@@ -12,7 +12,7 @@ module tb_amiga_transport;
     wire [15:0] chip_rdata,chip_rdata2;
     wire [47:0] chip_rdata48;
     reg cpu_req=0;
-    reg [28:1] cpu_addr=0;
+    reg [29:1] cpu_addr=0;
     reg [15:0] cpu_wdata=0;
     reg [1:0] cpu_state=0;
     reg cpu_ub_n=1,cpu_lb_n=1,cpu_long=0;
@@ -26,25 +26,25 @@ module tb_amiga_transport;
     reg [23:0] load_addr=0;
     reg [7:0] load_data=0;
     wire load_ready,load_done,run_enable,busy,fault;
-    wire [24:0] memory_addr;
+    wire [28:0] memory_addr;
     wire memory_write,memory_valid,memory_burst;
     wire [63:0] memory_wdata;
     wire [7:0] memory_wstrb;
     reg memory_ready=1,memory_rvalid=0,memory_fault=0;
     reg [63:0] memory_rdata=0;
-    multitini_amiga_memory #(.INDEX_BITS(2),.USE_AP68040(1'b1)) memory_i(.monitor(),.*);
+    multitini_amiga_memory #(.INDEX_BITS(2),.USE_AP68040(1'b1)) memory_i(.monitor(),.profile_events(),.*);
 
-    reg [63:0] backing[0:4095];
+    reg [63:0] backing[0:65535];
     reg ddr_pending=0;
     integer delay_left=0,ddr_latency=12,ddr_count=0,write_count=0,read_count=0;
-    reg [24:0] accepted_addr;
+    reg [28:0] accepted_addr;
     reg [63:0] accepted_wdata;
     reg [7:0] accepted_mask;
     reg accepted_write,accepted_burst;
     reg [1:0] accepted_beat;
     integer slot,n;
-    function integer map_line(input [24:0] address);
-        map_line={address[24:21],address[10:3]};
+    function integer map_line(input [28:0] address);
+        map_line={address[28:21],address[10:3]};
     endfunction
     always @(posedge clk) begin
         memory_rvalid<=0;
@@ -101,7 +101,7 @@ module tb_amiga_transport;
             @(negedge clk);chip_c1=0;chip_we_n=1;chip_ub_n=1;chip_lb_n=1;tick;
         end
     endtask
-    task cpu_access(input [28:0] address,input writing,input [15:0] value);
+    task cpu_access(input [29:0] address,input writing,input [15:0] value);
         integer timeout;
         begin
             @(negedge clk);cpu_addr=address>>1;cpu_wdata=value;cpu_state=writing?3:1;cpu_ub_n=0;cpu_lb_n=0;cpu_req=1;
@@ -111,7 +111,7 @@ module tb_amiga_transport;
             @(negedge clk);cpu_req=0;tick;
         end
     endtask
-    task cpu_line_access(input [28:0] address);
+    task cpu_line_access(input [29:0] address);
         integer timeout;
         begin
             @(negedge clk);cpu_addr=address>>1;cpu_state=2;cpu_req=1;cpu_line=1;
@@ -168,7 +168,8 @@ module tb_amiga_transport;
     multitini_amiga_host host_i(
         .block_write(1'b0),.block_read(1'b0),.block_address(16'd0),.block_read_address(16'd0),
         .block_ram_read_address(7'd0),.block_wstrb(4'd0),.block_rdata(),
-        .guest_reset(1'b0),.native_config(16'h0663),.diag_cpu_reset_n(1'b1),
+        .guest_reset(1'b0),.cpu_triple_speed(1'b0),.profile_index(),.profile_data(16'd0),
+        .native_config(16'h0663),.diag_cpu_reset_n(1'b1),
         .diag_cpu_wait(1'b0),.diag_cpu_write(1'b0),.diag_ide(6'd0),.diag_memory(8'd0),.*);
     integer io_pulses=0,ide_reads=0,ide_writes=0;
     reg prior_strobe=0,prior_read=0,prior_write=0;
@@ -229,7 +230,7 @@ module tb_amiga_transport;
     // The DDR model owns n; these checks run while it is responding.
     integer before_reads,before_writes,waited,max_wait,i;
     initial begin
-        for(n=0;n<4096;n=n+1)backing[n]=0;
+        for(n=0;n<65536;n=n+1)backing[n]=0;
         backing[map_line(24'h000100)]=64'h7766554433221100;
         backing[map_line(24'ha00100)]=64'hfedcba9876543210;
         repeat(5)tick;
@@ -474,20 +475,27 @@ module tb_amiga_transport;
         // Equal low addresses must not share cache tags or posted writes
         // between the 040's expansion bank and the original aperture.
         cpu_access(29'h000100,1,16'h1234);
-        cpu_access(29'h8000100,1,16'habcd);
-        cpu_access(29'h8800100,1,16'hcdef);
-        cpu_access(29'h8000100,0,0);
+        cpu_access(30'h20000100,1,16'habcd);
+        cpu_access(30'h2f800100,1,16'hcdef);
+        cpu_access(30'h20000100,0,0);
         if(cpu_rdata!==16'habcd)$fatal(1,"040 expansion bank read aliases low DDR");
-        cpu_access(29'h8800100,0,0);
+        cpu_access(30'h2f800100,0,0);
         if(cpu_rdata!==16'hcdef)$fatal(1,"040 expansion bank upper half aliases lower half");
         cpu_access(29'h000100,0,0);
         if(cpu_rdata!==16'h1234)$fatal(1,"040 expansion bank write corrupted low DDR");
-        cpu_access(29'h08300040,1,16'h1357);
-        cpu_access(29'h08300060,1,16'h2468);
-        cpu_access(29'h08300080,1,16'hbad0);
-        cpu_line_access(29'h08300040);
+        // Same offset in every 16 MiB slice. Any missing upper address bit
+        // aliases two patterns, including in dirty queues and cache tags.
+        for(i=0;i<16;i=i+1)cpu_access(30'h20000180+(i<<24),1,16'ha100+i);
+        for(i=0;i<16;i=i+1)begin
+            cpu_access(30'h20000180+(i<<24),0,0);
+            if(cpu_rdata!==16'ha100+i)$fatal(1,"Zorro III slice %0d aliased: %h",i,cpu_rdata);
+        end
+        cpu_access(30'h20300040,1,16'h1357);
+        cpu_access(30'h20300060,1,16'h2468);
+        cpu_access(30'h20300080,1,16'hbad0);
+        cpu_line_access(30'h20300040);
         if(cpu_line_data[127:112]!==16'h1357)$fatal(1,"040 line read lost a prior posted write");
-        cpu_line_access(29'h08300060);
+        cpu_line_access(30'h20300060);
         if(cpu_line_data[127:112]!==16'h2468)$fatal(1,"040 second line data mismatch");
         wait_prefetch;
         @(negedge clk);chip_addr=24'h0002c0>>1;chip_wdata=16'h468a;
@@ -495,8 +503,8 @@ module tb_amiga_transport;
         tick;
         if(!memory_i.chip_done || !run_enable)$fatal(1,"Speculative fill blocked a chip write");
         @(negedge clk);chip_c1=0;chip_we_n=1;chip_ub_n=1;chip_lb_n=1;
-        cpu_access(29'h08300080,1,16'hdead);
-        cpu_line_access(29'h08300080);
+        cpu_access(30'h20300080,1,16'hdead);
+        cpu_line_access(30'h20300080);
         if(cpu_line_data[127:112]!==16'hdead)$fatal(1,"Matching store did not cancel a speculative fill");
         wait_prefetch;
         @(negedge clk);cpu_line_stop=1;
@@ -504,8 +512,8 @@ module tb_amiga_transport;
         if(memory_i.line_present[0]!=0 || memory_i.line_present[1]!=0 || memory_i.prefetch_pending)
             $fatal(1,"Stopping the guest published or retained a speculative reply");
         @(negedge clk);cpu_line_stop=0;
-        cpu_line_access(29'h08ffffc0);
-        cpu_line_access(29'h08ffffe0);
+        cpu_line_access(30'h2fffffc0);
+        cpu_line_access(30'h2fffffe0);
         while(busy)tick;
         repeat(24)begin
             tick;
@@ -554,4 +562,57 @@ module tb_amiga_transport;
         $finish;
     end
     initial begin #20000000;$fatal(1,"transport watchdog");end
+endmodule
+
+// Check the address actually presented to HP2, including both alignments.
+module tb_amiga_ddr_aperture;
+    reg clk=0, resetn=0, valid=0, writing=0, burst=0, rvalid=0, rlast=0, bvalid=0;
+    reg [28:0] addr=0;
+    wire ready, arvalid, awvalid, wvalid, fault;
+    wire [31:0] araddr, awaddr;
+    wire [3:0] arlen;
+    always #5 clk=~clk;
+    multitini_amiga_ddr_path dut(
+        .core_clk(clk),.core_resetn(resetn),.control_clk(clk),.control_resetn(resetn),
+        .control_reset_request(1'b0),.core_reset_request(1'b0),.core_memory_busy(1'b0),
+        .core_memory_addr(addr),.core_memory_valid(valid),.core_memory_write(writing),
+        .core_memory_burst(burst),.core_memory_wdata(64'd0),.core_memory_wstrb(8'hff),
+        .core_memory_ready(ready),.core_memory_fault(fault),.araddr(araddr),.arlen(arlen),
+        .arvalid(arvalid),.arready(1'b1),.rdata(64'd0),.rresp(2'd0),.rvalid(rvalid),.rlast(rlast),
+        .awaddr(awaddr),.awvalid(awvalid),.awready(1'b1),.wvalid(wvalid),.wready(1'b1),
+        .bresp(2'd0),.bvalid(bvalid));
+    task access(input [28:0] logical_addr,input [31:0] physical_addr,input wr,input line_fill);
+        begin
+            @(negedge clk);
+            if(!ready)$fatal(1,"HP2 busy before access");
+            addr=logical_addr;valid=1;writing=wr;burst=line_fill;
+            @(negedge clk);valid=0;
+            if(wr)begin
+                if({awvalid,wvalid,awaddr}!=={2'b11,physical_addr})
+                    $fatal(1,"HP2 write %h expected %h",awaddr,physical_addr);
+                @(negedge clk);bvalid=1;
+                @(negedge clk);bvalid=0;
+            end else begin
+                if(!arvalid || araddr!==physical_addr || arlen!==(line_fill ? 4'd3 : 4'd0))
+                    $fatal(1,"HP2 read %h length %d expected %h",araddr,arlen,physical_addr);
+                @(negedge clk);rvalid=1;
+                if(line_fill)repeat(3) @(negedge clk);
+                rlast=1;
+                @(negedge clk);rlast=0;rvalid=0;
+            end
+            if(fault || !ready)$fatal(1,"HP2 transaction did not retire cleanly");
+        end
+    endtask
+    initial begin
+        repeat(3) @(negedge clk);resetn=1;
+        access(29'h00000000,32'h24000000,0,0);
+        access(29'h00ffffff,32'h24fffff8,1,0);
+        for(integer bank=0;bank<16;bank=bank+1)begin
+            access(29'h10000003+(bank<<24),32'h30000000+(bank<<24),1,0);
+            access(29'h10ffffff+(bank<<24),32'h30ffffe0+(bank<<24),0,1);
+        end
+        access(29'h1fffffff,32'h3ffffff8,0,0);
+        $display("PASS AMIGA HP2 legacy and full 256 MiB read/write apertures");
+        $finish;
+    end
 endmodule

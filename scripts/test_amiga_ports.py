@@ -117,7 +117,7 @@ def main() -> int:
         raise SystemExit("AGA fetch coherence check did not report success")
     profiles = [("stock",0),("turbo",3),("half",7),("aga_stock",7),("aga_turbo",3)] if args.cpu else []
     if args.ap68040:
-        profiles.extend((("aga_040",3),("aga_040_2x",3),("aga_040_fast16",3),("aga_040_fast16_2x",3),("aga_040_fast16_3x",3)))
+        profiles.extend((("aga_040",3),("aga_040_2x",3),("aga_040_fast256",3),("aga_040_fast256_2x",3),("aga_040_fast256_3x",3)))
     if profiles:
         for profile,mode in profiles:
             snapshot=f"amiga_cpu_{profile}"
@@ -128,8 +128,8 @@ def main() -> int:
             (build / f"{snapshot}.log").write_text(log)
             if f"PASS Amiga CPU mode={mode}" not in log or "Fatal:" in log:
                 raise SystemExit(f"Amiga CPU profile {profile} did not report success; see {build / (snapshot + '.log')}")
-            if "fast16" in profile and "PASS 16 MiB Zorro III AutoConfig, bounds, and reset" not in log:
-                raise SystemExit(f"Amiga CPU profile {profile} did not prove the 16 MiB mapping")
+            if "fast256" in profile and "PASS 256 MiB Zorro III AutoConfig, bounds, and reset" not in log:
+                raise SystemExit(f"Amiga CPU profile {profile} did not prove the 256 MiB mapping")
     receipt["result"]="passed"
     (build / "report.json").write_text(json.dumps(receipt,indent=2)+"\n")
     print("PASS real Minimig ECS source elaboration and portable host smoke")

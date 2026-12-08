@@ -28,7 +28,8 @@ typedef enum {
     MT_SUPERVISOR_PROBE_FAILED,
     MT_SUPERVISOR_ACTIVATE_FAILED,
     MT_SUPERVISOR_ROLLBACK_FAILED,
-    MT_SUPERVISOR_INCOMPATIBLE_ABI
+    MT_SUPERVISOR_INCOMPATIBLE_ABI,
+    MT_SUPERVISOR_PREFLIGHT_FAILED
 } mt_supervisor_result_t;
 
 typedef struct {
@@ -44,6 +45,7 @@ typedef struct {
                  uint16_t abi_major, uint16_t abi_minor);
     int (*activate)(void *context, const mt_core_selection_t *selection);
     int (*recover)(void *context);
+    int (*preflight)(void *context, const mt_core_selection_t *selection);
 } mt_supervisor_ops_t;
 
 typedef struct {

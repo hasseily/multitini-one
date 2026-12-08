@@ -113,8 +113,10 @@ module tb_amiga_loader;
         if(!aga_config_valid || aga_error)$fatal(1,"AGA loader rejected AGA config");
         clear;ide_config(0,1,16);
         if(aga_config_valid || !aga_error)$fatal(1,"non-040 AGA loader accepted 16 MiB Fast RAM");
-        if(!ap_config_valid || ap_error || ap_config_bytes[71:64]!=16)
-            $fatal(1,"AGA 040 loader rejected 16 MiB Fast RAM");
+        if(ap_config_valid || !ap_error)$fatal(1,"256 MiB core accepted wrong Zorro III size");
+        clear;ide_config(0,1,255);
+        if(!ap_config_valid || ap_error || ap_config_bytes[71:64]!=255 || aga_config_valid || config_valid)
+            $fatal(1,"256 MiB AM01 capacity must be accepted only by the 040 core");
         clear;config_record(2,0,0,0,16);
         if(config_valid || !error)$fatal(1,"ECS loader accepted 16 MiB Fast RAM");
         clear;

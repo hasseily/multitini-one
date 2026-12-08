@@ -144,11 +144,14 @@ static mt_link_result_t uio(mt_core_link_t *link,uint8_t reg,uint16_t value,uint
     const mt_link_result_t deselect=mt_amiga_host_access(link,MT_AMIGA_HOST_SELECT,0U,polls,NULL);
     return r==MT_LINK_OK ? deselect:r;
 }
-bool mt_amiga_fast_ram_16_available(const mt_core_link_t *link)
+unsigned mt_amiga_z3_fast_mib(const mt_core_link_t *link)
 {
-    return link!=NULL && link->read32!=NULL &&
-        (link->read32(link->context,MT_AMIGA_HOST_CAPABILITIES)&MT_AMIGA_HOST_FAST_RAM_16M)!=0U;
+    if(link==NULL || link->read32==NULL)return 0U;
+    const uint32_t caps=link->read32(link->context,MT_AMIGA_HOST_CAPABILITIES);
+    return (caps&MT_AMIGA_HOST_FAST_RAM_256M) ? 256U:(caps&MT_AMIGA_HOST_FAST_RAM_16M) ? 16U:0U;
 }
+bool mt_amiga_fast_ram_16_available(const mt_core_link_t *link)
+{ return mt_amiga_z3_fast_mib(link)==16U; }
 bool mt_amiga_ap68040_3x_available(const mt_core_link_t *link)
 {
     return link!=NULL && link->read32!=NULL &&
@@ -157,9 +160,9 @@ bool mt_amiga_ap68040_3x_available(const mt_core_link_t *link)
 static mt_link_result_t profile_check(mt_core_link_t *link,const mt_amiga_config_t *c,bool aga_pal)
 {
     if(!mt_amiga_config_valid(c) || (aga_pal && c->cpu==MT_AMIGA_CPU_68020_14) ||
-       (!aga_pal && (c->cpu==MT_AMIGA_CPU_AP68040_2X || c->cpu==MT_AMIGA_CPU_AP68040_3X || c->fast_mib==16U)))return MT_LINK_BAD_ARGUMENT;
+       (!aga_pal && (c->cpu==MT_AMIGA_CPU_AP68040_2X || c->cpu==MT_AMIGA_CPU_AP68040_3X || c->fast_mib>=16U)))return MT_LINK_BAD_ARGUMENT;
     if(c->cpu==MT_AMIGA_CPU_AP68040_3X && !mt_amiga_ap68040_3x_available(link))return MT_LINK_ABI_MISMATCH;
-    if(c->fast_mib==16U && !mt_amiga_fast_ram_16_available(link))return MT_LINK_ABI_MISMATCH;
+    if(c->fast_mib>=16U && c->fast_mib!=mt_amiga_z3_fast_mib(link))return MT_LINK_ABI_MISMATCH;
     const uint32_t required=c->cpu==MT_AMIGA_CPU_68020_14 ? MT_AMIGA_HOST_CPU14:
         c->cpu==MT_AMIGA_CPU_AP68040_2X ? MT_AMIGA_HOST_AP68040_2X:0U;
     if(required!=0U && (link==NULL || link->read32==NULL ||
@@ -173,7 +176,7 @@ mt_link_result_t mt_amiga_native_configure(mt_core_link_t *link,const mt_amiga_c
     const uint16_t cpu=c->cpu==MT_AMIGA_CPU_68020_14 ? 0x5fU:
         c->cpu!=MT_AMIGA_CPU_STOCK ? 0x1fU:aga_pal ? 0x23U:0U;
     const uint16_t chipset=(uint16_t)((aga_pal ? 0x18U:8U)|(c->ntsc<<1U)|(c->cpu!=MT_AMIGA_CPU_STOCK ? 1U:0U));
-    const uint16_t fast=c->fast_mib==16U ? 4U:c->fast_mib==8U ? 3U:2U;
+    const uint16_t fast=c->fast_mib>=16U ? 4U:c->fast_mib==8U ? 3U:2U;
     const uint16_t memory=(uint16_t)(3U|(fast<<4U));
     const uint32_t capabilities=link!=NULL && link->read32!=NULL ? link->read32(link->context,MT_AMIGA_HOST_PORT):0U;
     const uint16_t ide=mt_amiga_fast_ide_enabled(c,capabilities) ? 7U:0x27U;

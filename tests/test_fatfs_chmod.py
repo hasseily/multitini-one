@@ -40,6 +40,7 @@ class ChmodTests(unittest.TestCase):
         self.stamp = self.xpfm.parent / self.namespace["XILFFS_READY_STAMP"]
         self.stamp.write_text(self.namespace["XILFFS_READY_DESCRIPTION"])
         (self.include / "ff.h").write_text("/* FatFs */\n")
+        (self.include / "ffconf.h").write_text("#define FF_USE_FASTSEEK\t1\n")
         (self.include / "xilffs_config.h").write_text(
             "#define FILE_SYSTEM_USE_LFN 1\n#define FILE_SYSTEM_FS_EXFAT\n"
             "#define FILE_SYSTEM_USE_CHMOD\n")

@@ -32,6 +32,84 @@
 static uint8_t bitstream_buffer[MT_CORE_BITSTREAM_MAX_BYTES]
     __attribute__((aligned(64)));
 static XDcfg devcfg;
+static unsigned board_straps = 2U;
+
+/* Board strap setup and AXSS contract follow Appletini board_revision.c and
+ * multiboot.c at be9a227710098223b8dd515711d8c218cd4a5764. */
+unsigned mt_pl_detect_board(void)
+{
+    const uint32_t mask = UINT32_C(3) << 16;
+    const uint32_t input_pullup = UINT32_C(0x1001);
+    const uint32_t mux = UINT32_C(0xfe);
+    const uint32_t mio16 = MT_SLCR_BASE + 0x740U;
+    const uint32_t mio17 = MT_SLCR_BASE + 0x744U;
+    const uint32_t direction = UINT32_C(0xe000a204);
+    const uint32_t output_enable = UINT32_C(0xe000a208);
+    const uint32_t inputs = UINT32_C(0xe000a060);
+    board_straps = 2U;
+    Xil_Out32(output_enable, Xil_In32(output_enable) & ~mask);
+    Xil_Out32(direction, Xil_In32(direction) & ~mask);
+    Xil_Out32(MT_SLCR_UNLOCK, MT_SLCR_UNLOCK_KEY);
+    Xil_Out32(mio16, (Xil_In32(mio16) & ~mux) | input_pullup);
+    Xil_Out32(mio17, (Xil_In32(mio17) & ~mux) | input_pullup);
+    Xil_Out32(MT_SLCR_LOCK, MT_SLCR_LOCK_KEY);
+    DATA_SYNC;
+    if ((Xil_In32(mio16) & (mux | input_pullup)) == input_pullup &&
+        (Xil_In32(mio17) & (mux | input_pullup)) == input_pullup &&
+        ((Xil_In32(direction) | Xil_In32(output_enable)) & mask) == 0U) {
+        usleep(100U);
+        const unsigned first = (Xil_In32(inputs) & mask) >> 16;
+        usleep(100U);
+        if (first == ((Xil_In32(inputs) & mask) >> 16))
+            board_straps = first;
+    }
+    return board_straps;
+}
+
+#define MT_PL_HEADER_BYTES 256U
+
+static uint32_t pcap_word(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static mt_pl_load_status_t board_accepts_image(const uint8_t *data, size_t size)
+{
+    if (board_straps == 3U) return MT_PL_LOAD_OK;
+    if (board_straps != 0U) return MT_PL_LOAD_BOARD_UNKNOWN;
+    const size_t words = (size < MT_PL_HEADER_BYTES ? size : MT_PL_HEADER_BYTES) / 4U;
+    size_t i = 0;
+    while (i < words && pcap_word(data + 4U*i) != UINT32_C(0xaa995566)) ++i;
+    for (++i; i < words;) {
+        const uint32_t packet = pcap_word(data + 4U*i++);
+        const size_t count = packet & 0x7ffU;
+        if (packet >> 29 != 1U || count > words-i) break;
+        if (packet == UINT32_C(0x3001a001)) {
+            if (pcap_word(data + 4U*i) == UINT32_C(0x41334231))
+                return MT_PL_LOAD_OK;
+            break;
+        }
+        i += count;
+    }
+    return MT_PL_LOAD_BOARD_INCOMPATIBLE;
+}
+
+mt_pl_load_status_t mt_pl_check_selection(
+    const char *directory, const mt_core_variant_t *variant)
+{
+    uint8_t header[MT_PL_HEADER_BYTES];
+    char path[MT_CORE_DIRECTORY_MAX + MT_CORE_FILENAME_MAX + 2U];
+    bool truncated;
+    if (board_straps == 3U) return MT_PL_LOAD_OK;
+    if (board_straps != 0U) return MT_PL_LOAD_BOARD_UNKNOWN;
+    if (mt_core_package_bitstream_path(directory, variant, path, sizeof path) != MT_CORE_PACKAGE_OK)
+        return MT_PL_LOAD_PATH_FAILED;
+    mt_sd_result_t read = mt_sd_storage_read_file_prefix(
+        path, header, sizeof header, &truncated, NULL, NULL);
+    if (read.status != MT_SD_OK) return MT_PL_LOAD_READ_FAILED;
+    return board_accepts_image(header, read.size);
+}
 
 static mt_pl_load_result_t result(mt_pl_load_status_t status,
                                   unsigned backend_status,
@@ -213,6 +291,9 @@ mt_pl_load_result_t mt_pl_load_selection(
     crc = mt_core_package_crc32(bitstream_buffer, read_result.size);
     if (crc != variant->bitstream_crc32)
         return result(MT_PL_LOAD_CRC_MISMATCH, 0U, crc, read_result.size);
+    /* Recheck the exact buffer submitted to PCAP, including rollback loads. */
+    const mt_pl_load_status_t board = board_accepts_image(bitstream_buffer, read_result.size);
+    if (board != MT_PL_LOAD_OK) return result(board, 0U, crc, read_result.size);
     return program_fabric(bitstream_buffer, read_result.size, crc);
 }
 
@@ -225,6 +306,8 @@ const char *mt_pl_load_status_name(mt_pl_load_status_t status)
     case MT_PL_LOAD_READ_FAILED: return "read failed";
     case MT_PL_LOAD_SIZE_MISMATCH: return "size mismatch";
     case MT_PL_LOAD_CRC_MISMATCH: return "CRC mismatch";
+    case MT_PL_LOAD_BOARD_UNKNOWN: return "Unknown board revision";
+    case MT_PL_LOAD_BOARD_INCOMPATIBLE: return "B1 requires an A3/B1-compatible core";
     case MT_PL_LOAD_DEVCFG_INIT_FAILED: return "DevCfg init failed";
     case MT_PL_LOAD_FABRIC_INIT_FAILED: return "fabric init failed";
     case MT_PL_LOAD_TRANSFER_FAILED: return "PCAP transfer failed";

@@ -191,6 +191,48 @@ static void check_data_sync(FATFS *fs, const char *path, int exfat)
 }
 #endif
 
+#if FF_USE_FASTSEEK
+static void check_fixed_file_map(void)
+{
+    FIL image,other;
+    BYTE block[4096],saved[512];
+    UINT count;
+    DWORD map[128];
+    const BYTE flags=FA_CREATE_ALWAYS|FA_READ|FA_WRITE;
+    assert(f_open(&image,"0:/mapped.hdf",flags)==FR_OK);
+    assert(f_open(&other,"0:/other.hdf",flags)==FR_OK);
+    for(unsigned i=0;i<16;++i) {
+        memset(block,i,sizeof block);
+        assert(f_write(&image,block,sizeof block,&count)==FR_OK && count==sizeof block);
+        assert(f_sync(&image)==FR_OK);
+        assert(f_write(&other,block,sizeof block,&count)==FR_OK && count==sizeof block);
+        assert(f_sync(&other)==FR_OK);
+    }
+    assert(f_close(&other)==FR_OK && f_close(&image)==FR_OK);
+    assert(f_open(&image,"0:/mapped.hdf",FA_READ|FA_WRITE)==FR_OK);
+    image.cltbl=map;map[0]=4;
+    assert(f_lseek(&image,CREATE_LINKMAP)==FR_NOT_ENOUGH_CORE && map[0]>4);
+    image.cltbl=NULL;
+    assert(f_lseek(&image,4096)==FR_OK && f_read(&image,saved,sizeof saved,&count)==FR_OK && saved[0]==1);
+    image.cltbl=map;map[0]=128;
+    assert(f_lseek(&image,CREATE_LINKMAP)==FR_OK && map[0]>4);
+    for(unsigned i=16;i-->0;) {
+        assert(f_lseek(&image,i*4096U)==FR_OK);
+        assert(f_read(&image,block,sizeof block,&count)==FR_OK && count==sizeof block);
+        for(unsigned j=0;j<sizeof block;j++)assert(block[j]==i);
+        memset(saved,i+32,sizeof saved);
+        assert(f_lseek(&image,i*4096U+3584U)==FR_OK);
+        assert(f_write(&image,saved,sizeof saved,&count)==FR_OK && count==sizeof saved);
+    }
+    assert(f_close(&image)==FR_OK && f_open(&image,"0:/mapped.hdf",FA_READ)==FR_OK);
+    for(unsigned i=0;i<16;i++) {
+        assert(f_read(&image,block,sizeof block,&count)==FR_OK && count==sizeof block);
+        for(unsigned j=0;j<sizeof block;j++)assert(block[j]==i+(j>=3584 ? 32U:0U));
+    }
+    assert(f_close(&image)==FR_OK);
+}
+#endif
+
 static void check_format(int exfat)
 {
     enum { flags = FA_CREATE_NEW | FA_WRITE };
@@ -240,6 +282,9 @@ static void check_format(int exfat)
     assert(f_close(&file) == FR_OK);
 #if DATA_SYNC
     check_data_sync(&fs, path, exfat);
+#endif
+#if FF_USE_FASTSEEK
+    check_fixed_file_map();
 #endif
     assert(f_mount(NULL,"0:",0) == FR_OK);
     printf("%s directory=%u data=1 reads=%u ioctl=1 errors-propagated\n",
