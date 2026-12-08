@@ -1092,6 +1092,7 @@ hdl/core/amiga/ports/paula_uart.v,MiSTer Minimig and Multitini One,e47c3457b486d
 hdl/core/amiga/ports/multitini_amiga_ddr_path.sv,Multitini One,,GPL-3.0-only,source-reviewed,Reproduced by scripts/port_amiga_core.py; ECS A600 only
 scripts/import_amiga_core.py,Multitini One,,GPL-3.0-only,source-reviewed,Original deterministic Minimig source import and port tool
 scripts/port_amiga_core.py,Multitini One,,GPL-3.0-only,source-reviewed,Original deterministic Minimig source import and port tool
+hdl/board/multitini_amiga_040_timing.xdc,Multitini One,,GPL-3.0-only,source-reviewed,Original AP68040 processor clock selection constraints
 hdl/board/multitini_amiga_timing.xdc,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/board/multitini_amiga_video_bridge.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
 hdl/board/multitini_amiga_video_normalizer.sv,Multitini One,,GPL-3.0-only,source-reviewed,Original ECS Amiga integration; host/simulation evidence remains separate from board acceptance
@@ -1213,5 +1214,6 @@ scripts/port_amiga_ap68040.py,Multitini One,,GPL-3.0-only,source-reviewed,AP6804
 scripts/package_amiga_040.py,Multitini One,,GPL-3.0-only,source-reviewed,Independent timing-gated AP68040 core package
 hdl/core/amiga/ap68040/ap68040_atc.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_backend.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
+hdl/core/amiga/ap68040/ap040_fpu.v,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 hdl/core/amiga/ap68040/ap68040_fpif.sv,AP68040 and Multitini One,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,ported,Reproduced by scripts/port_amiga_ap68040.py
 third_party/amiga/ap68040/tools/isa.py,AP68040,b16aa6a43d8e92190f1669859884485b3b4ea14b,GPL-2.0-or-later,imported,Microcode generator dependency

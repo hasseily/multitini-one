@@ -219,7 +219,7 @@ static void settings_load(void)
     bool valid=r.size==sizeof(settings_wire) && memcmp(settings_wire,"MTAMSET1",8U)==0 &&
         expected==crc32(settings_wire,sizeof(settings_wire)) && mt_amiga_config_decode(settings_wire+8U,&candidate);
     if(valid && ((aga_pal && candidate.cpu==MT_AMIGA_CPU_68020_14) ||
-                 (!ap68040 && (candidate.cpu==MT_AMIGA_CPU_AP68040_2X || candidate.fast_mib==16U))))valid=false;
+                 (!ap68040 && (candidate.cpu==MT_AMIGA_CPU_AP68040_2X || candidate.cpu==MT_AMIGA_CPU_AP68040_3X || candidate.fast_mib==16U))))valid=false;
     for(unsigned i=0U;valid && i<MT_AMIGA_DRIVE_COUNT;++i) {
         const char *name=(const char *)settings_wire+24U+i*AM_NAME;
         valid=memchr(name,0,AM_NAME)!=NULL && (*name=='\0' || mt_amiga_media_path_valid(name));
@@ -600,6 +600,10 @@ void amiga_content_service_init(mt_core_link_t *l,const char *media_root,mt_amig
         config.cpu=MT_AMIGA_CPU_68020_TURBO;
         (void)snprintf(error,sizeof(error),"14 MHz unavailable on this core; using 28 MHz; preference retained");
     }
+    if(config.cpu==MT_AMIGA_CPU_AP68040_3X && !amiga_content_service_ap68040_3x_available()) {
+        config.cpu=amiga_content_service_ap68040_2x_available() ? MT_AMIGA_CPU_AP68040_2X:MT_AMIGA_CPU_68020_TURBO;
+        (void)snprintf(error,sizeof(error),"85.125 MHz unavailable on this core; preference retained");
+    }
     if(config.cpu==MT_AMIGA_CPU_AP68040_2X && !amiga_content_service_ap68040_2x_available()) {
         config.cpu=MT_AMIGA_CPU_68020_TURBO;
         (void)snprintf(error,sizeof(error),"56.75 MHz unavailable on this core; using 28 MHz; preference retained");
@@ -624,7 +628,13 @@ int amiga_content_service_boot(void)
     for(size_t i=r.size;i<sizeof(rom);++i)rom[i]=rom[i%r.size];
     const mt_link_result_t staged=mt_amiga_stage(link,&config,aga_pal,rom,sizeof(rom),AM_POLLS,progress,progress_context);
     if(staged!=MT_LINK_OK)return fail(mt_link_result_name(staged));
-    if(amiga_content_service_ap68040_2x_available()) {
+    if(amiga_content_service_ap68040_3x_available()) {
+        uint32_t ratio=0U;
+        const unsigned expected=config.cpu==MT_AMIGA_CPU_AP68040_3X ? 3U:config.cpu==MT_AMIGA_CPU_AP68040_2X ? 2U:1U;
+        const mt_link_result_t read=mt_amiga_host_access(link,MT_AMIGA_HOST_READ_CONFIG,1U,AM_POLLS,&ratio);
+        if(read!=MT_LINK_OK)return fail(mt_link_result_name(read));
+        if((ratio&0xffffU)!=expected)return fail("AP68040 clock setting did not take effect");
+    } else if(amiga_content_service_ap68040_2x_available()) {
         uint32_t native=0U;
         const mt_link_result_t read=mt_amiga_host_access(link,MT_AMIGA_HOST_READ_CONFIG,0U,AM_POLLS,&native);
         if(read!=MT_LINK_OK)return fail(mt_link_result_name(read));
@@ -824,7 +834,9 @@ int amiga_content_service_configure(const mt_amiga_config_t *candidate)
     if(!mt_amiga_config_valid(candidate) || (aga_pal && candidate->cpu==MT_AMIGA_CPU_68020_14))
         return fail("Amiga configuration invalid");
     if(ap68040 && candidate->cpu==MT_AMIGA_CPU_STOCK)
-        return fail("AP68040 requires 28 MHz or 56.75 MHz");
+        return fail("Select a supported AP68040 speed");
+    if(candidate->cpu==MT_AMIGA_CPU_AP68040_3X && !amiga_content_service_ap68040_3x_available())
+        return fail("85.125 MHz requires an updated AP68040 core");
     if(candidate->cpu==MT_AMIGA_CPU_AP68040_2X && !amiga_content_service_ap68040_2x_available())
         return fail("56.75 MHz requires an updated AP68040 core");
     if(candidate->cpu==MT_AMIGA_CPU_68020_14 && !amiga_content_service_cpu14_available())
@@ -859,6 +871,8 @@ bool amiga_content_service_ap68040_2x_available(void)
 { return ap68040 && link!=NULL && link->read32!=NULL && (link->read32(link->context,MT_AMIGA_HOST_PORT)&MT_AMIGA_HOST_AP68040_2X)!=0U; }
 bool amiga_content_service_fast_ram_16_available(void)
 { return ap68040 && mt_amiga_fast_ram_16_available(link); }
+bool amiga_content_service_ap68040_3x_available(void)
+{ return ap68040 && mt_amiga_ap68040_3x_available(link); }
 int amiga_content_service_ide_bench(unsigned iterations,uint64_t (*timer)(void *),
     void *context,mt_amiga_ide_bench_t *result)
 {

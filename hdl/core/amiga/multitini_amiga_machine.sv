@@ -9,7 +9,7 @@
 // Paula therefore retain their native clock ratios even during a memory miss.
 module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire clk_service28,
-    input wire clk_service56, cpu_double_speed,
+    input wire clk_service56, clk_service85, cpu_double_speed, cpu_triple_speed,
     input wire reset,
     input wire guest_reset,
     input wire run_enable,
@@ -88,16 +88,32 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
         // The MMCM's fast rising edges alternate between native rising
         // and falling edges. A falling-edge toggle on the ungated native
         // clock tags the next aligned rising edge even during timeline holds.
-        reg native_phase=0, seen_phase=0, bclk=0;
+        reg native_phase=0, seen_phase=0;
         always @(negedge clk_service28)native_phase<=!native_phase;
         always @(posedge clk_service56)seen_phase<=native_phase;
         wire aligned=native_phase!=seen_phase;
-        // Hold the bus enable across the gated fast edge. The native gate
-        // decision covers its aligned edge and the extra edge following it.
-        always @(negedge clk_service56)bclk<=aligned;
-        BUFGCE processor_clock_gate(.I(clk_service56),
-            .CE(accepted_native_edge && (aligned || cpu_double_speed)),.O(ap_clk));
-        assign ap_bclk=bclk;
+        // Tag the native edge in each group of three, even across a memory
+        // hold. Sample the timeline decision once for the complete group.
+        reg native_token=0, sampled_token=0, after_native=0, before_native=0;
+        reg bundle_enable=0;
+        always @(posedge clk_service28) native_token<=!native_token;
+        always @(negedge clk_service85) begin
+            sampled_token<=native_token;
+            after_native<=sampled_token!=native_token;
+            before_native<=after_native;
+            if(before_native) bundle_enable<=accepted_native_edge;
+        end
+        BUFGCTRL #(.PRESELECT_I0("TRUE")) processor_clock_gate(
+            .I0(clk_service56), .CE0(accepted_native_edge && (aligned || cpu_double_speed)),
+            .I1(clk_service85), .CE1(bundle_enable), .S0(!cpu_triple_speed), .S1(cpu_triple_speed),
+            .IGNORE0(1'b0), .IGNORE1(1'b0), .O(ap_clk));
+        // The last accepted CPU edge prepares the next native bus edge.
+        // A paused group holds this decision until the next group starts.
+        // Register it on the selected clock before the BIU's wide fan-out.
+        reg next_bus_edge=1;
+        always @(posedge ap_clk)
+            next_bus_edge<=cpu_triple_speed ? before_native : !cpu_double_speed || !aligned;
+        assign ap_bclk=next_bus_edge;
     end else begin : no_ap_clock
         assign ap_clk=clk_chip;
         assign ap_bclk=1'b1;

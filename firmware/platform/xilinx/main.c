@@ -3495,6 +3495,7 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.amiga_aga_pal=amiga_content_service_aga_pal();
         state.amiga_ap68040=amiga_content_service_ap68040();
         state.amiga_ap68040_2x_available=amiga_content_service_ap68040_2x_available();
+        state.amiga_ap68040_3x_available=amiga_content_service_ap68040_3x_available();
         state.amiga_fast_ram_16_available=amiga_content_service_fast_ram_16_available();
         state.amiga_cpu14_available=amiga_content_service_cpu14_available();
         state.amiga_cpu14_fallback=amiga_content_service_cpu14_fallback();
@@ -4893,7 +4894,8 @@ capture_failed:
         const mt_amiga_config_t *c=amiga_content_service_config();
         xil_printf("[Amiga CPU] active=%s cpu14_available=%u saved14_fallback=%u\r\n",
             amiga_content_service_ap68040() ?
-                (c->cpu==MT_AMIGA_CPU_AP68040_2X ? "68040 56.75 MHz":"68040 28 MHz"):
+                (c->cpu==MT_AMIGA_CPU_AP68040_3X ? "68040 85.125 MHz":
+                 c->cpu==MT_AMIGA_CPU_AP68040_2X ? "68040 56.75 MHz":"68040 28 MHz"):
                 c->cpu==MT_AMIGA_CPU_STOCK ? (amiga_content_service_aga_pal() ? "68EC020 stock":"68000 stock"):
                 c->cpu==MT_AMIGA_CPU_68020_14 ? "68020 14 MHz":"68020 28 MHz",
             amiga_content_service_cpu14_available()?1U:0U,amiga_content_service_cpu14_fallback()?1U:0U);
@@ -4913,8 +4915,11 @@ capture_failed:
         if(strcmp(line+9U,"28")==0)changed.cpu=MT_AMIGA_CPU_68020_TURBO;
         else if(strcmp(line+9U,"56.75")==0 && amiga_content_service_ap68040_2x_available())
             changed.cpu=MT_AMIGA_CPU_AP68040_2X;
+        else if(strcmp(line+9U,"85.125")==0 && amiga_content_service_ap68040_3x_available())
+            changed.cpu=MT_AMIGA_CPU_AP68040_3X;
         else {
-            xil_printf(amiga_content_service_ap68040_2x_available() ?
+            xil_printf(amiga_content_service_ap68040_3x_available() ? "usage: :amigacpu [status|28|56.75|85.125]\r\n":
+                amiga_content_service_ap68040_2x_available() ?
                 "usage: :amigacpu [status|28|56.75]\r\n":"[Amiga CPU] 56.75 MHz requires an updated AP68040 core\r\n");
             return true;
         }
@@ -7269,7 +7274,10 @@ static void handle_menu_action(mt_menu_action_t action)
                     if(usb_sd_modal || mt_sd_storage_external_active() || mt_screenshot_service_busy() || amiga_display_service_pending()) {
                         set_supervisor_warning("CPU change unavailable while storage/display is busy");return;
                     }
-                    changed.cpu=changed.cpu==MT_AMIGA_CPU_AP68040_2X ? MT_AMIGA_CPU_68020_TURBO:MT_AMIGA_CPU_AP68040_2X;
+                    if(changed.cpu==MT_AMIGA_CPU_68020_TURBO)changed.cpu=MT_AMIGA_CPU_AP68040_2X;
+                    else if(changed.cpu==MT_AMIGA_CPU_AP68040_2X && amiga_content_service_ap68040_3x_available())
+                        changed.cpu=MT_AMIGA_CPU_AP68040_3X;
+                    else changed.cpu=MT_AMIGA_CPU_68020_TURBO;
                 } else changed.cpu=changed.cpu==MT_AMIGA_CPU_STOCK ?
                     (amiga_content_service_cpu14_available() ? MT_AMIGA_CPU_68020_14:MT_AMIGA_CPU_68020_TURBO):
                     changed.cpu==MT_AMIGA_CPU_68020_14 ? MT_AMIGA_CPU_68020_TURBO:MT_AMIGA_CPU_STOCK;

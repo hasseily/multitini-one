@@ -84,27 +84,29 @@ module multitini_video_test #(
     // Mode-derived origins settle in the pixel domain while reset
     // remains asserted. There is no reset on these registers, so geometry can
     // continue to propagate while all pixel consumers are held at frame start.
-    logic compact;
-    wire compact_next = DYNAMIC_DISPLAY && h_active < 12'd1920;
-    logic [11:0] canvas_origin_x, canvas_origin_y;
-    logic [11:0] main_origin_x, main_origin_y;
-    logic [11:0] one_origin_x, one_origin_y;
-    logic [11:0] hint_origin_x, hint_origin_y;
-    always_ff @(posedge pixel_clk) begin
-        compact <= compact_next;
-        canvas_origin_x <= compact_next ? h_active - 12'd962 : 12'd0;
-        canvas_origin_y <= compact_next ? v_active - 12'd540 : 12'd0;
-        main_origin_x <= compact_next ? h_active - 12'd554 : 12'd384;
-        main_origin_y <= compact_next ? v_active - 12'd150 : 12'd408;
-        one_origin_x <= compact_next ? h_active - 12'd86 : 12'd864;
-        one_origin_y <= compact_next ? v_active + 12'd10 : 12'd568;
-        hint_origin_x <= compact_next ? h_active - 12'd284 : 12'd672;
-        hint_origin_y <= compact_next ? v_active + 12'd122 : 12'd680;
+    wire [11:0] h_total=DYNAMIC_DISPLAY ? display_h_total : H_TOTAL;
+    wire [11:0] v_total=DYNAMIC_DISPLAY ? display_v_total : V_TOTAL;
+    logic [11:0] next_x, next_y;
+    always_comb begin
+        next_x = resetn ? x + 12'd1 : 12'd0;
+        next_y = resetn ? y : 12'd0;
+        if (resetn && x == h_total - 1) begin
+            next_x = 12'd0;
+            next_y = (y == v_total - 1) ? 12'd0 : y + 12'd1;
+        end
     end
-    wire [11:0] render_x = compact ? {x[10:0], 1'b0} : x;
-    wire [11:0] render_y = compact ? {y[10:0], 1'b0} : y;
-    wire [11:0] brand_x = render_x - canvas_origin_x;
-    wire [11:0] brand_y = render_y - canvas_origin_y;
+    wire compact_next = DYNAMIC_DISPLAY && h_active < 12'd1920;
+    wire [11:0] next_render_x = compact_next ? {next_x[10:0],1'b0} : next_x;
+    wire [11:0] next_render_y = compact_next ? {next_y[10:0],1'b0} : next_y;
+    logic [11:0] brand_x, brand_y;
+    wire [11:0] brand_x_origin = compact_next ? h_active - 12'd962 : 12'd0;
+    wire [11:0] brand_y_origin = compact_next ? v_active - 12'd540 : 12'd0;
+    wire [11:0] main_dx_origin = compact_next ? h_active - 12'd554 : 12'd384;
+    wire [11:0] main_dy_origin = compact_next ? v_active - 12'd150 : 12'd408;
+    wire [11:0] one_dx_origin = compact_next ? h_active - 12'd86 : 12'd864;
+    wire [11:0] one_dy_origin = compact_next ? v_active + 12'd10 : 12'd568;
+    wire [11:0] hint_dx_origin = compact_next ? h_active - 12'd284 : 12'd672;
+    wire [11:0] hint_dy_origin = compact_next ? v_active + 12'd122 : 12'd680;
     logic [11:0] main_dx;
     logic [11:0] main_dy;
     logic [11:0] one_dx;
@@ -126,6 +128,19 @@ module multitini_video_test #(
     logic main_pixel;
     logic one_pixel;
     logic hint_pixel;
+
+    // Register the eight local coordinates on the edge that advances x/y.
+    // The following glyph lookup and live-video output retain their phases.
+    always_ff @(posedge pixel_clk) begin
+        brand_x <= next_render_x - brand_x_origin;
+        brand_y <= next_render_y - brand_y_origin;
+        main_dx <= next_render_x - main_dx_origin;
+        main_dy <= next_render_y - main_dy_origin;
+        one_dx <= next_render_x - one_dx_origin;
+        one_dy <= next_render_y - one_dy_origin;
+        hint_dx <= next_render_x - hint_dx_origin;
+        hint_dy <= next_render_y - hint_dy_origin;
+    end
 
     function automatic logic [34:0] standby_glyph_5x7(input logic [6:0] character);
         case (character)
@@ -234,10 +249,8 @@ module multitini_video_test #(
 
     wire [11:0] h_front=DYNAMIC_DISPLAY ? display_h_front : H_FRONT;
     wire [11:0] h_sync=DYNAMIC_DISPLAY ? display_h_sync : H_SYNC;
-    wire [11:0] h_total=DYNAMIC_DISPLAY ? display_h_total : H_TOTAL;
     wire [11:0] v_front=DYNAMIC_DISPLAY ? display_v_front : V_FRONT;
     wire [11:0] v_sync=DYNAMIC_DISPLAY ? display_v_sync : V_SYNC;
-    wire [11:0] v_total=DYNAMIC_DISPLAY ? display_v_total : V_TOTAL;
     wire h_positive=!DYNAMIC_DISPLAY || display_h_positive;
     wire v_positive=!DYNAMIC_DISPLAY || display_v_positive;
     assign scan_x = x;
@@ -246,15 +259,8 @@ module multitini_video_test #(
     assign unused_enable = enable;
 
     always_ff @(posedge pixel_clk) begin
-        if (!resetn) begin
-            x <= 12'd0;
-            y <= 12'd0;
-        end else if (x == h_total - 1) begin
-            x <= 12'd0;
-            y <= (y == v_total - 1) ? 12'd0 : y + 12'd1;
-        end else begin
-            x <= x + 12'd1;
-        end
+        x <= next_x;
+        y <= next_y;
     end
 
     always_comb begin
@@ -263,12 +269,6 @@ module multitini_video_test #(
         // diagnostic request must not override it here or DVI can change source
         // in the middle of an active scan.
         use_machine = machine_enable;
-        main_dx = render_x - main_origin_x;
-        main_dy = render_y - main_origin_y;
-        one_dx = render_x - one_origin_x;
-        one_dy = render_y - one_origin_y;
-        hint_dx = render_x - hint_origin_x;
-        hint_dy = render_y - hint_origin_y;
         main_index = main_dx[10:7];
         main_column = main_dx[6:4];
         main_row = main_dy[6:4];

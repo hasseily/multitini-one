@@ -6,16 +6,13 @@
 // latency so the CPU has to survive real timeline holds.
 module tb_amiga_cpu #(
     parameter integer CPU_MODE=0,
-    parameter bit AGA_PAL=0, USE_AP68040=0, AP_2X=0, FAST16=0
+    parameter bit AGA_PAL=0, USE_AP68040=0, AP_2X=0, FAST16=0, AP_3X=0
 );
-    reg clk=0,clk_fast=1;
-    initial forever begin
-        #8.81 clk_fast<=0;
-        #8.81 begin clk_fast<=1;clk<=1;end
-        #8.81 clk_fast<=0;
-        #8.81 begin clk_fast<=1;clk<=0;end
-    end
-    reg cpu_double_speed=0;
+    reg clk=1,clk_fast=1,clk_triple=1;
+    always #17.622 clk<=!clk;
+    always #8.811 clk_fast<=!clk_fast;
+    always #5.874 clk_triple<=!clk_triple;
+    reg cpu_double_speed=0,cpu_triple_speed=0;
     reg reset=1,guest_reset=1;
     wire chip_clk,chip_tick,c1,c3,en7,en7n,run_enable;
     wire [23:1] chip_addr;
@@ -62,16 +59,19 @@ module tb_amiga_cpu #(
     integer speed_edges=0,speed_opportunities=0,kernel_steps=0;
     integer wide_chip_writes=0,wide_fast_writes=0;
     if (USE_AP68040) begin : clock_check
+        // Match the xc7z020 mapping chosen by Vivado for the global mux.
+        defparam dut.ap_clock.processor_clock_gate.SIM_DEVICE = "7SERIES";
         integer native_edges=0, bus_edges=0, extra_edges=0;
         always @(posedge chip_clk)native_edges++;
         always @(posedge dut.ap_clk)
             if(dut.ap_bclk)bus_edges++;else extra_edges++;
-        always @(negedge clk)begin
-            #1; // Include the midpoint edge even with delayed clock buffers.
-            if(!reset && (bus_edges!=native_edges ||
-                extra_edges!=(cpu_double_speed ? native_edges : 0)))
-                $fatal(1,"AP68040 clock ratio/hold mismatch 2x=%b native=%0d bus=%0d extra=%0d",
-                    cpu_double_speed,native_edges,bus_edges,extra_edges);
+        always @(posedge clk)begin
+            // All three subedges have occurred, including buffer delay.
+            #27;
+            if(!reset && !guest_reset && (bus_edges!=native_edges ||
+                extra_edges!=(cpu_triple_speed ? 2*native_edges : cpu_double_speed ? native_edges : 0)))
+                $fatal(1,"AP68040 clock ratio/hold mismatch 2x=%b 3x=%b native=%0d bus=%0d extra=%0d",
+                    cpu_double_speed,cpu_triple_speed,native_edges,bus_edges,extra_edges);
             native_edges=0;bus_edges=0;extra_edges=0;
         end
     end
@@ -143,7 +143,8 @@ module tb_amiga_cpu #(
     end
 
     multitini_amiga_machine #(.AGA_PAL(AGA_PAL),.USE_AP68040(USE_AP68040)) dut(
-        .clk_service28(clk),.clk_service56(clk_fast),.cpu_double_speed(cpu_double_speed),
+        .clk_service28(clk),.clk_service56(clk_fast),.clk_service85(clk_triple),
+        .cpu_double_speed(cpu_double_speed),.cpu_triple_speed(cpu_triple_speed),
         .reset(reset),.guest_reset(guest_reset),.run_enable(run_enable),
         .clk_chip(chip_clk),.chip_tick(chip_tick),.chip_c1(c1),.chip_c3(c3),.chip_clk7_en(en7),.chip_clk7n_en(en7n),
         .chip_addr(chip_addr),.chip_wdata(chip_wdata),.chip_wdata2(chip_wdata2),
@@ -494,7 +495,7 @@ module tb_amiga_cpu #(
         repeat(8)@(negedge chip_clk);
     endtask
     initial begin
-        #1 cpu_double_speed=AP_2X;
+        #1 cpu_double_speed=AP_2X;cpu_triple_speed=AP_3X;
         repeat(8)@(negedge clk);reset=0;
         repeat(32)@(negedge chip_clk);
         uio_config(8'hf4,CPU_MODE==0 ? 16'h0000 :
@@ -507,8 +508,9 @@ module tb_amiga_cpu #(
             $fatal(1,"PAL chipset variant mismatch");
         if(USE_AP68040)begin
             // Exercise both transitions while the guest remains in reset.
-            repeat(4)@(negedge clk);#2 cpu_double_speed=!AP_2X;
-            repeat(4)@(negedge clk);#2 cpu_double_speed=AP_2X;
+            repeat(4)@(negedge clk);#2 cpu_double_speed=0;cpu_triple_speed=!AP_3X;
+            repeat(4)@(negedge clk);#2 cpu_double_speed=AP_2X;cpu_triple_speed=AP_3X;
+            repeat(4)@(negedge clk);
         end
         // Shorten only the four-frame reset delay; retain all production CPU
         // reset handling, native bus state and memory scheduling.
@@ -581,3 +583,4 @@ module tb_amiga_cpu_aga_040;tb_amiga_cpu #(.CPU_MODE(3),.AGA_PAL(1),.USE_AP68040
 module tb_amiga_cpu_aga_040_2x;tb_amiga_cpu #(.CPU_MODE(3),.AGA_PAL(1),.USE_AP68040(1),.AP_2X(1)) test();endmodule
 module tb_amiga_cpu_aga_040_fast16;tb_amiga_cpu #(.CPU_MODE(3),.AGA_PAL(1),.USE_AP68040(1),.FAST16(1)) test();endmodule
 module tb_amiga_cpu_aga_040_fast16_2x;tb_amiga_cpu #(.CPU_MODE(3),.AGA_PAL(1),.USE_AP68040(1),.AP_2X(1),.FAST16(1)) test();endmodule
+module tb_amiga_cpu_aga_040_fast16_3x;tb_amiga_cpu #(.CPU_MODE(3),.AGA_PAL(1),.USE_AP68040(1),.AP_3X(1),.FAST16(1)) test();endmodule

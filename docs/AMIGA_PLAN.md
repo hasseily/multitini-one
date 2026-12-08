@@ -133,10 +133,10 @@ Use `--image amiga-aga-040` to build the AP68040 image and
 and Amiga media directory. It saves its disk mounts and options separately
 in `media/amiga-040-settings.bin`. Use a Workbench disk with 68040 support.
 Install firmware that recognizes the `aga-040-pal` variant with the package.
-The CPU uses direct 32-bit reads for Kickstart. On dual-clock AP68040 images,
-**Options → CPU speed** toggles **28 MHz** (28.375 MHz) and **56.75 MHz**.
+The CPU uses direct 32-bit reads for Kickstart. On A946, **Options → CPU
+speed** offers **28 MHz** (28.375 MHz), **56.75 MHz** and **85.125 MHz**.
 Changing speed flushes disks and restarts Amiga. The chipset and the CPU
-external bus run at 28.375 MHz in both modes.
+external bus run at 28.375 MHz at all three settings.
 
 On a capable 68040 image, Kickstart sees one **16 MiB Zorro III Fast RAM**
 bank backed by `0x26000000–0x26FFFFFF` in board DDR. Options displays the
@@ -186,15 +186,33 @@ baseline at commit `132a025` took 233,216 clocks and 16,241 writes.
 Sequential reads measured 28.3 MB/s in both versions. At 28.375 MHz the
 copy rate stayed at 6.2 MB/s even though the write count halved.
 
-On the board at 56.75 MHz with 16 MiB, SysInfo 4.5b12 measured the following.
+SysInfo 4.5b12 board measurements used 16 MiB Fast RAM. The CPU ran at
+56.75 MHz through A945 and at 85.125 MHz on A946.
 
-| Measurement | Before A944 | A944 | A945 |
-| --- | ---: | ---: | ---: |
-| Speed | 22,305 | 25,797 | 25,797 |
-| MIPS | 23.28 | 26.92 | 26.92 |
-| MFLOPS | 13.05 | 13.12 | 13.12 |
-| ROM read (MB/s) | 9.52 | 9.60 | 9.60 |
-| Fast RAM read (MB/s) | 28.2 | 28.2 | 37.5 |
+| Measurement | Before A944 | A944 | A945 | A946 |
+| --- | ---: | ---: | ---: | ---: |
+| Speed | 22,305 | 25,797 | 25,797 | 36,309 |
+| MIPS | 23.28 | 26.92 | 26.92 | 37.90 |
+| MFLOPS | 13.05 | 13.12 | 13.12 | 19.69 |
+| ROM read (MB/s) | 9.52 | 9.60 | 9.60 | 11.5 |
+| Fast RAM read (MB/s) | 28.2 | 28.2 | 37.5 | 49.2 |
+| Chip RAM read (MB/s) | — | — | — | 2.69 |
+
+Two A946 Bench040 runs took 12/5/16/56 and 11/4/15/53 ticks respectively
+for register adds, Fast RAM reads, Fast-to-Fast copies and Fast-to-Chip
+copies. The timer ran at 50 ticks per second. The tester also confirmed
+normal AGA gameplay on A946 at 85.125 MHz with 16 MiB Fast RAM.
+
+The tested A946 image has build ID `4D00A946` and ABI 0.28. Final routed
+setup slack was +0.019 ns and hold slack was +0.050 ns. The SD test ZIP
+has SHA-256 `831bdbc25d35dfb7d399c46907fb2125d5c1b96e222603788fea78966f2fed41`.
+The matching source and evidence ZIP has SHA-256
+`703dfe06ada07cc7cbfcc387d58dd1cd0431c0eff36d3953dd066a8f239e94b9`.
+To reproduce the routing refinement, copy the [A946 timing scripts](../provenance/amiga-a946/)
+into the build output directory containing `amiga-aga-040/` (the tested build
+used `build/t/`). Run `cpu-local.tcl` with Vivado, then run
+`python prepare_signoff.py cpu-local-qualified.dcp` there and run the resulting
+`amiga-aga-040/reports/repair/signoff.tcl` with Vivado to check and export the image.
 
 Bench040 on A945 took 17–18 ticks for register adds, 5–6 for Fast RAM
 reads and 19–20 for Fast-to-Fast copies. Fast-to-Chip took 55 ticks in the

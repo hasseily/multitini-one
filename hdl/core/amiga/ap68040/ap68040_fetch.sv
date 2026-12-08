@@ -163,6 +163,7 @@ logic [15:0]   qw [QN];
 // slots, one per bank, so each bank has one write a cycle)
 (* ramstyle = "MLAB, no_rw_check" *) logic [$bits(pd_t)-1:0] qpr_e [8];
 (* ramstyle = "MLAB, no_rw_check" *) logic [$bits(pd_t)-1:0] qpr_o [8];
+logic [3:0] qt;                // registered append address
 logic  [3:0]   qh;             // the ring's head
 pd_t           qp0;
 // synthesis translate_off
@@ -182,13 +183,11 @@ assign q_odd = odd;
 assign pd0   = qp0;
 // the head's predecode as it will be next cycle (qp0's load): D1's
 // attribute ROM reads it a cycle ahead
-wire [3:0] qh_n = qwrap(5'(qh) + {2'b00, consume});        // the head next cycle
+wire [3:0] qh_n = qh + {1'b0, consume};        // the head next cycle
 pd_t       qpr_rd;
 assign qpr_rd = pd_t'(qh_n[0] ? qpr_o[qh_n[3:1]] : qpr_e[qh_n[3:1]]);
 assign pd0_n = (cnt == {2'b00, consume}) ? f3_p[0] : qpr_rd;
-function automatic logic [3:0] qwrap(input logic [4:0] x);   // x mod QN, x < 2*QN
-	qwrap = (x >= 5'(QN)) ? 4'(x - 5'(QN)) : x[3:0];
-endfunction
+
 
 always_comb begin
 	for (int i = 0; i < 8; i++) begin
@@ -562,6 +561,7 @@ always_ff @(posedge clk) begin
 		sn_inv_done <= 1'b0;
 		for (int i = 0; i < QN; i++) qw[i] <= '0;
 		qh  <= '0;
+		qt  <= '0;
 		qp0 <= '0;
 	end
 	else begin
@@ -592,13 +592,14 @@ always_ff @(posedge clk) begin
 			// two statements read as two write ports and keep it in logic)
 			logic [3:0] w0, w1;
 			logic       we_e, we_o;
-			w0 = qwrap(5'(qh) + cnt);
-			w1 = qwrap(5'(qh) + cnt + 5'd1);
+			w0 = qt;
+			w1 = w0 + 4'd1;
 			we_e = (f3_n != 2'd0 && !w0[0]) || (f3_n == 2'd2 && !w1[0]);
 			we_o = (f3_n != 2'd0 &&  w0[0]) || (f3_n == 2'd2 &&  w1[0]);
 			if (we_e) qpr_e[w0[0] ? w1[3:1] : w0[3:1]] <= w0[0] ? f3_p[1] : f3_p[0];
 			if (we_o) qpr_o[w0[0] ? w0[3:1] : w1[3:1]] <= w0[0] ? f3_p[0] : f3_p[1];
 			qh  <= qh_n;
+			qt <= qt + {2'b0, f3_n};
 			qp0 <= pd0_n;
 		end
 		// D1 consumed the end of a BTB-taken branch: the stream continues
@@ -890,6 +891,7 @@ always_ff @(posedge clk) begin
 		// installed; a cache-inhibited read completes and is discarded.
 		//------------------------------------------------------------------
 		if (redir_any) begin
+			qt <= qh_n;
 			cnt   <= '0;
 			f2_n  <= '0;
 			f3_n  <= '0;
@@ -1021,6 +1023,9 @@ always_ff @(posedge clk)
 // synthesis translate_on
 
 // synthesis translate_off
+always_ff @(posedge clk)
+    if (nreset && qt !== (qh + cnt[3:0]))
+        $fatal(1, "AP68040 predecode tail mismatch");
 always_ff @(posedge clk)
 	if (nreset && cnt != 5'd0 && qp0 != qps[0]) begin
 		$display("FAIL: fetch: the predecode ring's head %h, the queue's %h", qp0, qps[0]);

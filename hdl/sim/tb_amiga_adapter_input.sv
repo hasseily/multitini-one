@@ -3,7 +3,10 @@
 // Test-only native-machine interface stub for the production input FIFO.
 module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     input wire clk_service28,
-    input wire clk_service56, cpu_double_speed,
+    input wire clk_service56, clk_service85, cpu_double_speed, cpu_triple_speed,
+    input wire [2:0] profile_memory_events,
+    input wire [7:0] profile_index,
+    output wire [15:0] profile_data,
     input wire reset,
     input wire guest_reset,
     input wire run_enable,
@@ -79,6 +82,7 @@ module multitini_amiga_machine #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
     assign chip_addr=0,chip_wdata=0,chip_wdata2=0,chip_oe_n=1,chip_we_n=1,chip_ub_n=1,chip_lb_n=1,chip_long=0;
     assign cpu_req=0,cpu_addr=0,cpu_wdata=0,cpu_state=1,cpu_ub_n=1,cpu_lb_n=1,cpu_long=0,cpu_wdata2=0;
     assign cpu_line=1'b0;
+    assign profile_data=16'd0;
     assign io_wait=0,io_dout=0,ide_req=0,ide_rdata=0,ide_monitor=0;
     assign rgb=0,hsync_n=1,vsync_n=1,hblank=1,vblank=1,field=0,lace=0,ce_pix=0,res=0,ntsc=0;
     assign audio_l=0,audio_r=0,cpucfg=0,memcfg=0,ide_fast=0,fdd_led=0,hdd_led=0;

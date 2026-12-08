@@ -8,7 +8,7 @@ mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32
         (opcode==MT_AMIGA_HOST_DISPLAY_REQUEST && (payload>0xffffU || payload<4U)) ||
         (opcode==MT_AMIGA_HOST_DISPLAY_READ && payload>17U) ||
         (opcode==MT_AMIGA_HOST_DISPLAY_APPLY && payload>3U) ||
-        (opcode==MT_AMIGA_HOST_READ_CONFIG && payload!=0U) ||
+        (opcode==MT_AMIGA_HOST_READ_CONFIG && payload>1U) ||
         (opcode==MT_AMIGA_HOST_DIAG_CONTROL && ((payload>>8U)==0U ||
             (uint8_t)payload<MT_AMIGA_DIAG_ARM || (uint8_t)payload>MT_AMIGA_DIAG_STOP)) ||
         (opcode==MT_AMIGA_HOST_DIAG_READ && payload>=MT_AMIGA_DIAG_WORDS) ||
@@ -22,6 +22,7 @@ mt_link_result_t mt_amiga_host_access(mt_core_link_t *link,uint8_t opcode,uint32
     if(opcode>=MT_AMIGA_HOST_RTC_LOW && opcode<=MT_AMIGA_HOST_RTC_COMMIT && !(before&MT_AMIGA_HOST_RTC))return MT_LINK_ABI_MISMATCH;
     if(opcode>=MT_AMIGA_HOST_DISPLAY_REQUEST && opcode<=MT_AMIGA_HOST_DISPLAY_APPLY && !(before&MT_AMIGA_HOST_DISPLAY))return MT_LINK_ABI_MISMATCH;
     if(opcode==MT_AMIGA_HOST_READ_CONFIG && !(before&(MT_AMIGA_HOST_CPU14|MT_AMIGA_HOST_FAST_IDE)))return MT_LINK_ABI_MISMATCH;
+    if(opcode==MT_AMIGA_HOST_READ_CONFIG && payload==1U && !mt_amiga_ap68040_3x_available(link))return MT_LINK_ABI_MISMATCH;
     if((opcode==MT_AMIGA_HOST_DIAG_CONTROL || opcode==MT_AMIGA_HOST_DIAG_READ) &&
        !(before&MT_AMIGA_HOST_DIAGNOSTICS))return MT_LINK_ABI_MISMATCH;
     if(((opcode==MT_AMIGA_HOST_DISPLAY_REQUEST && (payload&3U)==3U) ||
@@ -148,10 +149,16 @@ bool mt_amiga_fast_ram_16_available(const mt_core_link_t *link)
     return link!=NULL && link->read32!=NULL &&
         (link->read32(link->context,MT_AMIGA_HOST_CAPABILITIES)&MT_AMIGA_HOST_FAST_RAM_16M)!=0U;
 }
+bool mt_amiga_ap68040_3x_available(const mt_core_link_t *link)
+{
+    return link!=NULL && link->read32!=NULL &&
+        (link->read32(link->context,MT_AMIGA_HOST_CAPABILITIES)&MT_AMIGA_HOST_AP68040_3X)!=0U;
+}
 static mt_link_result_t profile_check(mt_core_link_t *link,const mt_amiga_config_t *c,bool aga_pal)
 {
     if(!mt_amiga_config_valid(c) || (aga_pal && c->cpu==MT_AMIGA_CPU_68020_14) ||
-       (!aga_pal && (c->cpu==MT_AMIGA_CPU_AP68040_2X || c->fast_mib==16U)))return MT_LINK_BAD_ARGUMENT;
+       (!aga_pal && (c->cpu==MT_AMIGA_CPU_AP68040_2X || c->cpu==MT_AMIGA_CPU_AP68040_3X || c->fast_mib==16U)))return MT_LINK_BAD_ARGUMENT;
+    if(c->cpu==MT_AMIGA_CPU_AP68040_3X && !mt_amiga_ap68040_3x_available(link))return MT_LINK_ABI_MISMATCH;
     if(c->fast_mib==16U && !mt_amiga_fast_ram_16_available(link))return MT_LINK_ABI_MISMATCH;
     const uint32_t required=c->cpu==MT_AMIGA_CPU_68020_14 ? MT_AMIGA_HOST_CPU14:
         c->cpu==MT_AMIGA_CPU_AP68040_2X ? MT_AMIGA_HOST_AP68040_2X:0U;

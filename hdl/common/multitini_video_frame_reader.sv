@@ -117,7 +117,8 @@ module multitini_video_frame_reader #(
     localparam integer OUT_HEIGHT = HEIGHT * SCALE_NUM / SCALE_DEN;
     localparam integer REQUEST_WIDTH = 85; // start word9, epoch32, value32, row10, bank2
     localparam integer REPLY_WIDTH = 45;   // success1, epoch32, row10, bank2
-    localparam [2:0] IDLE=0, ISSUE=1, RECEIVE=2, REPLY=3;
+    localparam [2:0] IDLE=0, ISSUE=1, RECEIVE=2, REPLY=3, PREPARE_ADDRESS=4;
+    reg [31:0] row_offset, first_word_address;
     (* ASYNC_REG = "TRUE" *) reg [2:0] reset_control;
     reg [2:0] reset_pixel;
     wire mailbox_pixel_run;
@@ -359,12 +360,17 @@ module multitini_video_frame_reader #(
                     reply_control<={1'b0,request_control[75:44],request_control[11:0]};
                     state<=REPLY;
                 end else begin
-                    araddr<=control_base + ({30'd0,active_value[1:0]} << control_slot_shift) +
-                            request_control[11:2]*control_stride+({23'd0,request_control[84:76]} << 3);
+                    first_word_address<=control_base + ({30'd0,active_value[1:0]} << control_slot_shift) +
+                                        ({23'd0,request_control[84:76]} << 3);
+                    row_offset<=request_control[11:2]*control_stride;
                     arlen<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit-1'b1 : control_words-request_control[84:76]-1;
                     burst_words<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit : control_words-request_control[84:76];
-                    state<=ISSUE;
+                    state<=PREPARE_ADDRESS;
                 end
+            end
+            PREPARE_ADDRESS: begin
+                araddr<=first_word_address+row_offset;
+                state<=ISSUE;
             end
             ISSUE: if (arready) begin beat_index<=0; state<=RECEIVE; end
             RECEIVE: if (take_read) begin

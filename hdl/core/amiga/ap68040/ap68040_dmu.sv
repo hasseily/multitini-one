@@ -752,6 +752,9 @@ wire st_older = (m3.r.v && (m3.r.mem == M_ST || m3.r.mem == M_RMW)) ||
 wire fast_now = m2.r.v && m2.fast && !hzf && !(dw && !dwp && dw_set == m2.r.a[9:4]);
 // (the operand from DC2's two long words: its bytes start at a[1:0] of the
 // first; a split load's bytes past the line are masked by its user)
+wire aligned_load = m2.r.mem == M_LD &&
+    (m2.r.msz == SZ_B || (m2.r.msz == SZ_W && !m2.r.a[0]) ||
+     (m2.r.msz == SZ_L && m2.r.a[1:0] == 0));
 wire [31:0] fast_data = take({dq2, 64'd0}, {2'd0, m2.r.a[1:0]}, nbytes(m2.r.msz));
 
 // a store with its translation known needs nothing from DC2 unless it must
@@ -768,7 +771,7 @@ typedef enum logic [5:0] {
 	E_S_START, E_S_XL, E_S_XLW, E_S_XL2, E_S_ACT, E_S_RD, E_S_RDW, E_S_RD2, E_S_BUSD,
 	E_S_NEXT, E_S_DONE, E_SP_W, E_SP_2, E_SP_3,
 	E_W_START, E_W_PART, E_W_DONE,
-	E_M_START, E_M_PG, E_M_SCAN, E_M_SCANW, E_M_SCAN2, E_M_IC, E_M_DONE, E_M_CLR,
+	E_M_START, E_M_PG, E_M_SCAN, E_M_SCANW, E_M_MATCH, E_M_SCAN2, E_M_IC, E_M_DONE, E_M_CLR,
 	E_FILL, E_FILLW, E_FILL_W, E_FILL_INS, E_PUSHV, E_PUSHVW, E_PUSHV_W, E_PUSHV_B,
 	E_BUS, E_BUS_W,
 	E_TW_START, E_TW_DESC, E_TW_DESCW, E_TW_DESCW2, E_TW_DLK, E_TW_DBUS, E_TW_EVAL, E_TW_UPD, E_TW_UPD_W,
@@ -776,6 +779,7 @@ typedef enum logic [5:0] {
 	E_I_DONE
 } est_t;
 
+logic [3:0] scan_tag_match;
 est_t        e_st, e_ret, e_sret, e_wret;
 logic        e_dc2_done;          // DC2 has its answer (until it advances)
 logic        e_wst_done;          // the WB store is done (until WB advances)
@@ -930,9 +934,10 @@ endfunction
 // WB fast store: a copyback store that hit, within one line
 //--------------------------------------------------------------------------
 wire wb_st   = m4.r.v && st_v && (m4.r.mem == M_ST || m4.r.mem == M_RMW);
-wire wb_fast = wb_st && !m4.split && m4.x.ok && !m4.x.flt && m4.x.hit &&
+wire wb_fast_idle = wb_st && !m4.split && m4.x.ok && !m4.x.flt && m4.x.hit &&
                m4.x.cm == 2'b01 && dc_look && !m4.r.lock && (m4.r.msz != SZ_Q) &&
-               (e_st == E_IDLE) && !e_wst_done;
+               !e_wst_done;
+wire wb_fast = wb_fast_idle && e_st == E_IDLE;
 wire  [31:0] wbf_word = lanes32(lalign(st_data, m4.r.msz), m4.r.a[1:0]);
 wire  [15:0] wbf_be   = bmask(m4.r.a[3:0], nbytes(m4.r.msz));
 assign wfm      = wb_fast && !sn_frz;
@@ -944,22 +949,20 @@ always_ff @(posedge clk) dwp <= nreset && wfm;
 // a copyback store across a line, both parts hits: the first part this
 // cycle, the second the next (wfs_p1), without the engine
 logic        wfs_p1;
-wire wb_fs = wb_st && m4.split && m4.x.ok && !m4.x.flt && m4.x.hit && m4.x.cm == 2'b01 &&
+wire wb_fs_idle = wb_st && m4.split && m4.x.ok && !m4.x.flt && m4.x.hit && m4.x.cm == 2'b01 &&
              m4.x1.ok && !m4.x1.flt && m4.x1.hit && m4.x1.cm == 2'b01 && dc_look &&
-             !m4.r.lock && (m4.r.msz != SZ_Q) && (e_st == E_IDLE) && !e_wst_done && !wfs_p1;
+             !m4.r.lock && (m4.r.msz != SZ_Q) && !e_wst_done && !wfs_p1;
+wire wb_fs = wb_fs_idle && e_st == E_IDLE;
 wire   [2:0] wfs_n0  = 3'(5'd16 - {1'b0, m4.r.a[3:0]});
 wire  [31:0] wfs_acc = lalign(st_data, m4.r.msz);
 
-// a fast load behind an older store to its line waits for it (merged into
-// its copy) instead of taking the engine
-wire fast_wait = m2.r.v && m2.fast && (hzf || (dw && !dwp && dw_set == m2.r.a[9:4]));
 // (not while an older store is in EX: it reaches WB, which has the engine
 // first, before DC2's job -- the bus sees a store before a younger load's
 // access, whatever the timing)
 wire ex_st    = m3.r.v && (m3.r.mem != M_LD);
-wire dc2_slow = m2.r.v && !fast_now && !fast_wait && !(st_simple && !e_job) && !e_dc2_done && !e_job &&
+wire dc2_slow = m2.r.v && !m2.fast && !st_simple && !e_dc2_done && !e_job &&
                 !ex_st;
-wire wb_slow  = wb_st && !wb_fast && !wb_fs && !wfs_p1 && !e_wst_done;
+wire wb_slow  = wb_st && !wb_fast_idle && !wb_fs_idle && !wfs_p1 && !e_wst_done;
 
 // store ready: the fast store answers in its own WB cycle (the engine's
 // stores through the registered pulse)
@@ -1308,7 +1311,7 @@ always_ff @(posedge clk) begin
 			sp_dw  <= 1'b0;
 			sp_job <= m2.sfast;
 			if (amiga_fast16_enabled && m2.x.pa[31:24] == amiga_fast16_base &&
-                m2.r.mem == M_LD && m2.r.msz == SZ_L && m2.r.a[1:0] == 0 &&
+                aligned_load &&
                 m2.x.ok && !m2.x.flt && !m2.x.hit && !m2.x.cm[1] &&
                 dc_look && dc_en && !m2.r.noalloc && !m2.r.lock && !m2.r.ack &&
                 !hz && !e_kill && !kill_now) begin
@@ -1823,15 +1826,31 @@ always_ff @(posedge clk) begin
 			// (a write this cycle reaches the copy at the write port)
 			sc_lv <= lve_q;
 			sc_ld <= ld_q;                 // (ld_ra: sc_set)
-			e_st <= E_M_SCAN2;
-		end
-		E_M_SCAN2: begin
+			e_st <= E_M_MATCH;
+        end
+        E_M_MATCH: begin
+            for (int way = 0; way < 4; way++) begin
+                scan_tag_match[way] <= (mt_scope == 2'd3) ||
+                    (mt_scope == 2'd1 && tq_b[way] == mt_addr[31:10]) ||
+                    (mt_scope == 2'd2 && tq_b[way][21:3] == mt_addr[31:13] &&
+                     (tc_p || tq_b[way][2] == mt_addr[12]));
+            end
+            e_st <= E_M_SCAN2;
+        end
+        E_M_SCAN2: begin
 			logic [5:0] s; logic [1:0] w; logic m;
 			s = ms_i[7:2]; w = ms_i[1:0];
-			m = sc_lv[w] && ((mt_scope == 2'd3) ||
+			m = sc_lv[w] && scan_tag_match[w];
+            // synthesis translate_off
+            begin
+                logic reference_match;
+                reference_match = sc_lv[w] && ((mt_scope == 2'd3) ||
 			                 (mt_scope == 2'd1 && tq_b[w] == mt_addr[31:10]) ||
 			                 (mt_scope == 2'd2 && (tc_p ? tq_b[w][21:3] == mt_addr[31:13]
 			                                            : tq_b[w][21:2] == mt_addr[31:12])));
+                if (m !== reference_match) $fatal(1, "Cache scan tag mismatch");
+            end
+            // synthesis translate_on
 			if (m && mt_op == MT_CPUSH && sc_ld[w]) begin
 				// push (it is invalidated with the push)
 				f_set   <= s;
@@ -1968,14 +1987,14 @@ always_ff @(posedge clk) begin
 			end
 			else if (pv_v) e_st <= E_PUSHV_B;
             else if (amiga_fast16_enabled && e_x.pa[31:24] == amiga_fast16_base &&
-                     m2.r.mem == M_LD && m2.r.msz == SZ_L && !e_va[1:0] &&
+                     aligned_load &&
                      !m2.split && e_sret == E_S_XL && !e_kill && !pbe_r) begin
                 // The critical word is already registered. Install the line
                 // and publish the load together; younger accesses still see
                 // the normal write-port and stale-lookup interlocks.
                 m2.x.hit <= 1'b1;
                 m2.x.way <= f_way;
-                e_ldata <= bo_rd;
+                e_ldata <= grab(bo_rd, nbytes(m2.r.msz), e_va[1:0]);
                 e_dc2_done <= 1'b1;
                 e_job <= 1'b0;
                 steal <= 1'b0;

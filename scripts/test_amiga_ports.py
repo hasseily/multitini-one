@@ -34,7 +34,7 @@ def ap68040_sources() -> list[Path]:
     manifest = (ROOT / "hdl/hdl_sources.txt").read_text()
     section = manifest.split("[amiga_ap68040]", 1)[1].split("[", 1)[0]
     return [(ROOT / "hdl" / line.split("|")[0].strip()).resolve()
-            for line in section.splitlines() if line.strip() and not line.startswith("#")]
+            for line in section.splitlines() if line.strip() and not line.startswith("#") and not line.endswith(".xdc")]
 
 
 def main() -> int:
@@ -101,6 +101,8 @@ def main() -> int:
     sv_options = ["--sv", "--work", "work"]
     if args.ap68040:
         sv_options.append("--relax")  # Upstream AP68040 permits forward references.
+    if args.ap68040:
+        sources.append(args.vivado / "data/verilog/src/glbl.v")
     run("xvlog",sv_options+include_dirs+[str(p) for p in sources])
     run("xelab",["work.tb_amiga_ports","-s","amiga_ports","--debug","typical","--timescale","1ns/1ps","--mt","auto"])
     run("xsim",["amiga_ports","--runall"])
@@ -115,11 +117,11 @@ def main() -> int:
         raise SystemExit("AGA fetch coherence check did not report success")
     profiles = [("stock",0),("turbo",3),("half",7),("aga_stock",7),("aga_turbo",3)] if args.cpu else []
     if args.ap68040:
-        profiles.extend((("aga_040",3),("aga_040_2x",3),("aga_040_fast16",3),("aga_040_fast16_2x",3)))
+        profiles.extend((("aga_040",3),("aga_040_2x",3),("aga_040_fast16",3),("aga_040_fast16_2x",3),("aga_040_fast16_3x",3)))
     if profiles:
         for profile,mode in profiles:
             snapshot=f"amiga_cpu_{profile}"
-            relax = ["--relax"] if profile.startswith("aga_040") else []
+            relax = ["--relax","-L","unisims_ver","work.glbl"] if profile.startswith("aga_040") else []
             run("xelab",relax+[f"work.tb_amiga_cpu_{profile}","-s",snapshot,"--debug","typical","--timescale","1ns/1ps","--mt","auto"])
             run("xsim",[snapshot,"--runall"])
             log=(build / "xsim.stdout.log").read_text()

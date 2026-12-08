@@ -165,6 +165,76 @@ always_comb begin
 	endcase
 end
 
+typedef struct packed {
+    logic plain_last, last_word, jump_word;
+    logic ea0, ea1, first1, force1;
+    logic loop_load, loop_store;
+    logic operand0, operand1, generate0, generate1, defer_update;
+} steer_t;
+
+function automatic steer_t steering(input uword_t w);
+    steer_t s;
+    s = '0;
+    s.plain_last = w.last && !w.loop && w.jc == JC_NEVER;
+    s.last_word = w.last;
+    s.jump_word = w.jc != JC_NEVER;
+    s.loop_load = w.loop && w.d == S_MVR;
+    s.loop_store = w.loop && w.d != S_MVR;
+    s.operand0 = w.a == S_EA0 || w.b == S_EA0 || w.d == S_EA0;
+    s.operand1 = w.a == S_EA1 || w.b == S_EA1 || w.d == S_EA1;
+    s.generate0 = w.ag == AGM_EA0 || w.ag == AGM_LEA0 || w.ag == AGM_FEA;
+    s.generate1 = w.ag == AGM_EA1;
+    s.defer_update = w.noupd;
+    case (w.ag)
+        AGM_EA0, AGM_LEA0, AGM_FEA: s.ea0 = 1'b1;
+        AGM_EA1: begin s.ea1 = 1'b1; s.force1 = 1'b1; end
+        default: begin
+            s.ea0 = w.a == S_EA0 || w.b == S_EA0 || w.d == S_EA0;
+            s.ea1 = w.a == S_EA1 || w.b == S_EA1 || w.d == S_EA1;
+            s.first1 = w.a == S_EA1 || (w.a != S_EA0 && w.b == S_EA1);
+        end
+    endcase
+    return s;
+endfunction
+
+steer_t steer;
+wire can_mem0 = !is_reg(src.ea0.m) && src.ea0.m != EM_IMM;
+wire can_mem1 = !is_reg(src.ea1.m) && src.ea1.m != EM_IMM;
+wire select_ea1 = steer.force1 ||
+                  (steer.ea1 && can_mem1 && (steer.first1 || !steer.ea0 || !can_mem0));
+wire pending0 = (src.ea0.m == EM_AX || src.ea0.m == EM_PCX) && src.ea0.mi != 0 && !ind0;
+wire pending1 = (src.ea1.m == EM_AX || src.ea1.m == EM_PCX) && src.ea1.mi != 0 && !ind1;
+wire pointer0 = steer.ea0 && pending0 && !(steer.first1 && steer.ea1 && can_mem1);
+wire pointer1 = steer.ea1 && pending1 && (steer.first1 || !steer.ea0 || !can_mem0);
+
+function automatic logic multiple4(input logic [3:0] bits);
+    return (&bits[3:2]) || (&bits[1:0]) || ((|bits[3:2]) && (|bits[1:0]));
+endfunction
+
+wire [15:0] list = mv_act ? mv_mask : src.ext1;
+wire [3:0] groups = {|list[15:12], |list[11:8], |list[7:4], |list[3:0]};
+wire more_registers = multiple4(groups) || multiple4(list[15:12]) || multiple4(list[11:8]) ||
+                      multiple4(list[7:4]) || multiple4(list[3:0]);
+wire base_listed = src.ext1[{1'b1, src.ea0.r}];
+wire fix_base = base_listed && (src.ea0.m == EM_AI || src.ea0.m == EM_AD16 ||
+                                (src.ea0.m == EM_AX && !src.ea0.bs));
+wire fix_index = (src.ea0.m == EM_AX || src.ea0.m == EM_PCX) && !src.ea0.is &&
+                 src.ext1[{src.ea0.xa, src.ea0.xr}] &&
+                 !(fix_base && src.ea0.xa && src.ea0.xr == src.ea0.r);
+wire save_address = fix_base || fix_index || (src.ea0.m == EM_AIP && base_listed);
+wire fixing = mv_act && mv_mask == 0;
+wire auto0 = (src.ea0.m == EM_AIP || src.ea0.m == EM_APD) &&
+             (steer.operand0 || steer.generate0);
+wire auto1 = (src.ea1.m == EM_AIP || src.ea1.m == EM_APD) &&
+             (steer.operand1 || steer.generate1);
+wire shares_index = (src.ea1.m == EM_AX || src.ea1.m == EM_PCX) &&
+                    !src.ea1.is && src.ea1.xa && src.ea1.xr == src.ea0.r;
+wire auto_update = select_ea1 ? auto1 : (auto0 && (!steer.defer_update || shares_index));
+wire repeat_load = fixing ? (fix_base && mv_fix == 0 && fix_index) :
+                   (more_registers || fix_base || fix_index || (save_address && !mv_t11));
+wire repeat_word = pointer0 || pointer1 || (steer.loop_load && repeat_load) ||
+                   (steer.loop_store && more_registers);
+
 logic        dbg_dm;             // (simulation: the merge and the
 logic [31:0] dbg_dpre;           // displacement it was formed for;
 logic        dbg_mvd;            // a MOVEM offset for AG, and the offset)
@@ -232,7 +302,7 @@ always_comb begin
 		default:     jc_true = 1'b0;
 	endcase
 	// a micro-instruction with a jump condition is a pure jump
-	n_jump = (uw.jc != JC_NEVER);
+	n_jump = steer.jump_word;
 
 	//----------------------------------------------------------------------
 	// operand selectors
@@ -363,10 +433,8 @@ always_comb begin
 	// memory access and address generation
 	//----------------------------------------------------------------------
 	me_v   = oa.mem || ob.mem || od.mem;
-	me_ea1 = oa.mem ? oa.ea1 : ob.mem ? ob.ea1 : od.ea1;
+	me_ea1 = select_ea1;
 	me     = me_ea1 ? src.ea1 : src.ea0;
-	if (uw.ag == AGM_EA0 || uw.ag == AGM_LEA0 || uw.ag == AGM_FEA) begin me = src.ea0; me_ea1 = 1'b0; end
-	if (uw.ag == AGM_EA1) begin me = src.ea1; me_ea1 = 1'b1; end
 	me_sp  = (me.r == 3'd7);
 	amt    = size_bytes(msz, me_sp && (me.m == EM_AIP || me.m == EM_APD));
 
@@ -453,11 +521,11 @@ always_comb begin
 	end
 	// ADDA.L (A0)+,A0 / CMPA.L -(A0),A0: the destination register is read
 	// after the source EA's update (the 68000 family computes the EA first)
-	nu.b_upd = nu.upd_v && !me_ea1 && (me.m == EM_AIP || me.m == EM_APD) &&
+	nu.b_upd = auto_update && !me_ea1 &&
 	           nu.b_src == OS_REG && nu.b_reg == nu.upd_reg;
 	// MOVES Rn,<ea> computes the EA first: MOVES.L A6,-(A6) stores the
 	// decremented A6 (WinUAE, the cputest oracle); MOVE reads the source first
-	nu.a_upd = nu.upd_v && (me.m == EM_AIP || me.m == EM_APD) &&
+	nu.a_upd = auto_update &&
 	           src.opw[15:8] == 8'h0E && nu.a_src == OS_REG && nu.a_reg == nu.upd_reg;
 	// the deferred update lands on the upd2 uop, memory or not (FRESTORE
 	// commits (An)+ only after its frame check).  Its displacement merge is
@@ -765,7 +833,7 @@ always_comb begin
 	end
 
 	// a pointer load replaces the uop this cycle
-	if (n_ptr) begin
+	if (pointer0 || pointer1) begin
 		uop_t p;
 		p = '0;
 		p.pc = nu.pc; p.ilen = nu.ilen; p.exr = nu.exr; p.first = nu.first; p.last = 1'b0;
@@ -790,8 +858,15 @@ end
 //--------------------------------------------------------------------------
 wire step = uw_v && room_out && !flush && !exc_go && !exc_pend;
 wire emit = step && !n_jump;
-wire stay = n_ptr || n_mv_pre || (uw.loop && !nu.last);   // same word again
-wire done = emit && !stay && uw.last;                       // instruction ends
+// synthesis translate_off
+always_ff @(posedge clk) if (nreset && uw_v) begin
+    if ({pointer1, pointer0 || pointer1} !== {n_ptr_ea1 && n_ptr, n_ptr} ||
+        repeat_word !== (n_ptr || n_mv_pre || (uw.loop && !nu.last)))
+        $fatal(1, "AP68040 microcode steering mismatch at %h", upc);
+end
+// synthesis translate_on
+wire stay = repeat_word;   // same word again
+wire done = emit && !stay && steer.last_word;                       // instruction ends
 
 assign rq_pop = done && !exc_mode;
 // The pop from the word's own bits and the record's EA modes, not the uop
@@ -799,7 +874,7 @@ assign rq_pop = done && !exc_mode;
 // jump, no MOVEM loop -- of an instruction with no memory-indirect EA (no
 // pointer load) ends it whenever it steps.  It implies rq_pop; the rare
 // pop it misses only costs D1 a clock.
-assign rq_pop_e = step && !exc_mode && uw.last && (uw.jc == JC_NEVER) && !uw.loop &&
+assign rq_pop_e = step && !exc_mode && steer.plain_last &&
                   (rq0.ea0.mi == 2'd0) && (rq0.ea1.mi == 2'd0);
 // synthesis translate_off
 always_ff @(posedge clk)
@@ -831,7 +906,7 @@ always_comb begin
 	else if (step) begin
 		if (n_jump)      na = jc_now ? uw.jt : upc + 10'd1;
 		else if (stay)   na = upc;
-		else if (!uw.last) na = upc + 10'd1;
+		else if (!steer.last_word) na = upc + 10'd1;
 		else if (!exc_mode && rq_n[1]) na = rq1.rt;        // next instruction
 		else nv = 1'b0;
 	end
@@ -844,10 +919,17 @@ end
 // the microcode ROM in block RAM: its address register is the sequencing
 // register (uw_q is the word at upc, read one cycle ahead as before)
 (* rom_style = "block" *) logic [$bits(uword_t)-1:0] urom [0:1023];
+// The LUT ROM's output registers present EA selection and loop class at
+// the start of the cycle, in parallel with the block RAM data.
+(* rom_style = "distributed" *) logic [$bits(steer_t)-1:0] steer_rom [0:1023];
+logic [$bits(steer_t)-1:0] steer_raw;
+logic [$bits(uword_t)-1:0] uw_raw;
 initial begin
 `include "gen/ap68040_ucode_init.svh"
+    for (int i = 0; i < 1024; i++) steer_rom[i] = steering(uword_t'(urom[i]));
 end
-logic [$bits(uword_t)-1:0] uw_raw;
+always_ff @(posedge clk) steer_raw <= steer_rom[na];
+assign steer = steer_t'(steer_raw);
 always_ff @(posedge clk) uw_raw <= urom[na];
 assign uw_q = uword_t'(uw_raw);
 

@@ -229,7 +229,7 @@ module multitini_one_top #(
     wire amiga_host_wr_select=ACTIVE_MACHINE==7 && reg_wr_addr==16'hd000;
     wire [31:0] amiga_host_status;
     wire amiga_features_rd_select=ACTIVE_MACHINE==7 && reg_rd_addr==16'hd004;
-    localparam [31:0] AMIGA_FEATURES={30'd0,1'b1,AMIGA_AGA_PAL && AMIGA_AP68040};
+    localparam [31:0] AMIGA_FEATURES={29'd0,AMIGA_AGA_PAL && AMIGA_AP68040,1'b1,AMIGA_AGA_PAL && AMIGA_AP68040};
     wire amiga_block_rd_select=ACTIVE_MACHINE==7 && reg_rd_addr>=16'hd100 && reg_rd_addr<16'hd400;
     wire amiga_block_wr_select=ACTIVE_MACHINE==7 && reg_wr_addr>=16'hd100 && reg_wr_addr<16'hd400;
     wire [31:0] amiga_block_rdata;
@@ -908,6 +908,23 @@ module multitini_one_top #(
         .irq(shell_irq)
     );
 
+    // Capture routing alongside the AXI read address, including error responses.
+    logic amiga_host_read_bank, amiga_features_read_bank, amiga_block_read_bank, uci_buffer_read_bank, display_read_bank, framebuffer_read_bank, atari_sio_read_bank, spectrum_tape_read_bank, control_read_bank, status_read_bank;
+    always_ff @(posedge control_clk) begin
+        if (m_axi_arvalid && m_axi_arready) begin
+            amiga_host_read_bank <= ACTIVE_MACHINE==7 && reg_rd_early_addr==16'hd000;
+            amiga_features_read_bank <= ACTIVE_MACHINE==7 && reg_rd_early_addr==16'hd004;
+            amiga_block_read_bank <= ACTIVE_MACHINE==7 && reg_rd_early_addr>=16'hd100 && reg_rd_early_addr<16'hd400;
+            uci_buffer_read_bank <= ACTIVE_MACHINE==0 && reg_rd_early_addr>=16'hc000 && reg_rd_early_addr<16'hc800;
+            display_read_bank <= reg_rd_early_addr>=16'h01d0 && reg_rd_early_addr<16'h01dc;
+            framebuffer_read_bank <= reg_rd_early_addr>=16'h0180 && reg_rd_early_addr<16'h01c8;
+            atari_sio_read_bank <= reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_STATUS} || reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_RX} || reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_TX};
+            spectrum_tape_read_bank <= ACTIVE_MACHINE == 8 && reg_rd_early_addr == {4'd0, MT_REG_SPECTRUM_TAPE_CONFIG};
+            control_read_bank <= reg_rd_early_addr < 16'h1000;
+            status_read_bank <= reg_rd_early_addr == MT_REG_VIDEO_FRAME_STATUS;
+        end
+    end
+
     always_comb begin
         control_wr_en = reg_wr_en && reg_wr_addr < 16'h1000 && !framebuffer_wr_select &&
             !display_wr_select && !atari_sio_wr_select && !spectrum_tape_wr_select;
@@ -924,11 +941,11 @@ module multitini_one_top #(
              (reg_wr_addr >= MT_UI_LEGACY_VRAM_BANK1_OFFSET &&
               reg_wr_addr < MT_UI_LEGACY_VRAM_BANK1_OFFSET +
                             MT_UI_LEGACY_VRAM_BANK_BYTES));
-        reg_rd_data = amiga_host_rd_select ? amiga_host_status : amiga_features_rd_select ? AMIGA_FEATURES :
-                      amiga_block_rd_select ? amiga_block_rdata : uci_buffer_rd_select ? uci_buffer_data : display_rd_select ? display_rd_data : framebuffer_rd_select ? framebuffer_rd_data :
-                      atari_sio_rd_select ? atari_sio_rdata :
-                      spectrum_tape_rd_select ? spectrum_tape_rdata :
-                      reg_rd_addr < 16'h1000 ? control_rd_data : 32'd0;
+        reg_rd_data = amiga_host_read_bank ? amiga_host_status : amiga_features_read_bank ? AMIGA_FEATURES :
+                      amiga_block_read_bank ? amiga_block_rdata : uci_buffer_read_bank ? uci_buffer_data : display_read_bank ? display_rd_data : framebuffer_read_bank ? framebuffer_rd_data :
+                      atari_sio_read_bank ? atari_sio_rdata :
+                      spectrum_tape_read_bank ? spectrum_tape_rdata :
+                      control_read_bank ? control_rd_data : 32'd0;
         // Firmware holds the machine reset before PCAP. Its shared DMA
         // quiescence read also drains autonomous source rings, IIgs RAM and
         // C64 REU DDR, even when effects were already off. Each RAM drain
@@ -936,7 +953,7 @@ module multitini_one_top #(
         // stopped the core and every posted write then drained.
         // A running-machine effects suspension keeps the normal status;
         // output-clock changes separately pause/drain the video HP masters.
-        if((ACTIVE_MACHINE==0 || NATIVE_SOURCE_DDR) && reg_rd_addr==MT_REG_VIDEO_FRAME_STATUS &&
+        if((ACTIVE_MACHINE==0 || NATIVE_SOURCE_DDR) && status_read_bank &&
            |(shell_control & MT_CONTROL_CORE_RESET_REQUEST) &&
            (!genesis_source_quiescent || !gs_memory_quiescent || !c64_reu_memory_quiescent))
             reg_rd_data=framebuffer_rd_data & ~MT_VIDEO_FRAME_STATUS_QUIESCENT;
@@ -2104,7 +2121,7 @@ module multitini_one_top #(
             assign gbc_memory_valid=0,gbc_memory_ready=0,gbc_memory_rdata=0,gbc_memory_rvalid=0,gbc_memory_fault=0;
             (* DONT_TOUCH = "yes" *) multitini_amiga_adapter #(
                 .AGA_PAL(AMIGA_AGA_PAL), .USE_AP68040(AMIGA_AP68040)) machine_adapter (
-                .core_clk(c64_clk), .cpu_clk2x(c64_cpu_clk), .reset(!c64_aresetn),
+                .core_clk(c64_clk), .cpu_clk2x(c64_cpu_clk), .cpu_clk3x(c64_capture_clk), .reset(!c64_aresetn),
                 .core_reset_request(c64_core_reset_request),
                 .pause_request(core_menu_pause),
                 .clear_load_error(c64_load_error_clear),

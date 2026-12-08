@@ -619,7 +619,7 @@ def main() -> int:
             rows.append([f"hdl/core/amiga/ports/{name}","Multitini One" if original else "MiSTer Minimig and Multitini One","" if original else PIN,"GPL-3.0-only" if original else "GPL-3.0-or-later","source-reviewed","Reproduced by scripts/port_amiga_core.py; ECS A600 only"])
         for name in ("import_amiga_core.py","port_amiga_core.py"):
             rows.append([f"scripts/{name}","Multitini One","","GPL-3.0-only","source-reviewed","Original deterministic Minimig source import and port tool"])
-        own=["hdl/core/amiga/multitini_amiga_machine.sv","hdl/board/multitini_amiga_timing.xdc",
+        own=["hdl/core/amiga/multitini_amiga_machine.sv","hdl/board/multitini_amiga_timing.xdc","hdl/board/multitini_amiga_040_timing.xdc",
              "hdl/sim/tb_amiga_ports.sv","scripts/test_amiga_ports.py"]
         own += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "hdl/core/amiga").glob("*.sv"))]
         own += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "hdl/board").glob("multitini_amiga_*.sv"))]

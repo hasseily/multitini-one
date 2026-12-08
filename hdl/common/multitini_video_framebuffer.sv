@@ -94,7 +94,7 @@ module multitini_video_framebuffer #(
     assign display_quiescent=all_quiet;
     wire transport_error=capture_errors!=capture_error_base || read_errors!=read_error_base ||
                          capture_drops!=drop_base || underruns!=underrun_base;
-    wire [31:0] outstanding=producer-selected_consumer;
+    wire [31:0] outstanding=producer-consumer;
     wire [31:0] released=wr_data-consumer;
     wire frame_tick;
     multitini_cdc_pulse_toggle frame_tick_i(
@@ -123,7 +123,8 @@ module multitini_video_framebuffer #(
                 else case(wr_addr)
                     12'h180:if(wr_data[31:3]==0 && (!wr_data[2] || wr_data[1:0]==3) &&
                                (!automatic_mode || wr_data==0 || wr_data==7))control<=wr_data[2:0];else bad_write<=1;
-                    12'h18c:if(!automatic_mode && released<=outstanding && outstanding<=4)consumer<=wr_data;else bad_write<=1;
+                    12'h18c:if(!automatic_mode && released[31:3]==0 && outstanding[31:3]==0 &&
+                               released[2:0]<=outstanding[2:0] && outstanding[2:0]<=3'd4)consumer<=wr_data;else bad_write<=1;
                     12'h190:if(!automatic_mode && control[1] && submit_ready && !submit)begin submit<=1;submit_value<=wr_data;end
                              else bad_write<=1;
                     12'h1ac:if(wr_data==1 && control==0 && all_quiet)begin

@@ -20,7 +20,7 @@ module multitini_amiga_host #(
     input wire diag_cpu_reset_n,diag_cpu_wait,diag_cpu_write,
     input wire [5:0] diag_ide,
     input wire [7:0] diag_memory,
-    input wire [15:0] native_config,
+    input wire [15:0] native_config,input wire cpu_triple_speed,
     output reg [7:0] profile_index,input wire [15:0] profile_data,
     output reg io_fpga,io_uio,io_strobe,output reg [15:0] io_din,
     input wire io_wait,input wire [15:0] io_dout,
@@ -212,6 +212,9 @@ module multitini_amiga_host #(
                     end else if(request_data[31:24]==10 && request_data[23:0]<=3)begin
                         target_capture_mode<=request_data[1:0];
                         staged_display_switch<=1;state<=DISPLAY_DRAIN;
+                    end else if(request_data[31:24]==11 && request_data[23:0]==1 && USE_AP68040)begin
+                        response_word<=cpu_triple_speed ? 16'd3 : native_config[14] ? 16'd2 : 16'd1;
+                        response_pending<=1;
                     end else if(request_data[31:24]==11 && request_data[23:0]==0)begin
                         state<=READ_CONFIG_WAIT;
                     end else if(ENABLE_DIAGNOSTICS && request_data[31:24]==12)begin

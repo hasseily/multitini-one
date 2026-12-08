@@ -211,7 +211,7 @@ proc add_manifest_sources {repo_root machine amiga_ap68040} {
                     "multitini_c64_turbo_timing.xdc"
                     "multitini_w5100s_timing.xdc"
                     "multitini_genesis_timing.xdc" "multitini_apple_iigs_timing.xdc"
-                    "multitini_amiga_timing.xdc"}} {
+                    "multitini_amiga_timing.xdc" "multitini_amiga_040_timing.xdc"}} {
                 set_property USED_IN_SYNTHESIS false [get_files $source]
                 set_property PROCESSING_ORDER LATE [get_files $source]
             }
@@ -600,11 +600,12 @@ if {$machine eq "C64"} {
     # 150 * 60.25 / 13 / 24.5 = 28.375196232 MHz (+1.28 ppm).
     if {$amiga_ap68040} {
         # 150 * 56.75 / 10 / 30 = 28.375 MHz exactly.
-        set_property -dict [list CONFIG.NUM_OUT_CLKS {2} CONFIG.CLKOUT2_USED {true} \
+        set_property -dict [list CONFIG.NUM_OUT_CLKS {3} CONFIG.CLKOUT2_USED {true} \
             CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {56.750} CONFIG.CLKOUT2_REQUESTED_PHASE {0.000} \
+            CONFIG.CLKOUT3_USED {true} CONFIG.CLKOUT3_REQUESTED_OUT_FREQ {85.125} CONFIG.CLKOUT3_REQUESTED_PHASE {0.000} \
             CONFIG.OVERRIDE_MMCM {true} \
             CONFIG.MMCM_DIVCLK_DIVIDE {10} CONFIG.MMCM_CLKFBOUT_MULT_F {56.75} \
-            CONFIG.MMCM_CLKOUT0_DIVIDE_F {30} CONFIG.MMCM_CLKOUT1_DIVIDE {15}] $c64_wiz
+            CONFIG.MMCM_CLKOUT0_DIVIDE_F {30} CONFIG.MMCM_CLKOUT1_DIVIDE {15} CONFIG.MMCM_CLKOUT2_DIVIDE {10}] $c64_wiz
     } else {
         set_property -dict [list CONFIG.OVERRIDE_MMCM {true} \
             CONFIG.MMCM_DIVCLK_DIVIDE {13} CONFIG.MMCM_CLKFBOUT_MULT_F {60.25} \
@@ -688,6 +689,8 @@ if {$machine in {C64 APPLE_IIGS AMIGA}} {
 }
 if {$machine eq "VECTREX"} {
     connect_bd_net [get_bd_pins $c64_wiz/clk_out2] $c64_capture_clk
+} elseif {$amiga_ap68040} {
+    connect_bd_net [get_bd_pins $c64_wiz/clk_out3] $c64_capture_clk
 } else {
     connect_bd_net [get_bd_pins $c64_wiz/$machine_native_output] $c64_capture_clk
 }

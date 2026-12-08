@@ -22,7 +22,7 @@ static bool rtc_capable=true,rtc_fail_middle,rtc_seed_held;
 static uint32_t rtc_low,rtc_middle;
 static uint64_t rtc_value;
 static unsigned rtc_stage,rtc_commits,rtc_discards;
-static bool bulk_capable,bulk_timeout,cpu14_capable,fast_ide_capable,fast_ram_16_capable;
+static bool bulk_capable,bulk_timeout,cpu14_capable,fast_ide_capable,fast_ram_16_capable,triple_speed;
 static uint8_t staged_config[MT_AMIGA_CONFIG_BYTES];
 static uint32_t bulk_stage[128],bulk_status;
 static unsigned bulk_commands,legacy_data_words;
@@ -81,7 +81,8 @@ static uint32_t rd(void *ctx,uint32_t offset)
     if(offset==MT_AMIGA_HOST_PORT)return native_status|((uint32_t)ide_request<<16U)|
         (rtc_capable ? MT_AMIGA_HOST_RTC:0U)|(bulk_capable ? MT_AMIGA_HOST_BULK:0U)|(cpu14_capable ? MT_AMIGA_HOST_CPU14:0U)|
         (fast_ide_capable ? MT_AMIGA_HOST_FAST_IDE:0U);
-    if(offset==MT_AMIGA_HOST_CAPABILITIES)return fast_ram_16_capable ? MT_AMIGA_HOST_FAST_RAM_16M:0U;
+    if(offset==MT_AMIGA_HOST_CAPABILITIES)return (fast_ram_16_capable ? MT_AMIGA_HOST_FAST_RAM_16M:0U)|
+        (triple_speed ? MT_AMIGA_HOST_AP68040_3X:0U);
     if(offset==MT_AMIGA_BULK_STATUS)return bulk_status;
     if(offset==MT_AMIGA_BULK_PROGRESS)return 256U;
     if(offset>=MT_AMIGA_BULK_DATA && offset<MT_AMIGA_BULK_DATA+512U)return bulk_stage[(offset-MT_AMIGA_BULK_DATA)/4U];
@@ -107,7 +108,9 @@ static void wr(void *ctx,uint32_t offset,uint32_t value)
         regs[offset/4U]=value;return;
     }
     const unsigned op=value>>24U,address=(value>>16U)&31U;const uint16_t data=(uint16_t)value;uint16_t answer=0U;
-    if(op==MT_AMIGA_HOST_READ_CONFIG && staged_config[4]==MT_AMIGA_CPU_AP68040_2X)
+    if(op==MT_AMIGA_HOST_READ_CONFIG && data==1U)
+        answer=staged_config[4]==MT_AMIGA_CPU_AP68040_3X ? 3U:staged_config[4]==MT_AMIGA_CPU_AP68040_2X ? 2U:1U;
+    else if(op==MT_AMIGA_HOST_READ_CONFIG && staged_config[4]==MT_AMIGA_CPU_AP68040_2X)
         answer=MT_AMIGA_NATIVE_AP68040_2X;
     if(op==MT_AMIGA_HOST_CLEAR_ERROR) { native_error_latch=false;rtc_stage=0U;++rtc_discards; }
     if(op==MT_AMIGA_HOST_SELECT) { select_pins=data;io_phase=0U;uio_reg=255U; }
@@ -510,6 +513,16 @@ int main(void)
     cpu14_capable=true;
     amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
     assert(amiga_content_service_boot()==0 && staged_config[4]==MT_AMIGA_CPU_AP68040_2X);
+    triple_speed=true;ap_config.cpu=MT_AMIGA_CPU_AP68040_3X;
+    assert(amiga_content_service_configure(&ap_config)==0 && staged_config[4]==MT_AMIGA_CPU_AP68040_3X);
+    assert(amiga_content_service_shutdown()==0);triple_speed=false;
+    amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
+    assert(amiga_content_service_boot()==0 && staged_config[4]==MT_AMIGA_CPU_AP68040_2X);
+    assert(ap_settings->data[12]==MT_AMIGA_CPU_AP68040_3X);
+    assert(amiga_content_service_shutdown()==0);triple_speed=true;
+    amiga_content_service_init(&link,ROOT,MT_AMIGA_AGA_040,progress,NULL);
+    assert(amiga_content_service_boot()==0 && staged_config[4]==MT_AMIGA_CPU_AP68040_3X);
+    triple_speed=false;
     ap_config.cpu=MT_AMIGA_CPU_68020_TURBO;
     assert(amiga_content_service_configure(&ap_config)==0 && staged_config[4]==MT_AMIGA_CPU_68020_TURBO);
     assert(ap_settings->data[12]==MT_AMIGA_CPU_68020_TURBO);

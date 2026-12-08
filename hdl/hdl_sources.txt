@@ -439,6 +439,7 @@ board/multitini_amiga_video_bridge.sv
 board/multitini_amiga_timing.xdc
 
 [amiga_ap68040]
+board/multitini_amiga_040_timing.xdc
 ../third_party/amiga/ap68040/rtl/ap68040_pkg.sv
 ../third_party/amiga/ap68040/rtl/gen/ap68040_upkg.sv
 ../third_party/amiga/ap68040/rtl/ap68040_alu.sv
@@ -452,7 +453,7 @@ core/amiga/ap68040/ap68040_dmu.sv
 core/amiga/ap68040/ap68040_fetch.sv
 core/amiga/ap68040/ap68040_decode.sv
 core/amiga/ap68040/ap68040_useq.sv
-../third_party/amiga/ap68040/rtl/fpu/ap040_fpu.v | SYSTEMVERILOG
+core/amiga/ap68040/ap040_fpu.v | SYSTEMVERILOG
 core/amiga/ap68040/ap68040_fpif.sv
 core/amiga/ap68040/ap68040_backend.sv
 ../third_party/amiga/ap68040/rtl/ap68040_snoop.sv

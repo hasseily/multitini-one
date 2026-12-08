@@ -11,9 +11,12 @@ module tb_amiga_ap68040_ram;
     localparam [31:0] MARKER = 32'h00260000;
     localparam integer STREAM_BYTES = 65536;
 
-    reg clk = 0, clk_fast = 1, aligned = 0;
-    always #17.62 clk = !clk;
-    always #8.81 clk_fast = !clk_fast;
+    reg clk = 0, clk_fast = 1, clk_triple = 0, aligned = 0;
+    reg [1:0] triple_phase = 2;
+    always #17.622 clk = !clk;
+    always #8.811 clk_fast = !clk_fast;
+    always #5.874 clk_triple = !clk_triple;
+    always @(negedge clk_triple) triple_phase <= triple_phase == 2 ? 0 : triple_phase + 1'b1;
     always @(negedge clk_fast) aligned <= !clk;
     reg reset = 1;
     wire [31:0] address;
@@ -31,6 +34,7 @@ module tb_amiga_ap68040_ram;
     integer latency = 8;
     integer expect_burst = 0;
     integer cpu_2x = 0;
+    integer cpu_3x = 0;
     integer movem_read = 0;
     integer fast16 = 0;
     integer kick_test = 0;
@@ -47,7 +51,8 @@ module tb_amiga_ap68040_ram;
     wire [24:0] physical_base = fast16 != 0 ? 25'h1000000 : 0;
 
     multitini_amiga_ap68040 dut (
-        .clk(clk), .cpu_clk(cpu_2x ? clk_fast : clk), .cpu_bclk(!cpu_2x || aligned), .reset_n(!reset),
+        .clk(clk), .cpu_clk(cpu_3x ? clk_triple : cpu_2x ? clk_fast : clk),
+        .cpu_bclk(cpu_3x ? triple_phase==0 : !cpu_2x || aligned), .reset_n(!reset),
         .ipl_n(3'b111), .fast_top(8'ha0), .kick_mapped(kick_mapped), .fast16_enabled(fast16 != 0), .fast16_base(8'h40),
         .wide_selected(1'b1), .fast_ram_selected(expect_burst != 0 && (high_ram ||
                           (address >= 32'h00200000 && address < 32'h00a00000))), .ready(kick_address || ready),
@@ -75,12 +80,13 @@ module tb_amiga_ap68040_ram;
         .memory_rvalid(response_valid), .memory_fault(1'b0)
     );
 
-    reg [7:0] rom [0:511];
+    reg [7:0] rom [0:1023];
     initial begin
         $readmemh("guest.hex", rom);
         if ($value$plusargs("latency=%d", latency) && latency < 0) $fatal(1, "Negative DDR latency");
         if ($value$plusargs("expect_burst=%d", expect_burst) && expect_burst > 1) $fatal(1, "Invalid burst expectation");
         if ($value$plusargs("cpu_2x=%d", cpu_2x) && cpu_2x > 1) $fatal(1, "Invalid CPU clock ratio");
+        if ($value$plusargs("cpu_3x=%d", cpu_3x) && (cpu_3x > 1 || cpu_2x && cpu_3x)) $fatal(1, "Invalid CPU clock ratio");
         if ($value$plusargs("movem_read=%d", movem_read) && movem_read > 1) $fatal(1, "Invalid read mode");
         if ($value$plusargs("fast16=%d", fast16) && fast16 > 1) $fatal(1, "Invalid Fast RAM bank");
         if ($value$plusargs("kick_test=%d", kick_test) && kick_test > 1) $fatal(1, "Invalid ROM test");
@@ -97,12 +103,12 @@ module tb_amiga_ap68040_ram;
     endfunction
 
     function automatic [7:0] read_byte(input [24:0] byte_addr);
-        // SP=$00200000, PC=$00200000. The first 512 Fast RAM bytes hold the test.
+        // SP=$00200000, PC=$00200000. The first KiB of Fast RAM holds the test.
         case (byte_addr)
             25'h000001, 25'h000005: return 8'h20;
             default: begin
                 if (byte_addr < 8) return 0;
-                if (byte_addr[24:9] == 16'h1000) return rom[byte_addr[8:0]];
+                if (byte_addr[24:10] == 15'h800) return rom[byte_addr[9:0]];
                 return pattern_byte({7'd0, byte_addr});
             end
         endcase
@@ -160,8 +166,8 @@ module tb_amiga_ap68040_ram;
         probe_starts[line] = 0;
     end
 
-    // Read the BIU result before the next PCLK edge in either speed mode.
-    always @(negedge clk) if (!reset) begin
+    // Sample each registered BIU result before the next processor edge.
+    always @(negedge dut.cpu_clk) if (!reset) begin
         if (dut.cpu.b_rvalid && logical_offset >= SOURCE &&
             logical_offset < SOURCE + (movem_read ? 261120 : STREAM_BYTES) &&
             dut.cpu.b_rdata !== pattern(physical_base + logical_offset + 4*int'(dut.cpu.b_rbeat)))

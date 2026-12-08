@@ -30,6 +30,13 @@ int main(void)
     assert(native.selected==0U && native.transfers==20U);
     assert(native.configs[3]==9U && native.configs[4]==0x1fU && native.configs[5]==0x33U && native.configs[7]==4U && native.configs[8]==0x27U);
     assert(native.configs[9]==0U);
+    config.cpu=MT_AMIGA_CPU_AP68040_3X;
+    assert(mt_amiga_native_configure(&link,&config,true,5U)==MT_LINK_ABI_MISMATCH);
+    native.capabilities|=MT_AMIGA_HOST_AP68040_3X;
+    assert(mt_amiga_native_configure(&link,&config,true,5U)==MT_LINK_OK);
+    assert(mt_amiga_native_configure(&link,&config,false,5U)==MT_LINK_BAD_ARGUMENT);
+    native.capabilities&=~MT_AMIGA_HOST_AP68040_3X;
+    config.cpu=MT_AMIGA_CPU_68020_TURBO;
     native.capabilities=MT_AMIGA_HOST_CD32_BUTTONS;
     assert(mt_amiga_native_configure(&link,&config,false,5U)==MT_LINK_OK && native.configs[9]==4U);
     assert(mt_amiga_native_configure(&link,&config,true,5U)==MT_LINK_OK && native.configs[9]==4U);
@@ -87,7 +94,10 @@ int main(void)
     assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,0U,2U,NULL)==MT_LINK_OK);
     native.status=MT_AMIGA_HOST_FAST_IDE; /* Capability is independent of CPU14. */
     assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,0U,2U,NULL)==MT_LINK_OK);
-    assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,1U,2U,NULL)==MT_LINK_BAD_ARGUMENT);
+    assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,1U,2U,NULL)==MT_LINK_ABI_MISMATCH);
+    native.capabilities|=MT_AMIGA_HOST_AP68040_3X;
+    assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,1U,2U,NULL)==MT_LINK_OK);
+    assert(mt_amiga_host_access(&link,MT_AMIGA_HOST_READ_CONFIG,2U,2U,NULL)==MT_LINK_BAD_ARGUMENT);
     assert(mt_amiga_host_access(&link,12U,0U,2U,NULL)==MT_LINK_BAD_ARGUMENT);
     return 0;
 }

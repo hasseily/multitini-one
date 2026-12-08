@@ -267,7 +267,13 @@ wire [15:0] opw = win[0];
 // get_fp_value).  The predecode sized the EA from the operation word
 // alone; this one, from the command word, is the decode's.  (Its mode set
 // stays FPP's: an invalid mode is still illegal.)
-wire  fp_rr = (a0.rt == UA_FPU_GEN) && (win[1][15:13] == 3'b000);
+wire fpu_general = pd0.legal && opw[15:6] == 10'b1111_0010_00;
+// synthesis translate_off
+always_ff @(posedge clk)
+    if (nreset && qcnt != 0 && fpu_general !== (a0.rt == UA_FPU_GEN))
+        $fatal(1, "AP68040 FPU predecode mismatch");
+// synthesis translate_on
+wire  fp_rr = fpu_general && (win[1][15:13] == 3'b000);
 pd_t  pdx;
 always_comb begin
 	pdx = pd0;
@@ -750,7 +756,7 @@ dinst_t nrec_q;
 always_comb begin
 	nrec_q = nrec;
 	if (jsr_k && nrec.exc == 8'd0) nrec_q.rt = UA_JSR_K;
-	if (fpg && nrec.exc == 8'd0) nrec_q.rt = fpu_k(nrec.ext1, nrec.ea0.m, nrec.rt);
+	// FPU microcode specialization uses the registered FIFO payload.
 	nrec_q.ras.v  = 1'b1;
 	nrec_q.ras.tp = ras_tp;
 	nrec_q.ras.n  = ras_n;
@@ -764,7 +770,34 @@ always_comb begin
 		nrec_q.ras.k = 2'd0;
 	end
 end
+dinst_t fifo0, fifo1;
+logic fifo0_fpu, fifo1_fpu;
+wire fp_record = fpg && nrec_q.exc == 8'd0;
+always_comb begin
+    rq0 = fifo0;
+    rq1 = fifo1;
+    if (fifo0_fpu) rq0.rt = fpu_k(fifo0.ext1, fifo0.ea0.m, fifo0.rt);
+    if (fifo1_fpu) rq1.rt = fpu_k(fifo1.ext1, fifo1.ea0.m, fifo1.rt);
+end
+logic drop_payload;
+logic [31:1] drop_word_q, end_word_q;
+logic [2:0] first_flag;
+always_comb begin
+    first_flag = 0;
+    for (int i = 7; i >= 0; i--) if (win_bt[i]) first_flag = 3'(i);
+end
+wire [31:0] drop_pc = qpc + {28'd0, first_flag, 1'b0};
+logic redirect_taken;
+logic [31:0] redirect_target, redirect_sequential;
+wire [4:0] sequential_low = {1'b0,qpc[4:1]} + {1'b0,use_n};
+wire [26:0] sequential_upper = qpc[31:5] + 27'd1;
+assign d_redir_pc = redirect_taken ? redirect_target : redirect_sequential;
 wire [31:0] lastpc = qpc + {27'd0, use_n - 4'd1, 1'b0};    // the decode's last word
+always_ff @(posedge clk) begin
+    drop_word_q <= drop_pc[31:1];
+    end_word_q <= lastpc[31:1];
+end
+assign {btb_wtag, btb_wi, btb_wslot} = drop_payload ? drop_word_q : end_word_q;
 wire        btb_ok = (ntarget[0] == 1'b0) && (nrec.exc == 8'd0);
 // the entry's kind: a call pushes the fetch's return stack, a return pops it
 wire  [1:0] btb_kind = rcall ? 2'd1 : rret ? 2'd2 : 2'd0;
@@ -780,7 +813,21 @@ end
 // or D1 would wait a clock behind every pop: 28% on Dhrystone)
 wire room  = (rq_n != 2'd2) || rq_pop_e;
 wire stall = flush || hold_redir || d_redir_v || !room;
-wire fire  = (go || go_part) && !stall;
+wire [2:0] ea_words = ea_len(ph == PH_EA0 ? part_pd.i0 : part_pd.i1,
+                             win[0], ph == PH_EA0 ? part_imml : 3'd0);
+wire [3:0] need_words = ph != PH_IDLE ? {1'b0, ea_words} :
+                        !pd0.legal ? 4'd1 : fast ? pdx.tot : {1'b0, pdx.b};
+wire head_ready = ph != PH_IDLE || qcnt != 0;
+wire can_consume = head_ready && (need_words <= qcnt || q_flt);
+wire odd_fault = ph == PH_IDLE && q_odd && qcnt == 0;
+wire fire = (can_consume || odd_fault) && !stall;
+wire [3:0] consume_words = need_words <= qcnt ? need_words : qcnt;
+// synthesis translate_off
+always_ff @(posedge clk) if (nreset && !stall) begin
+    if (fire !== (go || go_part) || (fire && !odd_fault && consume_words !== use_n))
+        $fatal(1, "AP68040 decode consumption mismatch");
+end
+// synthesis translate_on
 wire push  = fire && go;
 wire pop   = rq_pop && (rq_n != 2'd0);
 
@@ -854,26 +901,24 @@ always_ff @(posedge clk) begin
 	end
 end
 
-assign consume = fire ? use_n[2:0] : 3'd0;
+assign consume = can_consume && !stall ? consume_words[2:0] : 3'd0;
 
 always_ff @(posedge clk) begin
 	if (!nreset) begin
 		rq_n       <= 2'd0;
-		rq0        <= '0;
-		rq1        <= '0;
+		fifo0 <= '0; fifo0_fpu <= 0;
+		fifo1 <= '0; fifo1_fpu <= 0;
 		ph         <= PH_IDLE;
 		part       <= '0;
 		part_pd    <= '0;
 		part_len   <= '0;
 		part_imml  <= '0;
 		d_redir_v  <= 1'b0;
-		d_redir_pc <= '0;
+		redirect_taken <= 1'b0; redirect_target <= '0; redirect_sequential <= '0;
 		hold_redir <= 1'b0;
 		btb_we     <= 1'b0;
-		btb_wi     <= '0;
+		drop_payload <= 1'b0;
 		btb_wv     <= 1'b0;
-		btb_wtag   <= '0;
-		btb_wslot  <= 1'b0;
 		btb_wkind  <= '0;
 		btb_wtgt   <= '0;
 		part_bt    <= 1'b0;
@@ -888,16 +933,17 @@ always_ff @(posedge clk) begin
 		hold_redir <= d_redir_v;
 		btb_we     <= 1'b0;
 
+		// The lowest flagged word is inside the consumed instruction whenever
+		// an entry needs dropping. Its address can be computed without use_n.
+		drop_payload <= bt_restart;
+		btb_wkind <= btb_kind;
+		btb_wtgt <= ntarget[31:1];
+		redirect_taken <= nrec.pred;
+        redirect_target <= ntarget;
+        redirect_sequential <= {sequential_low[4] ? sequential_upper : qpc[31:5], sequential_low[3:0], qpc[0]};
 		if (bt_restart && fire) begin
-			// a flagged word inside an instruction: drop the entry (the
-			// record is refetched at WB)
-			logic [31:0] fa;
-			fa = qpc + {28'd0, bt_j, 1'b0};
-			btb_we     <= 1'b1;
-			btb_wv     <= 1'b0;
-			btb_wi     <= fa[BTB_AW+1:2];
-			btb_wtag   <= fa[31:BTB_AW+2];
-			btb_wslot  <= fa[1];
+			btb_we <= 1'b1;
+			btb_wv <= 1'b0;
 		end
 		// the flag of an earlier part stays with the instruction
 		if (fire) part_bt <= go_part && (part_bt || bt_restart);
@@ -924,15 +970,15 @@ always_ff @(posedge clk) begin
 
 		// two records
 		case ({push, pop})
-			2'b01: begin rq0 <= rq1; rq_n <= rq_n - 2'd1; end
+			2'b01: begin begin fifo0 <= fifo1; fifo0_fpu <= fifo1_fpu; end rq_n <= rq_n - 2'd1; end
 			2'b10: begin
-				if (rq_n == 2'd0) rq0 <= nrec_q;
-				else              rq1 <= nrec_q;
+				if (rq_n == 2'd0) begin fifo0 <= nrec_q; fifo0_fpu <= fp_record; end
+				else              begin fifo1 <= nrec_q; fifo1_fpu <= fp_record; end
 				rq_n <= rq_n + 2'd1;
 			end
 			2'b11: begin
-				if (rq_n == 2'd1) rq0 <= nrec_q;
-				else begin rq0 <= rq1; rq1 <= nrec_q; end
+				if (rq_n == 2'd1) begin fifo0 <= nrec_q; fifo0_fpu <= fp_record; end
+				else begin begin fifo0 <= fifo1; fifo0_fpu <= fifo1_fpu; end begin fifo1 <= nrec_q; fifo1_fpu <= fp_record; end end
 			end
 			default: ;
 		endcase
@@ -957,28 +1003,16 @@ always_ff @(posedge clk) begin
 				// the fetch already took this branch: fine if D1 agrees
 				if (!(nrec.pred && teq)) begin
 					d_redir_v  <= 1'b1;
-					d_redir_pc <= nrec.pred ? ntarget : nrec_npc;
 					// (a loop exit keeps the entry: the next pass takes it)
 					btb_we     <= !lp_ovr;
 					btb_wv     <= nrec.pred && btb_ok;
-					btb_wi     <= lastpc[BTB_AW+1:2];
-					btb_wtag   <= lastpc[31:BTB_AW+2];
-					btb_wslot  <= lastpc[1];
-					btb_wkind  <= btb_kind;
-					btb_wtgt   <= ntarget[31:1];
 				end
 			end
 			else if (push && nrec_q.pred && ph == PH_IDLE) begin
 				d_redir_v  <= 1'b1;
-				d_redir_pc <= ntarget;
 				// next time the fetch takes it
 				btb_we     <= btb_ok;
 				btb_wv     <= 1'b1;
-				btb_wi     <= lastpc[BTB_AW+1:2];
-				btb_wtag   <= lastpc[31:BTB_AW+2];
-				btb_wslot  <= lastpc[1];
-				btb_wkind  <= btb_kind;
-				btb_wtgt   <= ntarget[31:1];
 			end
 		end
 		if (flush) begin

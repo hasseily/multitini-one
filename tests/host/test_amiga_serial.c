@@ -32,7 +32,7 @@ static bool profile_native_pending;
 static char profile_output[16000];
 static size_t profile_output_length;
 static mt_amiga_config_t cpu_config={MT_AMIGA_CPU_68020_TURBO,0U,0U,0U,8U,MT_AMIGA_IDE_AUTO};
-static bool cpu14_available,ap68040;
+static bool cpu14_available,ap68040,triple_speed;
 static bool fast_ide_available;
 static unsigned cpu_changes;
 static unsigned config_reads;
@@ -47,6 +47,7 @@ const mt_amiga_config_t *amiga_content_service_config(void) { return &cpu_config
 bool amiga_content_service_aga_pal(void) { return ap68040; }
 bool amiga_content_service_ap68040(void) { return ap68040; }
 bool amiga_content_service_ap68040_2x_available(void) { return ap68040 && cpu14_available; }
+bool amiga_content_service_ap68040_3x_available(void) { return ap68040 && triple_speed; }
 bool amiga_content_service_cpu14_available(void) { return cpu14_available; }
 bool amiga_content_service_cpu14_fallback(void) { return false; }
 bool amiga_content_service_fast_ide_available(void) { return fast_ide_available; }
@@ -320,6 +321,9 @@ int main(void)
     cpu14_available=true;
     assert(amiga_serial_command("amigacpu 56.75") && cpu_changes==4U && cpu_config.cpu==MT_AMIGA_CPU_AP68040_2X);
     assert(amiga_serial_command("amigacpu 28") && cpu_changes==5U && cpu_config.cpu==MT_AMIGA_CPU_68020_TURBO);
+    assert(amiga_serial_command("amigacpu 85.125") && cpu_changes==5U);
+    triple_speed=true;
+    assert(amiga_serial_command("amigacpu 85.125") && cpu_changes==6U && cpu_config.cpu==MT_AMIGA_CPU_AP68040_3X);
     assert(amiga_serial_command("amigawait") && wait_masks==0U && strstr(wait_output,"no CPU wait counters"));
     config_readback|=MT_AMIGA_NATIVE_WAIT_PROFILE;wait_mask=7U;
     assert(amiga_serial_command("amigawait") && wait_words==0U && strstr(wait_output,"Frozen phase mask 7"));

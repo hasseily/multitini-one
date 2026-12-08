@@ -678,6 +678,9 @@ static void test_amiga_resolution(void)
     state.amiga_config.cpu=MT_AMIGA_CPU_AP68040_2X;
     mt_core_frontend_apply(&frontend,&state,&view);row=core_row(&view,"CPU speed");
     check(row->enabled && strcmp(row->value,"56.75 MHz")==0,"AP68040 Options shows the selected 56.75 MHz");
+    state.amiga_ap68040_3x_available=true;state.amiga_config.cpu=MT_AMIGA_CPU_AP68040_3X;
+    mt_core_frontend_apply(&frontend,&state,&view);row=core_row(&view,"CPU speed");
+    check(row->enabled && strcmp(row->value,"85.125 MHz")==0,"AP68040 Options shows the selected 85.125 MHz");
     row=core_row(&view,"Fast RAM");
     check(!row->enabled && strcmp(row->value,"8 MiB")==0 && strstr(row->help,"Zorro II")!=NULL,
           "older AP68040 reports its active fallback");

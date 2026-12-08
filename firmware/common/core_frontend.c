@@ -620,12 +620,15 @@ static void build_amiga(mt_core_frontend_t *frontend,const mt_core_frontend_stat
     frontend->media_items[view->media_item_count++]=item("Retry media",state->save_faulted ? "I/O error; retry":"No errors",
         "Retry a retained disk journal or failed transfer.",MT_MENU_ACTION_AMIGA_RETRY,0U,state->save_faulted,MT_UI_COLOR_BLUE);
     const char *const cpu=state->amiga_ap68040 ?
-        (state->amiga_config.cpu==MT_AMIGA_CPU_AP68040_2X ? "56.75 MHz":"28 MHz"):
+        (state->amiga_config.cpu==MT_AMIGA_CPU_AP68040_3X ? "85.125 MHz":
+         state->amiga_config.cpu==MT_AMIGA_CPU_AP68040_2X ? "56.75 MHz":"28 MHz"):
         state->amiga_config.cpu==MT_AMIGA_CPU_STOCK ?
         (state->amiga_aga_pal ? "68EC020 stock":"68000 stock"):
         state->amiga_config.cpu==MT_AMIGA_CPU_68020_14 ? "68020 14 MHz":"68020 28 MHz";
     frontend->core_options[view->core_option_count++]=item(state->amiga_ap68040 ? "CPU speed":"CPU",cpu,
-        state->amiga_ap68040 ? (state->amiga_ap68040_2x_available ?
+        state->amiga_ap68040 ? (state->amiga_ap68040_3x_available ?
+            "Choose 28, 56.75 or 85.125 MHz. Changing speed saves disks and restarts Amiga.":
+            state->amiga_ap68040_2x_available ?
             "Switch between 28 MHz and 56.75 MHz. Changing speed saves disks and restarts Amiga.":
             "56.75 MHz requires an updated AP68040 FPGA image."):
         state->amiga_aga_pal ? "68EC020 stock or 68020 accelerated. Changing CPU saves disks and restarts.":

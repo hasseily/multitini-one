@@ -610,9 +610,20 @@ end
 // EX
 //--------------------------------------------------------------------------
 // operand values entering EX: A or B may be the load data
+// Select the load/register value on the way into EX. The ALU and
+// all of its forwarding destinations see stable operands from this edge.
+logic [31:0] ex_av, ex_bv;
+wire forward_a = exw_v && dc2_u.a_src == OS_REG && dc2_u.a_reg == exw_reg;
+wire forward_b = exw_v && dc2_u.b_src == OS_REG && dc2_u.b_reg == exw_reg;
+wire [31:0] input_a = dc2_u.a_src == OS_MEM ? dm_ldata : dc2_a;
+wire [31:0] input_b = dc2_u.b_src == OS_MEM ? dm_ldata : dc2_b;
+// synthesis translate_off
 wire [31:0] ex_av0 = (ex_u.a_src == OS_MEM) ? ex_ld : ex_a;
-wire [31:0] ex_av  = ex_u.a_sxw ? {{16{ex_av0[15]}}, ex_av0[15:0]} : ex_av0;
-wire [31:0] ex_bv  = (ex_u.b_src == OS_MEM) ? ex_ld : ex_b;
+wire [31:0] ref_av  = ex_u.a_sxw ? {{16{ex_av0[15]}}, ex_av0[15:0]} : ex_av0;
+wire [31:0] ref_bv  = (ex_u.b_src == OS_MEM) ? ex_ld : ex_b;
+always_ff @(posedge clk) if (nreset && ex_v && {ex_av, ex_bv} !== {ref_av, ref_bv})
+    $fatal(1, "AP68040 execute operand mismatch");
+// synthesis translate_on
 
 logic [31:0] alu_res;
 logic  [4:0] alu_flags;
@@ -1795,6 +1806,11 @@ always_ff @(posedge clk) begin
 		//------------------------------------------------------------------
 		if (adv_dc2) begin
 			ex_u     <= dc2_u;
+			ex_av[15:0] <= forward_a ? exw_val[15:0] : input_a[15:0];
+			ex_av[31:16] <= forward_a ?
+			    (dc2_u.a_sxw ? {16{exw_val[15]}} : exw_val[31:16]) :
+			    (dc2_u.a_sxw ? {16{input_a[15]}} : input_a[31:16]);
+			ex_bv <= forward_b ? exw_val : input_b;
 			ex_npc   <= dc2_u.pc + {27'd0, dc2_u.ilen, 1'b0};
 			ex_kc    <= {dc2_u.op == OP_CAS2R, dc2_u.op == OP_CHK2B,
 			             dc2_u.op == OP_DBCC, dc2_u.op == OP_MDRES, dc2_u.op == OP_DIV,

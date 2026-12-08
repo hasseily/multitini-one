@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "software/amiga"))
 from m68k import Assembler
 
 
-def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False) -> bytes:
+def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False, operands: bool = False) -> bytes:
     asm = Assembler()
     ram_base = 0x40000000 if fast16 else 0
     asm.ins("move.l", "#$80008000", "d0")
@@ -36,6 +36,26 @@ def guest_code(movem_read: bool, fast16: bool, kick_test: bool = False) -> bytes
         asm.label("done")
         asm.ins("bra", "done")
         return asm.finish()
+    if operands:
+        # A distinct cold line for each case, including operands crossing a
+        # longword and the end of a cache line. The DDR model is big-endian.
+        for size, width in enumerate(("b", "w", "l")):
+            for index, offset in enumerate((0, 1, 2, 3, 7, 13, 14, 15)):
+                addr = 0x270000 + (size * 8 + index) * 64 + offset
+                expected = 0
+                for lane in range(1 << size):
+                    byte = 0x1000000 + addr + lane
+                    word = 0xb5ca0000 ^ (byte & ~3)
+                    expected = (expected << 8) | ((word >> (8 * (3 - byte % 4))) & 255)
+                asm.ins("moveq", "#0", "d0")
+                asm.ins(f"move.{width}", f"${ram_base + addr:x}.l", "d0")
+                asm.ins("cmpi.l", f"#${expected:x}", "d0")
+                asm.ins("bne", "bad_operand")
+        asm.ins("bra", "operands_ok")
+        asm.label("bad_operand")
+        asm.ins("move.l", "#45", "$260000.l")
+        asm.ins("bra", "bad_operand")
+        asm.label("operands_ok")
     for start in range(4):
         asm.ins("move.l", f"${ram_base + 0x210000 + 20 * start:x}.l", "d0")
     asm.ins("move.l", f"#${ram_base + 0x211000:x}", "a0")
@@ -79,7 +99,10 @@ def main() -> int:
     parser.add_argument("--vivado", type=Path, default=Path("C:/Xilinx/2025.2/Vivado"))
     parser.add_argument("--latency", type=int, default=8, help="Modeled DDR response delay in native clocks")
     parser.add_argument("--expect-burst", action="store_true", help="Require a single TS per AP68040 cache line")
-    parser.add_argument("--cpu-2x", action="store_true", help="Double PCLK while keeping the native bus speed")
+    clocks = parser.add_mutually_exclusive_group()
+    clocks.add_argument("--cpu-2x", action="store_true", help="Double PCLK while keeping the native bus speed")
+    clocks.add_argument("--cpu-3x", action="store_true", help="Triple PCLK while keeping the native bus speed")
+    parser.add_argument("--operands", action="store_true", help="Verify cold Fast16 loads at 24 sizes and offsets")
     parser.add_argument("--movem-read", action="store_true", help="Use the longer SysInfo-style MOVEM read sweep")
     parser.add_argument("--fast16", action="store_true", help="Use the 16 MiB Zorro III bank for the data sweep")
     parser.add_argument("--kick-test", action="store_true", help="Exercise ROM instruction hits, mapping changes and reload")
@@ -90,8 +113,12 @@ def main() -> int:
     build.mkdir(parents=True, exist_ok=True)
     if args.fast16 and not args.expect_burst:
         parser.error("--fast16 requires --expect-burst")
-    program = guest_code(args.movem_read, args.fast16, args.kick_test)
-    (build / "guest.hex").write_text("".join(f"{byte:02x}\n" for byte in program.ljust(512, b"\x00")))
+    if args.operands and (not args.fast16 or args.kick_test):
+        parser.error("--operands requires the Fast16 data sweep")
+    program = guest_code(args.movem_read, args.fast16, args.kick_test, args.operands)
+    if len(program)>1024:
+        raise ValueError("Guest exceeds the fixture ROM")
+    (build / "guest.hex").write_text("".join(f"{byte:02x}\n" for byte in program.ljust(1024, b"\x00")))
 
     def run(tool: str, arguments: list[str]) -> str:
         executable = args.vivado / "bin" / f"{tool}.bat"
@@ -117,6 +144,7 @@ def main() -> int:
     (build / "xsim.args").write_text(
         f"--testplusarg latency={args.latency}\n--testplusarg expect_burst={int(args.expect_burst)}\n"
         f"--testplusarg cpu_2x={int(args.cpu_2x)}\n--testplusarg movem_read={int(args.movem_read)}\n"
+        f"--testplusarg cpu_3x={int(args.cpu_3x)}\n"
         f"--testplusarg fast16={int(args.fast16)}\n--testplusarg kick_test={int(args.kick_test)}\n"
     )
     result = run("xsim", [top, "--runall", "--file", "xsim.args"])

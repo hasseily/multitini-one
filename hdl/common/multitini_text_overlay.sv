@@ -498,33 +498,41 @@ module multitini_text_overlay #(
         endcase
     endfunction
 
+    wire [2:0] legacy_y_index [0:31];
+    for (genvar n = 0; n < 32; n++) begin : g_legacy_y_index
+        assign legacy_y_index[n] = 3'((n - MT_UI_LEGACY_GLYPH_Y) / MT_UI_LEGACY_FONT_SCALE);
+    end
+    wire [2:0] legacy_x_index [0:31];
+    for (genvar n = 0; n < 32; n++) begin : g_legacy_x_index
+        assign legacy_x_index[n] = 3'((n - MT_UI_LEGACY_GLYPH_X) / MT_UI_LEGACY_FONT_SCALE);
+    end
     always_comb begin
         glyph_x_index = 3'd0;
         glyph_y_index = 3'd0;
         glyph_in_bounds = 1'b0;
         if (compact) begin
+            glyph_x_index = local_x_q - compact_glyph_x;
+            glyph_y_index = local_y_q - compact_glyph_y;
             if(local_x_q>=compact_glyph_x && local_x_q<compact_glyph_x+7 &&
                local_y_q>=compact_glyph_y && local_y_q<compact_glyph_y+8) begin
-                glyph_x_index = local_x_q - compact_glyph_x;
-                glyph_y_index = local_y_q - compact_glyph_y;
                 glyph_in_bounds = 1'b1;
             end
         end else if (active_dense) begin
+            glyph_x_index = (local_x_q - MT_UI_GLYPH_X) / MT_UI_FONT_SCALE;
+            glyph_y_index = (local_y_q - MT_UI_GLYPH_Y) / MT_UI_FONT_SCALE;
             if (local_x_q >= MT_UI_GLYPH_X &&
                 local_x_q < MT_UI_GLYPH_X + 7 * MT_UI_FONT_SCALE &&
                 local_y_q >= MT_UI_GLYPH_Y &&
                 local_y_q < MT_UI_GLYPH_Y + 8 * MT_UI_FONT_SCALE) begin
-                glyph_x_index = (local_x_q - MT_UI_GLYPH_X) / MT_UI_FONT_SCALE;
-                glyph_y_index = (local_y_q - MT_UI_GLYPH_Y) / MT_UI_FONT_SCALE;
                 glyph_in_bounds = 1'b1;
             end
         end else begin
+            glyph_x_index = legacy_x_index[local_x_q];
+            glyph_y_index = legacy_y_index[local_y_q];
             if (local_x_q >= MT_UI_LEGACY_GLYPH_X &&
                 local_x_q < MT_UI_LEGACY_GLYPH_X + 7 * MT_UI_LEGACY_FONT_SCALE &&
                 local_y_q >= MT_UI_LEGACY_GLYPH_Y &&
                 local_y_q < MT_UI_LEGACY_GLYPH_Y + 8 * MT_UI_LEGACY_FONT_SCALE) begin
-                glyph_x_index = (local_x_q - MT_UI_LEGACY_GLYPH_X) / MT_UI_LEGACY_FONT_SCALE;
-                glyph_y_index = (local_y_q - MT_UI_LEGACY_GLYPH_Y) / MT_UI_LEGACY_FONT_SCALE;
                 glyph_in_bounds = 1'b1;
             end
         end

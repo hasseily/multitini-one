@@ -60,7 +60,7 @@ module multitini_amiga_loader #(parameter bit AGA_PAL=1'b0, USE_AP68040=1'b0) (
                             if(config_next[31:0]!=32'h31304d41 ||
                                (config_next[39:32]!=0 && config_next[39:32]!=2 &&
                                 (AGA_PAL || config_next[39:32]!=3) &&
-                                (!USE_AP68040 || config_next[39:32]!=4)) ||
+                                (!USE_AP68040 || (config_next[39:32]!=4 && config_next[39:32]!=5))) ||
                                config_next[47:40]!=0 || config_next[55:48]!=0 || config_next[63:56]>1 ||
                                (config_next[71:64]!=4 && config_next[71:64]!=8 &&
                                 (!(AGA_PAL && USE_AP68040) || config_next[71:64]!=16)) ||

@@ -160,7 +160,9 @@ module multitini_amiga_ap68040 (
         endcase
     end
 
-    ap68040 #(.DC_WRITETHROUGH(1'b1)) cpu (
+    // The upstream skid buffer accepts the next micro-op through a backend
+    // stall, breaking the path from the FPU across the D2 queue.
+    ap68040 #(.DC_WRITETHROUGH(1'b1), .SKID(1'b1)) cpu (
         .amiga_pipeline_events(pipeline_events),
         .amiga_data_owner(data_owner), .amiga_line_ack(reply && whole_line_reply),
         .amiga_line_data(held_line),
