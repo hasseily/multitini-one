@@ -75,10 +75,12 @@ module tb_video_test;
         // request must retain the diagnostic fallback rather than blank DVI.
         enable = 1'b0;
         machine_enable = 1'b0;
+        // This 8x4 raster shows only the standby board's ground colour, which
+        // is black in RGB565. DE stays high and the machine colour is absent.
         while (!(scan_x == 2 && scan_y == 1)) @(negedge clk);
         @(posedge clk);
         #1;
-        check_value(de && {red, green, blue} == 16'h0842,
+        check_value(de && {red, green, blue} == 16'h0000,
                "diagnostic fallback remains visible");
 
         machine_enable = 1'b1;
@@ -106,7 +108,7 @@ module tb_video_test;
         ui_opaque=0;machine_enable=0;
         while (!(scan_x==2 && scan_y==1)) @(negedge clk);
         @(posedge clk);#1;
-        check_value(de && {red,green,blue}==16'h0842,"border hidden without active game");
+        check_value(de && {red,green,blue}==16'h0000,"border hidden without active game");
         $display("PASS: video timing, diagnostic fallback, UI/border/game priority");
         $finish;
     end

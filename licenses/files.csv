@@ -537,7 +537,9 @@ hdl/sim/tb_genesis_stream_loader.sv,Multitini One,,GPL-3.0-only,sim-tested,Origi
 scripts/test_genesis_stream_loader.py,Multitini One,,GPL-3.0-only,sim-tested,Original Genesis register-mailbox-loader integration harness and source capture
 hdl/sim/tb_video_effects_control.sv,Multitini One,,GPL-3.0-only,sim-tested,Original real-register effect upload acknowledgement and quantized DVI regression using firmware-generated tables
 scripts/test_video_effects_control.py,Multitini One,,GPL-3.0-only,sim-tested,Original firmware-table generation and real-register effect pipeline integration harness
-hdl/sim/tb_physical_splash.sv,Multitini One,,GPL-3.0-only,sim-tested,Original independent DE-derived standby pixel and visible ink oracle with the production effects path
+hdl/sim/tb_physical_splash.sv,Multitini One,,GPL-3.0-only,sim-tested,Original DE-derived standby pixel check against the standby_art.py reference frame with the production effects path
+hdl/common/multitini_standby_logo.pbm,Multitini One,,GPL-3.0-only,sim-tested,Original 1-bit MULTItini ONE logo bitmap; MULTI rasterised from Orbitron (SIL OFL 1.1) and tini/ONE from Motter Tektura and BankGothic Md BT as in the owner's Appletini ONE logo; bitmap only and no font files
+scripts/standby_art.py,Multitini One,,GPL-3.0-only,sim-tested,Original standby art table generator and independent reference frame model
 scripts/test_physical_splash.py,Multitini One,,GPL-3.0-only,sim-tested,Original physical raster simulation and archived renderer regression harness with selected source hashes
 firmware/golden/lib/multiboot.c,Appletini One and Multitini One,,GPL-3.0-only,host-tested,Shared live image validation and transactional dual firmware selection; board validation pending
 firmware/golden/lib/multiboot.h,Appletini One and Multitini One,,GPL-3.0-only,host-tested,Shared live image validation and transactional dual firmware selection; board validation pending

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Physical output coordinates come only from DE pulse counts. The fixed 5x7
-// golden glyphs preserve legacy 1080p and independently check compact ink.
+// Physical output coordinates come only from DE pulse counts. Every pixel is
+// compared with the frame that scripts/standby_art.py computes independently
+// of the RTL pipeline (standby_mode<N>.txt, written by the test script).
 `timescale 1ns/1ps
-module tb_physical_splash #(parameter integer COMPACT_OFFSET=0);
+module tb_physical_splash #(parameter bit LOGO=1,parameter integer FRAME=45);
  import multitini_display_pkg::*;
  reg clk=0,control_clk=0,resetn=0,ps_resetn=0;
  realtime half=7.692;
@@ -16,7 +17,8 @@ module tb_physical_splash #(parameter integer COMPACT_OFFSET=0);
  always_comb timing=video_mode(mode);
  wire [15:0] rgb;wire de,hs,vs;
  multitini_video_test #(.DYNAMIC_DISPLAY(1),.SIGNED_VIEWPORT(1),.ENABLE_EFFECTS(1),
-  .SHARED_PIXEL_RESET(1),.SHARED_PIXEL_LIVENESS(1)) dut(
+  .SHARED_PIXEL_RESET(1),.SHARED_PIXEL_LIVENESS(1),.STANDBY_LOGO(LOGO),
+  .STANDBY_FIRST_FRAME(9'(FRAME-1))) dut(
   .display_h_active(timing.width),.display_h_front(timing.h_front),.display_h_sync(timing.h_sync),.display_h_total(timing.h_total),
   .display_v_active(timing.height),.display_v_front(timing.v_front),.display_v_sync(timing.v_sync),.display_v_total(timing.v_total),
   .display_h_positive(timing.h_positive),.display_v_positive(timing.v_positive),
@@ -29,83 +31,13 @@ module tb_physical_splash #(parameter integer COMPACT_OFFSET=0);
   .machine_dot_valid(1'b0),.machine_neighbor_weight(8'd0),.border_opaque(1'b0),.border_rgb565(16'd0),
   .ui_opaque(1'b0),.ui_rgb565(16'd0),.dvi_red(rgb[15:11]),.dvi_grn(rgb[10:5]),.dvi_blu(rgb[4:0]),
   .dvi_de(de),.dvi_hsync(hs),.dvi_vsync(vs));
-    function automatic logic [34:0] golden_glyph(input byte character);
-        case (character)
-            "M": golden_glyph = 35'h4775AC631;
-            "U": golden_glyph = 35'h46318C62E;
-            "L": golden_glyph = 35'h42108421F;
-            "T": golden_glyph = 35'h7C8421084;
-            "I": golden_glyph = 35'h7C842109F;
-            "N": golden_glyph = 35'h47359C631;
-            "O": golden_glyph = 35'h3A318C62E;
-            "E": golden_glyph = 35'h7E10F421F;
-            "P": golden_glyph = 35'h7A31F4210;
-            "R": golden_glyph = 35'h7A31F5251;
-            "S": golden_glyph = 35'h3E107043E;
-            "F": golden_glyph = 35'h7E10F4210;
-            "1": golden_glyph = 35'h11842108E;
-            "2": golden_glyph = 35'h3A211111F;
-            default: golden_glyph = 0;
-        endcase
-    endfunction
-
-    function automatic logic [15:0] golden_standby(input integer px,py,width,height);
-        integer unit_size,grid,x0,y0,dx,dy,index,column,row,glyph_size,pitch;
-        string label_text;
-        logic [34:0] glyph;
-        logic [15:0] color;
-        unit_size = width == 1920 ? 2 : 1;
-        grid = 64 * unit_size;
-        color = 16'h0842;
-        if (px < width && py < height &&
-            ((px - (width/2 - 480*unit_size)) % grid == 0 ||
-             (py - (height/2 - 270*unit_size)) % grid == 0)) color = 16'h1063;
-        if (px >= width/2 - 352*unit_size && px < width/2 + 352*unit_size &&
-            py >= height/2 - 120*unit_size && py < height/2 + 120*unit_size) color = 16'h1084;
-        if (py >= height/2 - 94*unit_size && py < height/2 - 90*unit_size) begin
-            if (px >= width/2 - 288*unit_size && px < width/2) color = 16'h2DFF;
-            if (px >= width/2 && px < width/2 + 288*unit_size) color = 16'hF15F;
-        end
-        for (integer line_index=0;line_index<3;line_index++) begin
-            case (line_index)
-                0: begin
-                    label_text="MULTITINI";glyph_size=8*unit_size;pitch=64*unit_size;
-                    x0=width==1920 ? width/2-576 : width/2-276;
-                    y0=width==1920 ? height/2-132 : height/2-75;
-                end
-                1: begin
-                    label_text="ONE";glyph_size=4*unit_size;pitch=32*unit_size;
-                    x0=width==1920 ? width/2-96 : width/2-42;
-                    y0=width==1920 ? height/2+28 : height/2+5;
-                end
-                default: begin
-                    label_text="PRESS F12 FOR MENU";glyph_size=2*unit_size;pitch=16*unit_size;
-                    x0=width==1920 ? width/2-288 : width/2-141;
-                    y0=width==1920 ? height/2+140 : height/2+61;
-                end
-            endcase
-            dx=px-x0;dy=py-y0;
-            if (dx >= 0 && dx < label_text.len()*pitch && dy >= 0 && dy < 7*glyph_size) begin
-                index=dx/pitch;column=(dx%pitch)/glyph_size;row=dy/glyph_size;
-                glyph=golden_glyph(label_text[index]);
-                if (column < 5 && glyph[34-row*5-column]) begin
-                    case(line_index)
-                        0: color=index < 5 ? 16'h2DFF : 16'hF15F;
-                        1: color=16'hFFFF;
-                        default: color=16'hBDF7;
-                    endcase
-                end
-            end
-        end
-        return color;
-    endfunction
-
-
+ // The checked frame is the second after reset, animation frame FRAME. The
+ // default puts the highlight band across MULTI.
+ localparam [15:0] HINT=16'hCE7A, GOLD=16'hFD01, SHADOW=16'h0020;
+ reg [15:0] expected[0:1920*1080-1];
  reg armed=0,done=0,previous_de=0;
- integer px=-1,py=-1,pixels=0,blanks=0,boundaries=0,offset=COMPACT_OFFSET;
- integer ml,mr,mt,mb,ol,orr,ot,ob,hl,hr,htop,hb,pl,pr,pt,pb;
- integer row_min[0:2][0:1079],row_max[0:2][0:1079];
- integer source_x,source_y,line_kind,u;
+ integer px=-1,py=-1,pixels=0,blanks=0,hint=0,gold=0,shadow=0,white=0,lit=0;
+ integer hl,hr,ht,hb;
  reg [15:0] expected_rgb;
  always @(negedge clk)begin
   #0.001;
@@ -113,30 +45,15 @@ module tb_physical_splash #(parameter integer COMPACT_OFFSET=0);
    if(de)begin
     if(!previous_de)begin px=0;py=py+1;end else px=px+1;
     if(px>=timing.width || py>=timing.height)$fatal(1,"DE-derived raster dimensions");
-    source_x=px==0 ? timing.h_total-1 : px-(mode==0 ? 1:offset);
-    source_y=px==0 ? (py==0 ? timing.v_total-1:py-1):py;
-    expected_rgb=golden_standby(source_x,source_y,timing.width,timing.height);
+    expected_rgb=expected[py*timing.width+px];
     if(rgb!==expected_rgb)$fatal(1,"physical raster oracle mode=%0d xy=%0d,%0d expected=%h got=%h",mode,px,py,expected_rgb,rgb);
-    if(px==0)begin
-     if(rgb!=16'h0842)$fatal(1,"first DE column must retain the registered blank-source color");
-     boundaries=boundaries+1;
-    end
-    pixels=pixels+1;u=mode==0 ? 2:1;line_kind=-1;
-    if(rgb==16'h1084)begin
-     if(px<pl)pl=px;if(px>pr)pr=px;if(py<pt)pt=py;if(py>pb)pb=py;
-    end
-    if((rgb==16'h2dff || rgb==16'hf15f) && py>timing.height/2-90*u)begin
-     line_kind=0;if(px<ml)ml=px;if(px>mr)mr=px;if(py<mt)mt=py;if(py>mb)mb=py;
-    end
-    if(rgb==16'hffff)begin
-     line_kind=1;if(px<ol)ol=px;if(px>orr)orr=px;if(py<ot)ot=py;if(py>ob)ob=py;
-    end
-    if(rgb==16'hbdf7)begin
-     line_kind=2;if(px<hl)hl=px;if(px>hr)hr=px;if(py<htop)htop=py;if(py>hb)hb=py;
-    end
-    if(line_kind>=0)begin
-     if(px<row_min[line_kind][py])row_min[line_kind][py]=px;
-     if(px>row_max[line_kind][py])row_max[line_kind][py]=px;
+    pixels=pixels+1;
+    if(rgb!=0)lit=lit+1;
+    if(rgb==GOLD)gold=gold+1;
+    if(rgb==SHADOW)shadow=shadow+1;
+    if(rgb==16'hffff)white=white+1;
+    if(rgb==HINT)begin
+     hint=hint+1;if(px<hl)hl=px;if(px>hr)hr=px;if(py<ht)ht=py;if(py>hb)hb=py;
     end
     if(py==timing.height-1 && px==timing.width-1)begin done=1;armed=0;end
    end else begin
@@ -147,38 +64,33 @@ module tb_physical_splash #(parameter integer COMPACT_OFFSET=0);
   end
  end
  task run_mode(input integer m);
+  integer u;
   begin
    @(posedge clk);#0.001;resetn=0;armed=0;mode=4'(m);
+   $readmemh($sformatf("standby_mode%0d.txt",m),expected);
    case(m)1:half=7.692;2:half=7.407;3:half=4.630;4:half=5.848;5:half=4.202;default:half=3.367;endcase
    repeat(32)@(negedge clk);resetn=1;
    repeat(32)@(negedge clk);
    wait(vs===timing.v_positive);wait(vs!==timing.v_positive);
    @(posedge clk);#0.001;
-   px=-1;py=-1;previous_de=0;done=0;pixels=0;blanks=0;boundaries=0;
-   ml=4096;mr=-1;mt=4096;mb=-1;ol=4096;orr=-1;ot=4096;ob=-1;
-   hl=4096;hr=-1;htop=4096;hb=-1;pl=4096;pr=-1;pt=4096;pb=-1;
-   for(integer k=0;k<3;k++)for(integer y=0;y<1080;y++)begin row_min[k][y]=4096;row_max[k][y]=-1;end
+   px=-1;py=-1;previous_de=0;done=0;pixels=0;blanks=0;hint=0;gold=0;shadow=0;white=0;lit=0;
+   hl=4096;hr=-1;ht=4096;hb=-1;
    armed=1;wait(done);
-   if(pixels!=timing.width*timing.height || boundaries!=timing.height)$fatal(1,"physical raster coverage");
-   if(m!=0 && (ml+mr!=timing.width-1+2*COMPACT_OFFSET || ol+orr!=timing.width-1+2*COMPACT_OFFSET ||
-    hl+hr!=timing.width-1+2*COMPACT_OFFSET || pl+pr!=timing.width-1+2*COMPACT_OFFSET ||
-    mt+hb!=timing.height-1 || pt+pb!=timing.height-1))
-    $fatal(1,"physical compact ink/panel centering");
-   if(m==0 && (ml!=385 || mr!=1488 || mt!=408 || mb!=519 || ol!=865 || orr!=1032 ||
-    ot!=568 || ob!=623 || hl!=673 || hr!=1236 || htop!=680 || hb!=707 ||
-    pl!=257 || pr!=1664 || pt!=300 || pb!=779))
-    $fatal(1,"legacy 1080p physical pixels changed");
-   $display("PHYSICAL mode=%0d W=%0d H=%0d MAIN=%0d,%0d,%0d,%0d ONE=%0d,%0d,%0d,%0d HINT=%0d,%0d,%0d,%0d PANEL=%0d,%0d,%0d,%0d pixels=%0d boundaries=%0d blanks=%0d",m,timing.width,timing.height,ml,mr,mt,mb,ol,orr,ot,ob,hl,hr,htop,hb,pl,pr,pt,pb,pixels,boundaries,blanks);
-   for(integer k=0;k<3;k++)for(integer y=0;y<1080;y++)if(row_max[k][y]>=0)
-    $display("INKROW mode=%0d kind=%0d y=%0d min=%0d max=%0d",m,k,y,row_min[k][y],row_max[k][y]);
+   if(pixels!=timing.width*timing.height)$fatal(1,"physical raster coverage");
+   // Guards against an empty oracle: the hint line must be present, centred
+   // on the screen, and the logo and its highlight must be lit.
+   u=m==0 ? 2:1;
+   if(hint==0 || hl+hr!=timing.width-1 || hb-ht!=14*u-1 ||
+      2*ht!=timing.height+308*u)$fatal(1,"hint line placement mode=%0d x=%0d..%0d y=%0d..%0d",m,hl,hr,ht,hb);
+   if(LOGO ? (gold<10000*u*u || white<100*u*u) : (gold!=0 || white!=0))$fatal(1,"logo coverage mode=%0d gold=%0d white=%0d",m,gold,white);
+   if(shadow==0 || lit<pixels/20)$fatal(1,"board and shadow coverage mode=%0d",m);
+   $display("PHYSICAL mode=%0d W=%0d H=%0d LOGO=%0d HINT=%0d,%0d,%0d,%0d hint=%0d gold=%0d white=%0d shadow=%0d lit=%0d pixels=%0d blanks=%0d",m,timing.width,timing.height,LOGO,hl,hr,ht,hb,hint,gold,white,shadow,lit,pixels,blanks);
   end
  endtask
  initial begin
   repeat(8)@(negedge control_clk);ps_resetn=1;
   run_mode(0);run_mode(1);run_mode(2);run_mode(3);run_mode(4);run_mode(5);
-  $display("PASS physical splash: six full DE-derived rasters, ENABLE_EFFECTS=1, independent physical pixel oracle, per-line ink bounds, blanking and first-column latency");$finish;
+  $display("PASS physical splash: six full DE-derived rasters, ENABLE_EFFECTS=1, every pixel equal to the independent reference frame, blanking checked");$finish;
  end
  initial begin #250000000;$fatal(1,"physical splash timeout");end
 endmodule
-
-

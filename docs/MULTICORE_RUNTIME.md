@@ -197,8 +197,9 @@ recovery way to toggle the menu.
 only when the user presses Enter on that row. A successful manual core or
 timing selection records that core's preferred variant, but it neither enables
 Autoboot nor retargets an existing Autoboot choice. When Autoboot is off, reset
-loads no machine core: the supervisor-only FPGA shell displays `MULTITINI` and
-`Press F12` until the user chooses a core.
+loads no machine core: the supervisor-only FPGA shell displays the animated
+`MULTItini ONE` standby screen and `PRESS F12 OR CONTROLLER HOME BUTTON` until
+the user chooses a core.
 
 Settings are stored in `0:/multitini/settings.bin`. The file is versioned and
 checksummed and is replaced through `settings.bin.mtj`, using the same synced

@@ -2733,7 +2733,10 @@ module multitini_one_top #(
 
     multitini_video_test #(.DYNAMIC_DISPLAY(1'b1),.SIGNED_VIEWPORT(1'b1),.ENABLE_EFFECTS(1'b1),.SHARED_PIXEL_RESET(1'b1),.SHARED_PIXEL_LIVENESS(1'b1),
         .SOURCE_SCALE_NUM(ACTIVE_MACHINE == 1 ? 6 : ACTIVE_MACHINE == 3 ? 3 : ACTIVE_MACHINE==7 ? 2 : ACTIVE_MACHINE==5 ? 2 : 4),
-        .SOURCE_SCALE_DEN(ACTIVE_MACHINE == 3 ? 2 : 1)) video_test (
+        .SOURCE_SCALE_DEN(ACTIVE_MACHINE == 3 ? 2 : 1),
+        // Only the boot image carries the logo bitmap. Machine images are
+        // short of block RAM and logic, and show the standby art only briefly.
+        .STANDBY_LOGO(ACTIVE_MACHINE == 2)) video_test (
         .display_h_active(display_h_active),.display_h_front(display_h_front),.display_h_sync(display_h_sync),.display_h_total(display_h_total),
         .display_v_active(display_v_active),.display_v_front(display_v_front),.display_v_sync(display_v_sync),.display_v_total(display_v_total),
         .display_h_positive(display_h_positive),.display_v_positive(display_v_positive),

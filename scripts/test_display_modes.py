@@ -55,6 +55,10 @@ def main():
         "hdl/board/multitini_video_test.sv", "hdl/sim/tb_display_output.sv"])
     shutil.copyfile(ROOT/"hdl/common/multitini_font7x8.mem",build/"multitini_font7x8.mem")
     source_list(["hdl/common/multitini_font7x8.mem"])
+    # Reference standby frames for the logo-less (machine image) build.
+    source_list(["scripts/standby_art.py", "hdl/common/multitini_standby_logo.pbm"])
+    run([sys.executable, ROOT/"scripts/standby_art.py", "--check", "--no-logo", "--frame", "1",
+         "--expected", build], "standby-reference")
     run([tool("verilator"),"--binary","--timing","--top-module","tb_display_output",
          "-Wno-fatal","--Mdir",build/"output","--build-jobs","8"]+sources,"output-compile")
     executable=build/"output"/("Vtb_display_output.exe" if os.name=="nt" else "Vtb_display_output")

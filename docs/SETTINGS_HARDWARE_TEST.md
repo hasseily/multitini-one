@@ -9,7 +9,8 @@ the existing C64 and GBC SD packages remain independently loadable.
 1. Remove `multitini/settings.bin` and `multitini/settings.bin.mtj` from a test
    card.
 2. Boot the normal `FIRMWARE.BIN` and confirm no core is active and the
-   `MULTITINI` / `Press F12` standby screen appears.
+   `MULTItini ONE` / `PRESS F12 OR CONTROLLER HOME BUTTON` standby screen
+   appears.
 3. Open F12, select another core, and reboot through the golden updater.
 4. Confirm no core loads and the standby screen returns. Selecting a core must
    not enable Autoboot.
