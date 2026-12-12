@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Stage, qualify and archive the complete standalone A3/B1 development release."""
+"""Stage, qualify and archive the complete standalone A3/B1 release."""
 import argparse
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -26,7 +26,7 @@ import test_standalone_slot
 
 ROOT = p.ROOT
 RUNTIME_SHA = "dac0207796440de26853195c1327427529717a580cc390b19b3df19c5354672f"
-OLD_FIRMWARE_SHA = "89eb0230f4479e5cf1661d789baafab16fbb2b5d11f3dec674c6452784e1b7c0"
+OLD_FIRMWARE_SHA = "2a07d9b8dc3d528636a77ee676d3940afca56fe751b6ebd7c5a2e72b44af0f53"
 BIT = Path("multitini_one.runs/impl_1/multitini_one_top.bit")
 SD = {
     "amiga": {"pal": "amiga", "aga-pal": "amiga-aga", "aga-040-pal": "amiga-aga-040"},
@@ -49,7 +49,7 @@ def command_log(command, output):
 
 
 def firmware(args):
-    cpu = p.verify_cpu_images(args.arm, build_id="4D00A3B1", abi_minor=28,
+    cpu = p.verify_cpu_images(args.arm, build_id="4D000900", abi_minor=28,
                               identity_source=ROOT / "firmware/include/multitini_version.h")
     p.require(cpu["xsa"].resolve() == (args.supervisor / "multitini_one.xsa").resolve(),
               "Vitis must use this rebuilt supervisor XSA")
@@ -85,7 +85,7 @@ def firmware(args):
         p.require((temp / "worker.bin").read_bytes() == cpu["paths"]["cpu1_binary"].read_bytes(),
                   "Embedded video worker differs from selected executable")
     arm_data = b"".join(part["payload"] for part in partitions[2])
-    for literal in (b"MULTITINI-MULTIBOOT-V1", b"APPLETINI-A3B1-COMPAT-V1", b"M0.9.0-devA3B1"):
+    for literal in (b"MULTITINI-MULTIBOOT-V1", b"APPLETINI-A3B1-COMPAT-V1", b"M0.9.0\0"):
         p.require(literal in arm_data, "Missing loaded ARM identity: " + literal.decode())
     report = {"firmware": p.describe(dest), "manifest": asdict(update),
               "fsbl": boot.verify_elf(partitions[0], cpu["fsbl"]),
@@ -94,11 +94,12 @@ def firmware(args):
               "pl_payload_sha256": p.digest(processed), "ps7_init_sha256": cpu["ps7_init_sha256"]}
     p.write_json(evidence / "boot-partitions.json", report)
     command_log([args.checks / "mbcap.exe", "compatible", dest], evidence / "capability-new.txt")
-    p.require(p.sha(args.legacy_firmware) == OLD_FIRMWARE_SHA, "Expected rejected A947B updater")
-    command_log([args.checks / "mbcap.exe", "legacy", args.legacy_firmware], evidence / "capability-old.txt")
-    command_log([args.checks / "loader.exe", "legacy", args.legacy_core], evidence / "loader-old.txt")
     old_cores = {}
     with zipfile.ZipFile(args.baseline_runtime) as archive, tempfile.TemporaryDirectory(dir=args.checks) as scratch:
+        legacy = Path(scratch) / p.FIRMWARE_NAME
+        legacy.write_bytes(archive.read(p.FIRMWARE_NAME))
+        p.require(p.sha(legacy) == OLD_FIRMWARE_SHA, "Expected published M0.8.3 updater")
+        command_log([args.checks / "mbcap.exe", "legacy", legacy], evidence / "capability-old.txt")
         fixture = Path(scratch) / "old-core.bin"
         for name in archive.namelist():
             if not name.startswith("sd/multitini/cores/") or not name.endswith(".bin"):
@@ -379,24 +380,24 @@ def qualification_report(out, images):
                  "The IIgs memory-port, Amiga block IDE and AP68040 RAM simulations passed. Verilator "
                  "reproduced the GS919 traces for all 2,685 ordinary and 2,715 interrupt-test bus cycles. "
                  "The production display renderer passed the pixel and blanking checks in six full video rasters.",
-                 "", "The six CTest regressions passed for Amiga read-ahead and service, the IIgs hardfile journal, "
+                 "", "The host regressions passed for Amiga read-ahead and service, the IIgs hardfile journal, "
                  "core manifests, the supervisor and SD storage. The C64 DDR-drain and reload fixtures also passed.",
                  "", "The production firmware validator accepted the new Multitini v2 boot image and rejected "
-                 "the supplied A947B negative control. The loaded CPU0 partition contains both product and board "
+                 "the published M0.8.3 negative control. The loaded CPU0 partition contains both product and board "
                  "markers. The packaged FSBL, CPU0, embedded CPU1 and supervisor PL match their build inputs.",
                  "", "The same production validator also checked all 15 rebuilt and old SD variants by placing "
                  "each complete raw core in a temporary Bootgen PL partition alongside the verified CPU0 program. "
                  "Every rebuilt core passed and every legacy core returned MB_E_MARKER. The per-core inputs "
                  "and results are in `evidence/vitis/sd-capability.json`.",
                  "", "The production SD loader ran on the host with mocked straps, MMIO and PCAP. All 15 rebuilt "
-                 "cores passed on A3 and B1. All 15 M0.8.3 variants and the old A947 Amiga core passed on A3 "
+                 "cores passed on A3 and B1. All 15 M0.8.3 variants passed on A3 "
                  "and were rejected on B1 before quiescence, fabric reset or PCAP access. Mixed or unstable straps "
                  "and malformed AXSS headers failed closed.", "",
                  "## Hardware checks", "",
-                 "Hardware acceptance is pending on both revisions. The connected B1 was left on Golden B2.0.7 "
-                 "and Appletini F1.4.0dev12. Their product-selection gates require companion changes. The W20 "
+                 "Hardware acceptance is pending on both revisions. Golden B2.0.7 "
+                 "and Appletini F1.4.0dev12 require updated product-selection logic for B1. The W20 "
                  "circuit can assert host RESET during power-up and every full PL reload. The schematics and "
-                 "simulation establish the mechanism. The owner accepts a host reset for this standalone deployment.", ""])
+                 "simulation establish the mechanism.", ""])
     (out / "qualification.md").write_text("\n".join(rows), encoding="utf-8")
 
 
@@ -450,12 +451,12 @@ def finalize(args):
     files = release.inventory(out)
     for generated in ("manifest.json", "SHA256SUMS.txt"):
         files.pop(generated, None)
-    manifest = {"schema": 1, "classification": "development handoff; hardware acceptance pending",
+    manifest = {"schema": 1, "classification": "release; hardware acceptance pending",
                 "created_utc": datetime.now(timezone.utc).isoformat(),
-                "firmware_version": "M0.9.0-devA3B1", "firmware_id": "0x4D00A3B1", "abi": "0.28",
+                "firmware_version": "M0.9.0", "firmware_id": "0x4D000900", "abi": "0.28",
                 "images": images, "M0.8.3_source_archive_sha256": matrix.RELEASE_SHA,
-                "M0.8.3_runtime_sha256": RUNTIME_SHA, "legacy_A947B_sha256": OLD_FIRMWARE_SHA,
-                "legacy_sd_fixture_sha256": p.sha(args.legacy_core), "files": files}
+                "M0.8.3_runtime_sha256": RUNTIME_SHA, "legacy_M083_firmware_sha256": OLD_FIRMWARE_SHA,
+                "files": files}
     p.write_json(out / "manifest.json", manifest)
     sums = {name: info["sha256"] for name, info in files.items()}
     sums["manifest.json"] = p.sha(out / "manifest.json")
@@ -472,17 +473,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=("firmware", "image", "finalize", "audit"))
     parser.add_argument("names", nargs="*", metavar="IMAGE")
-    parser.add_argument("--stage", type=Path, default=ROOT / "build/Multitini-090-devA3B1")
-    parser.add_argument("--arm", type=Path, default=ROOT / "build/b1v")
-    parser.add_argument("--supervisor", type=Path, default=ROOT / "build/b1ss/supervisor")
+    parser.add_argument("--stage", type=Path, default=ROOT / "build/Multitini-090")
+    parser.add_argument("--arm", type=Path, default=ROOT / "build/r90v")
+    parser.add_argument("--supervisor", type=Path, default=ROOT / "build/r90p/supervisor")
     parser.add_argument("--projects", type=Path, required=True)
-    parser.add_argument("--checks", type=Path, default=ROOT / "build/b1check")
+    parser.add_argument("--checks", type=Path, default=ROOT / "build/r90q")
     parser.add_argument("--vitis", type=Path, required=True)
     parser.add_argument("--vivado", type=Path)
     parser.add_argument("--build-log", default="build.log")
-    parser.add_argument("--legacy-firmware", type=Path, default=ROOT / "build/a947b/card" / p.FIRMWARE_NAME)
-    parser.add_argument("--legacy-core", type=Path, default=ROOT /
-                        "build/a947/card/multitini/cores/amiga-040-a947/amiga-040-a947-aga-040-pal.bin")
     args = parser.parse_args()
     for key, value in vars(args).items():
         if isinstance(value, Path):

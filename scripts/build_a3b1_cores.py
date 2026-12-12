@@ -17,7 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SHA = "06e5fe8e0c82cd7c86e777005d920337017027bafc1b8984c67ac05e728abe32"
 # These four machines have newer production or development sources on 0.9.0.
-CURRENT = {"supervisor": "4D009946", "c64-pal": "4D00C906",
+CURRENT = {"supervisor": "4D009947", "c64-pal": "4D00C906",
            "c64-ntsc": "4D00C906", "apple-iigs": "4D000919",
            "amiga-aga-040": "4D00A947", "amiga": "4D000871", "amiga-aga": "4D000871"}
 TOP = Path("hdl/board/multitini_one_top.sv")

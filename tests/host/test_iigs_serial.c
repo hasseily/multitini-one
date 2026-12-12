@@ -126,10 +126,11 @@ static void usb_hid_service_poll_deferred_if_due(uint32_t minimum_interval_us)
 { usb_due_interval_us=minimum_interval_us;++usb_due_calls; }
 #if MT_SD_SYNC_PROFILE
 static bool sync_probes_present=true;
-static bool mt_sd_bsp_profile_available(void) { return sync_probes_present; }
+#define mt_sd_bsp_profile_available() (sync_probes_present)
 #endif
 #include "iigs_serial_handlers.inc"
 #if MT_SD_SYNC_PROFILE
+#undef mt_sd_bsp_profile_available
 static mt_iigs_write_profile_t sample;
 static unsigned timer_starts,timer_stops;
 int iigs_content_service_write_profile_start(unsigned unit,uint64_t (*timer)(void *),void *context)

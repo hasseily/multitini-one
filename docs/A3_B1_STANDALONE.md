@@ -42,8 +42,8 @@ including on rollback.
 The firmware retains the v2 Multitini manifest and product identity.
 Its loaded ARM executable carries APPLETINI-A3B1-COMPAT-V1. Golden B2.0.7
 and Appletini F1.4.0dev12 have separate B1 product-selection restrictions.
-The package requires the companion boot-policy changes to install and switch
-on the connected B1.
+B1 installation and switching require companion boot software that permits
+Multitini. Hardware acceptance of the M0.9.0 release package is pending.
 
 The package audit reads both firmware copies from the runtime ZIP and
 runs the production `mb_require_b1_capability()` on each. It exercises the
@@ -54,12 +54,12 @@ firmware's PL partition and regenerates the manifest CRC.
 
 ## Release inputs
 
-The ARM version is `M0.9.0-devA3B1`, build `4D00A3B1`, ABI 0.28.
+The ARM version is `M0.9.0`, build `4D000900`, ABI 0.28.
 The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 
 | Image | FPGA ID | ABI |
 | --- | --- | --- |
-| Supervisor | 4D009946 | 0.28 |
+| Supervisor | 4D009947 | 0.28 |
 | C64 PAL and NTSC, four-clock CPU | 4D00C906 | 0.28 |
 | Game Boy Color, Vectrex, Genesis PAL and NTSC | 4D000300 | 0.21 |
 | NES | 4D000501 | 0.22 |
@@ -70,16 +70,22 @@ The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 | Amiga AGA with AP68040 | 4D00A947 | 0.28 |
 
 Use Python 3.11 or newer and AMD Vivado, Vitis and Bootgen 2025.2.
-Build the supervisor with `scripts/build_phos1.py --image supervisor
---build-id 4D009946`. Build the SD list above with
-`scripts/build_a3b1_cores.py`. Each legacy core starts from its published
+Build the supervisor and the SD list above with
+`scripts/build_a3b1_cores.py`. Include `supervisor` explicitly in the image
+list. Each legacy core starts from its published
 M0.8.3 per-image source archive. The driver checks the reference archive
 hash before applying the pin and bitstream settings.
 
 Build the ARM applications with `scripts/create_vitis_workspace.py` and
-the new supervisor XSA. The build used `MULTITINI_SD_SYNC_PROFILE=1` and
+the new supervisor XSA. The build used `MULTITINI_SD_SYNC_PROFILE=0` and
 `MULTITINI_SKIP_GOLDEN=1`. Build the host fixtures with
-`scripts/test_b1_runtime.py`. The `firmware`, `image`, `finalize` and
+`scripts/test_b1_runtime.py`. For `--appletini`, use Appletini ONE commit
+`be9a227710098223b8dd515711d8c218cd4a5764`. Place the published
+`Multitini-083.zip` and `Multitini-083-sources-and-build-evidence.zip`
+in the checks directory. The tests use the earlier firmware and all 15
+earlier SD variants as negative controls for B1.
+
+The `firmware`, `image`, `finalize` and
 `audit` commands in `scripts/package_a3b1.py` qualify the named inputs.
 Each FPGA evidence directory contains the sealed sources, build settings,
 logs, routed reports, final checkpoint, bitstream and XSA. To repeat the
