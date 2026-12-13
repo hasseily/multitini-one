@@ -40,10 +40,11 @@ also checks the exact CRC-verified buffer before any DevCfg operation,
 including on rollback.
 
 The firmware retains the v2 Multitini manifest and product identity.
-Its loaded ARM executable carries APPLETINI-A3B1-COMPAT-V1. Golden B2.0.7
-and Appletini F1.4.0dev12 have separate B1 product-selection restrictions.
-B1 installation and switching require companion boot software that permits
-Multitini. Hardware acceptance of the M0.9.0 release package is pending.
+Its loaded ARM executable carries APPLETINI-A3B1-COMPAT-V1. B1 installation
+and switching require companion boot software that permits Multitini.
+The separate `BOOT.BIN` asset is Golden B2.0.8 from the Appletini
+[1.4.0dev21 prerelease](https://github.com/hasseily/appletini-one/releases/tag/1.4.0dev21).
+Verify it with `BOOT.BIN.sha256` before an optional Golden update.
 
 The package audit reads both firmware copies from the runtime ZIP and
 runs the production `mb_require_b1_capability()` on each. It exercises the
@@ -54,7 +55,7 @@ firmware's PL partition and regenerates the manifest CRC.
 
 ## Release inputs
 
-The ARM version is `M0.9.0`, build `4D000900`, ABI 0.28.
+The ARM version is `M0.9.1`, build `4D000901`, ABI 0.28.
 The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 
 | Image | FPGA ID | ABI |
@@ -63,30 +64,31 @@ The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 | C64 PAL and NTSC, four-clock CPU | 4D00C906 | 0.28 |
 | Game Boy Color, Vectrex, Genesis PAL and NTSC | 4D000300 | 0.21 |
 | NES | 4D000501 | 0.22 |
-| Apple IIgs | 4D000919 | 0.28 |
+| Apple IIgs | 4D000925 | 0.28 |
 | ZX Spectrum | 4D000867 | 0.28 |
 | Atari 800XL, 320XE, 320XE VCOUNT compatible | 4D00086A, 4D000869, 4D00086B | 0.28 |
 | Amiga ECS and AGA | 4D000871 | 0.28 |
 | Amiga AGA with AP68040 | 4D00A947 | 0.28 |
 
 Use Python 3.11 or newer and AMD Vivado, Vitis and Bootgen 2025.2.
-Build the supervisor and the SD list above with
-`scripts/build_a3b1_cores.py`. Include `supervisor` explicitly in the image
-list. Each legacy core starts from its published
-M0.8.3 per-image source archive. The driver checks the reference archive
-hash before applying the pin and bitstream settings.
+M0.9.1 retains the M0.9.0 supervisor and 14 SD images. The IIgs comes
+from GS925. Use the sealed per-image sources for FPGA rebuilds. The
+release manifest records SHA-256 hashes for the original input archives.
 
-Build the ARM applications with `scripts/create_vitis_workspace.py` and
-the new supervisor XSA. The build used `MULTITINI_SD_SYNC_PROFILE=0` and
-`MULTITINI_SKIP_GOLDEN=1`. Build the host fixtures with
-`scripts/test_b1_runtime.py`. For `--appletini`, use Appletini ONE commit
-`be9a227710098223b8dd515711d8c218cd4a5764`. Place the published
-`Multitini-083.zip` and `Multitini-083-sources-and-build-evidence.zip`
-in the checks directory. The tests use the earlier firmware and all 15
-earlier SD variants as negative controls for B1.
+Build the ARM applications with `scripts/create_vitis_workspace.py` using
+the supervisor XSA in `MULTITINI_XSA`, `MULTITINI_VITIS_WORKSPACE` set to
+the absolute path of `build/r91v`, `MULTITINI_SD_SYNC_PROFILE=0` and
+`MULTITINI_SKIP_GOLDEN=1`. Run `python scripts/test_b1_runtime.py --out build/r91q`
+with `--appletini` pointing to Appletini ONE commit
+`1667c119ead9dc14dc0fce82b486201cadf6d7d2`. Place the host CTest log in
+`build/r91q/host-regressions.log` and the Golden asset in `build/r91q/golden`.
+The release uses `build/Multitini-083.zip` for B1 negative controls.
 
-The `firmware`, `image`, `finalize` and
-`audit` commands in `scripts/package_a3b1.py` qualify the named inputs.
+Run `python scripts/package_m091.py` with `firmware`, `finalize` and then
+`audit`. The script pins the M0.9.0 evidence ZIP in `build` and the two
+GS925 archives in `build/s1`. Use `--supervisor` and `--checkpoint` to
+select the extracted supervisor directory and the routed IIgs checkpoint.
+
 Each FPGA evidence directory contains the sealed sources, build settings,
 logs, routed reports, final checkpoint, bitstream and XSA. To repeat the
 physical pin checks, run Vivado in batch mode with

@@ -14,7 +14,7 @@ Multitini runs the card as a standalone computer. You can use it without an Appl
 | --- | --- |
 | Commodore 64 | Load a program from a `.d64` disk with **Mount & Run**. Choose PAL or NTSC. Try **CPU turbo** or a 16 MB RAM expansion. |
 | Amiga | Boot Workbench from a hard disk image or swap `.adf` floppies. Choose an A600 ECS, an A1200 AGA, or an A1200 AGA with a 68040. |
-| Apple IIgs | Boot System 6 from a SmartPort disk. Mount up to eight hard disk images. Choose stock speed or a ZipGS accelerator setting up to 100.2 MHz. |
+| Apple IIgs | Boot System 6 from a SmartPort disk. Mount up to eight hard disk images. Choose stock speed or a ZipGS accelerator setting up to 100.2 MHz. Connect via Uthernet II and print ImageWriter II pages to the SD card. |
 | Atari 8-bit | Run an `.xex` program or boot a read-only `.atr` disk on an NTSC 800XL. Choose the Compy Shop model for 320 KiB of RAM. |
 | ZX Spectrum | Load `.tap` or `.tzx` tapes on a 48K or 128K Spectrum. Use the original tape speed for custom loaders. |
 | Game Boy and Game Boy Color | Play `.gb` and `.gbc` cartridges on your display. Games with battery-backed RAM can keep their saves on the SD card. |
@@ -30,12 +30,12 @@ Multitini runs the card as a standalone computer. You can use it without an Appl
 - An SD card and a computer that can copy files to it.
 - Your own games, programs, and operating system disks. Some machines also need a system ROM. For example, an Amiga needs the Kickstart ROM for the model you select. See the [Kickstart file guide](sd/multitini/cores/amiga/roms/readme.txt).
 
-## Install Multitini 0.9.0
+## Install Multitini 0.9.1
 
 Golden Boot is the card’s startup and recovery program. These steps assume your card has Golden Boot with multiboot support. If you need to check or update Golden Boot, see the [multiboot guide](docs/MULTIBOOT.md).
 
 1. Back up the files on your SD card, including your saved games.
-2. Download the 0.9.0 installer ZIP from the **Releases** section. The installer contains `FIRMWARE-MULTITINI.BIN` and an `sd` folder.
+2. Download [Multitini-091.zip](https://github.com/hasseily/multitini-one/releases/download/M0.9.1/Multitini-091.zip). The installer contains `FIRMWARE-MULTITINI.BIN` and an `sd` folder.
 3. Extract the ZIP on your computer.
 4. Copy the **contents** of `sd` to the top level of the SD card. Merge the `multitini` folders if your card already has one. Keep your media, saves, and settings.
 5. Check that `FIRMWARE-MULTITINI.BIN` and the `multitini` folder are side by side on the card.
@@ -44,6 +44,17 @@ Golden Boot is the card’s startup and recovery program. These steps assume you
 8. Eject the SD card from your computer. Insert it into the Appletini ONE with the power off.
 9. Turn on the card. Golden Boot installs Multitini. After a successful update, it renames the firmware file to `FIRMWARE-MULTITINI.OK`.
 10. If the card starts in Appletini, open **Boot Settings**. Select **Switch to Multitini**.
+
+**Optional Golden Boot update.** The [release](https://github.com/hasseily/multitini-one/releases/tag/M0.9.1) includes Golden Boot B2.0.8 separately. To update from Multitini, copy `BOOT.BIN` to the SD card root. Open **F12 → About → Update Golden Boot...** and follow the prompts. Keep power connected until the update finishes.
+
+## Set up IIgs networking and printing
+
+Start the Apple IIgs core and open **F12 → Options**. Both options start off and can be used together.
+
+- **Uthernet II** uses slot 1. Select slot 1 in your IIgs Uthernet II driver.
+- **ImageWriter II** saves PNG pages in `/printouts` on the SD card. In the IIgs Control Panel, set slot 1 to **Printer** for the GS/OS printer port or **Your Card** for the print-only Super Serial Card. Restart the IIgs after changing the slot setting.
+
+Pages finish after five seconds of inactivity. Use **Finish page** to save immediately and **Printouts** to preview pages. See the [slot 1 test](docs/APPLE_IIGS_HARDWARE_TEST.md#slot-1-test-on-gs925) for a short Applesoft example.
 
 ## Play your first cartridge
 

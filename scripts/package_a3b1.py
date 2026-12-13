@@ -48,8 +48,8 @@ def command_log(command, output):
     result.check_returncode()
 
 
-def firmware(args):
-    cpu = p.verify_cpu_images(args.arm, build_id="4D000900", abi_minor=28,
+def firmware(args, *, version="M0.9.0", build_id="4D000900"):
+    cpu = p.verify_cpu_images(args.arm, build_id=build_id, abi_minor=28,
                               identity_source=ROOT / "firmware/include/multitini_version.h")
     p.require(cpu["xsa"].resolve() == (args.supervisor / "multitini_one.xsa").resolve(),
               "Vitis must use this rebuilt supervisor XSA")
@@ -85,7 +85,7 @@ def firmware(args):
         p.require((temp / "worker.bin").read_bytes() == cpu["paths"]["cpu1_binary"].read_bytes(),
                   "Embedded video worker differs from selected executable")
     arm_data = b"".join(part["payload"] for part in partitions[2])
-    for literal in (b"MULTITINI-MULTIBOOT-V1", b"APPLETINI-A3B1-COMPAT-V1", b"M0.9.0\0"):
+    for literal in (b"MULTITINI-MULTIBOOT-V1", b"APPLETINI-A3B1-COMPAT-V1", version.encode("ascii") + b"\0"):
         p.require(literal in arm_data, "Missing loaded ARM identity: " + literal.decode())
     report = {"firmware": p.describe(dest), "manifest": asdict(update),
               "fsbl": boot.verify_elf(partitions[0], cpu["fsbl"]),
@@ -359,7 +359,7 @@ def archive_evidence(args):
     return digest
 
 
-def qualification_report(out, images):
+def timing_table(images):
     rows = ["# Multitini A3 and B1 qualification", "",
             "## Routed FPGA checks", "",
             "The 16 routed designs passed the timing, bus skew, route completion and DRC error gates. "
@@ -374,6 +374,11 @@ def qualification_report(out, images):
         rows.append(f"| {name} | {image['build_id']} | {image['abi']} | {slack['WNS']:.3f} | "
                     f"{slack['WHS']:.3f} | {slack['WPWS']:.3f} | {timing['minimum_bus_skew_ns']:.3f} | "
                     f"{timing['external_psram_waivers']} |")
+    return rows
+
+
+def qualification_report(out, images):
+    rows = timing_table(images)
     rows.extend(["", "## Simulation and host checks", "",
                  "XSim exercised power-up, the configured supervisor, full reconfiguration and the configured "
                  "machine. Each sealed image contains the slot declarations and drivers used in that simulation. "
@@ -447,16 +452,23 @@ def finalize(args):
     p.copy(args.checks / "sim2/slot.sv", out / "evidence/tests/standalone-slot-simulated.sv")
     p.copy(args.checks / "smartport/provenance.json", out / "evidence/smartport.json")
     qualification_report(out, images)
+    archive_release(args, images, "M0.9.0", "4D000900")
+
+
+def archive_release(args, images, version, build_id, *, retained_inputs=None):
+    out = args.stage
     runtime_digest = archive_evidence(args)
     files = release.inventory(out)
     for generated in ("manifest.json", "SHA256SUMS.txt"):
         files.pop(generated, None)
     manifest = {"schema": 1, "classification": "release; hardware acceptance pending",
                 "created_utc": datetime.now(timezone.utc).isoformat(),
-                "firmware_version": "M0.9.0", "firmware_id": "0x4D000900", "abi": "0.28",
+                "firmware_version": version, "firmware_id": "0x" + build_id, "abi": "0.28",
                 "images": images, "M0.8.3_source_archive_sha256": matrix.RELEASE_SHA,
                 "M0.8.3_runtime_sha256": RUNTIME_SHA, "legacy_M083_firmware_sha256": OLD_FIRMWARE_SHA,
                 "files": files}
+    if retained_inputs:
+        manifest["retained_inputs"] = retained_inputs
     p.write_json(out / "manifest.json", manifest)
     sums = {name: info["sha256"] for name, info in files.items()}
     sums["manifest.json"] = p.sha(out / "manifest.json")
