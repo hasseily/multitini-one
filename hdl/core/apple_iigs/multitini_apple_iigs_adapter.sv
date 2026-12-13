@@ -2,9 +2,15 @@
 `timescale 1ns/1ps
 // MiSTer machine logic behind the common Multitini load/input/media services.
 module multitini_apple_iigs_adapter #(
+    parameter bit SLOT1=0,
     parameter integer AUDIO_SAMPLE_HZ=48000,
     parameter integer MAX_ACCEL_SPEED=7
 )(
+    output wire slot1_clk,slot1_reset,slot1_valid,printer_valid,
+    output wire [21:0] slot1_request,
+    output wire [7:0] printer_byte,
+    input wire slot1_ready,slot1_reply_valid,
+    input wire [7:0] slot1_reply,
     input wire clk28_source=1'b0,
     input wire core_clk,reset,core_reset_request,pause_request,clear_load_error,
     input wire [15:0] input_code,input_value,
@@ -758,7 +764,12 @@ module multitini_apple_iigs_adapter #(
     generate for(genvar disk=5;disk<11;disk=disk+1)begin:g_hdd_data
         assign sd_data[disk]=sd_data[0];
     end endgenerate
-    iigs #(.RAMSIZE(128),.EXTERNAL_CPU(1),.STAGE_CPU_ADDRESS(1),.EXCLUSIVE_IWM_BUS(1),.SPLIT_READ(1),.MAX_ACCEL_SPEED(MAX_ACCEL_SPEED),.SPLIT_TRACK_LENGTH(1)) machine_i(
+    assign slot1_clk=clk14;
+    assign slot1_reset=machine_reset;
+    iigs #(.SLOT1(SLOT1),.RAMSIZE(128),.EXTERNAL_CPU(1),.STAGE_CPU_ADDRESS(1),.EXCLUSIVE_IWM_BUS(1),.SPLIT_READ(1),.MAX_ACCEL_SPEED(MAX_ACCEL_SPEED),.SPLIT_TRACK_LENGTH(1)) machine_i(
+        .slot1_request(slot1_request),.slot1_valid(slot1_valid),.slot1_ready(slot1_ready),
+        .slot1_reply_valid(slot1_reply_valid),.slot1_reply(slot1_reply),
+        .printer_valid(printer_valid),.printer_byte(printer_byte),
         .CPU_CLK(core_clk),.CPU_CE(cpu_ce),.CPU_PUBLISH(byte_tick),.CPU_DIN(cpu_read_data),.CPU_DIN_L0(l0_data[l0_index][cpu_logical_addr[2:0]*8+:8]),.CPU_DIN_OTHER(cpu_read_other),.CPU_DIN_USE_L0(cpu_read_l0),.NATIVE_COMMIT(native_commit_q),
         .CPU_FAST_CE(cpu_ce && !native_pending),.NATIVE_EDGE(pixel_ce),
         .fast_floppy_request(fast_floppy_request),.fast_floppy_stall(floppy_virtual_stall || !legacy_tick),

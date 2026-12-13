@@ -24,8 +24,7 @@ def machine_sources() -> list[Path]:
     result += sorted(path for path in PORTS.glob("*.sv") if path not in result)
     result.append(DOC_IRQ)
     result += [UPSTREAM/"rtl"/relative for relative in ("syncram.v",
-        "paddle_timer.v","video_timing.v",
-        "scc_iigs_wrapper.v")]
+        "paddle_timer.v","video_timing.v")]
     return result
 
 def main() -> int:
@@ -161,7 +160,7 @@ def main() -> int:
     if "scc" in selected:
         executable=compile_sim("tb_apple_iigs_scc",[
             PORTS/"scc8530.sv",PORTS/"rxuart.sv",PORTS/"txuart.sv",
-            UPSTREAM/"rtl/scc_iigs_wrapper.v",ROOT/"hdl/sim/tb_apple_iigs_scc.sv"])
+            PORTS/"scc_iigs_wrapper.sv",ROOT/"hdl/sim/tb_apple_iigs_scc.sv"])
         output=run([executable],"scc-simulate")
         if "PASS:" not in output:raise ValueError("IIgs SCC test did not report PASS")
         print(output.strip(),flush=True);checks.append("SCC WR0 pointer and clocked WR9 reset on both channels")

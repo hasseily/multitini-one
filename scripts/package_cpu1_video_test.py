@@ -115,7 +115,7 @@ def ethernet_partial_input_timing(reports, machine, coverage):
         coverage, re.IGNORECASE))
     if not any(int(record[1]) for record in records):
         return None
-    require(machine == "C64" and len(records) == 1 and int(records[0][1]) == 8,
+    require(machine in {"C64", "APPLE_IIGS"} and len(records) == 1 and int(records[0][1]) == 8,
             "Unqualified partial input timing constraints")
     ports = []
     for line in coverage[records[0].end():].splitlines():

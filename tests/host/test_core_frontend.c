@@ -448,6 +448,13 @@ static void test_iigs_card_speed(void)
     check(view.core_options[0].enabled &&
           strcmp(view.core_options[0].value, "57.3 MHz") == 0,
           "ZipGS exposes live CPU speed selection");
+    check(view.core_option_count==11U, "Older cores have no slot 1 menu");
+    state.iigs_slot1=true;
+    state.iigs_ethernet=true;
+    mt_core_frontend_apply(&frontend,&state,&view);
+    check(view.core_option_count==15U && strcmp(view.core_options[11].value,"On")==0 &&
+          strcmp(view.core_options[12].value,"Off")==0 && !view.core_options[13].enabled &&
+          view.core_options[14].enabled, "Independent IIgs slot 1 controls");
     state.iigs_config.card = 2U;
     mt_core_frontend_apply(&frontend, &state, &view);
     check(!view.core_options[0].enabled &&

@@ -53,6 +53,8 @@ dfx_runtime.txt
 
 # GPL font source required by the shared text overlay.
 !hdl/common/multitini_font7x8.mem
+!hdl/core/apple_iigs/ssc_slot1_c100.mem
+!hdl/core/apple_iigs/ssc_c800.mem
 
 # Source-licensed CPU control stores and deterministic Minimig timing tables.
 !third_party/amiga/upstream/rtl/fx68k/microrom.mem

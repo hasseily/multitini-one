@@ -19,6 +19,10 @@ typedef struct {
 bool mt_screenshot_png_begin(mt_screenshot_png_t *png, uint32_t width,
     uint32_t height, mt_screenshot_write_fn write, void *context);
 bool mt_screenshot_png_row(mt_screenshot_png_t *png, const uint16_t *rgb565);
+/* Indexed PNG for even-width ImageWriter pages. Finish with the same end call. */
+bool mt_ink_png_begin(mt_screenshot_png_t *png,uint32_t width,uint32_t height,uint32_t dpi,
+                      mt_screenshot_write_fn write,void *context);
+bool mt_ink_png_row(mt_screenshot_png_t *png,const uint8_t *ink);
 bool mt_screenshot_png_end(mt_screenshot_png_t *png);
 
 typedef struct {

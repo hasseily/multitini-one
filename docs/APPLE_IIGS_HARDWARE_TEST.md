@@ -1,5 +1,30 @@
 # Apple IIgs hardware test
 
+## Slot 1 test on GS925
+
+On 2026-12-13 the owner confirmed that Uthernet II networking and printing
+both worked on the Appletini ONE with GS925 (FPGA `4D000925`).
+
+In **F12 > Options**, enable **Uthernet II** and **ImageWriter II**.
+Both start off and save independently.
+
+1. In the IIgs Control Panel, set slot 1 to **Your Card** and restart.
+   At an Applesoft prompt enter each line separately.
+
+   ```basic
+   PR#1
+   PRINT "GS SLOT 1"
+   PR#0
+   ```
+
+2. Wait five seconds or choose **Finish page**. Check the layout under
+   **Printouts**. Open the PNG in `/printouts` on the SD card to read the page.
+3. For GS/OS, set slot 1 to **Printer**, restart and print a page through
+   the ImageWriter II driver on the printer port.
+4. Configure the guest Uthernet II driver for slot 1. Check a network
+   transfer with each printer setting. Ethernet registers `$C094` through
+   `$C097` stay available with either setting.
+
 ## IWMTEST on FPGA `4D000615`
 
 On 2026-11-05 the owner reported that all IWMTEST checks passed on the board

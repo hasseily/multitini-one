@@ -1349,11 +1349,15 @@ static void test_eight_hdd_and_legacy_settings(void)
     assert(completion_status==MT_RESPONSE_OK);
     request(mt_iigs_drive_wire_slot(4U),0U,false);iigs_content_service_poll();
     assert(completion_status==MT_RESPONSE_OK && stream_data[0]==0x82U);
+    assert(iigs_content_service_slot1()==0U);
+    assert(iigs_content_service_set_slot1(3U)==0);
+    assert(iigs_content_service_set_slot1(4U)!=0 && iigs_content_service_slot1()==3U);
     assert(iigs_content_service_set_mouse_sensitivity(75U)==0);
     assert(iigs_content_service_prepare_reset()==0);
     for(unsigned i=0U;i<FILES;++i)assert(!handles[i].open);
     iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
     assert(iigs_content_service_boot()==0 && iigs_content_service_mouse_sensitivity()==75U);
+    assert(iigs_content_service_slot1()==3U);
     for(unsigned unit=0U;unit<MT_IIGS_HDD_COUNT;++unit) {
         char name[40];(void)snprintf(name,sizeof(name),"Hard disks/volume%u.hdv",unit+1U);
         assert(strcmp(iigs_content_service_name(mt_iigs_hdd_drive(unit)),name)==0);

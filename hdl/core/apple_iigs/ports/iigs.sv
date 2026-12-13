@@ -40,7 +40,7 @@
 // `define DEBUG_FBSPOT
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter EXCLUSIVE_IWM_BUS=0, parameter STAGE_CPU_ADDRESS=0, parameter SPLIT_READ=0, parameter integer MAX_ACCEL_SPEED=6, parameter SPLIT_TRACK_LENGTH=0)
+module iigs #(parameter RAMSIZE=128, parameter EXTERNAL_CPU=0, parameter SLOT1=0, parameter EXCLUSIVE_IWM_BUS=0, parameter STAGE_CPU_ADDRESS=0, parameter SPLIT_READ=0, parameter integer MAX_ACCEL_SPEED=6, parameter SPLIT_TRACK_LENGTH=0)
   (
    // Runtime auxiliary ROM upload, only while the machine is held in reset.
    // 0000=CHAR,1000=ADB3,2000=HDD,3000=ADB1; each window is 4KiB.
@@ -106,6 +106,12 @@ output cpu_local_read,
 output [7:0] cpu_local_data,
 output reg [7:0] native_read_data,
 output reg native_return_toggle,
+output reg [21:0] slot1_request=0,
+output reg slot1_valid=0,
+input slot1_ready, slot1_reply_valid,
+input [7:0] slot1_reply,
+output printer_valid,
+output [7:0] printer_byte,
 output cpu_valid,
 output [9:0] video_x,
 output [8:0] video_y,
@@ -1833,6 +1839,24 @@ wire       hdd_dma;
 // Slot 7's expansion firmware is a board extension, below internal priority.
 reg INTC8ROM=1'b0;
 reg hdd_expansion_owner=1'b0;
+reg ssc_expansion_owner=1'b0;
+wire ssc_expansion_select=ssc_expansion_owner && mapped_cxxx &&
+    !CXROM && !INTC8ROM && SLTROMSEL[1] && addr_bef[15:11]==5'b11001;
+// /DEVSEL for the four ROMless Ethernet registers is independent of
+// slot ROM selection. Nothing else steals internal printer firmware.
+wire slot1_io = mapped_cxxx && addr_bef[15:4]==12'hc09 &&
+    (addr_bef[3:2]==2'b01 || (device_select[1] &&
+      (addr_bef[3] || addr_bef[3:0]==1 || addr_bef[3:0]==2)));
+wire slot1_rom = io_select[1] || ssc_expansion_select;
+wire slot1_cycle = SLOT1 && valid && (slot1_io || (slot1_rom && !we));
+always @(posedge CLK_14M) begin
+    if (reset) ssc_expansion_owner<=0;
+    else if (bus_phi2 && valid && !hdd_dma && mapped_cxxx) begin
+        if (addr_bef==16'hcfff) ssc_expansion_owner<=0;
+        else if (addr_bef>=16'hc100 && addr_bef<16'hc800)
+            ssc_expansion_owner<=io_select[1];
+    end
+end
 wire hdd_expansion_select=hdd_expansion_owner && mapped_cxxx &&
     !CXROM && !INTC8ROM && SLTROMSEL[7] && addr_bef>=16'hc800 && addr_bef<=16'hcfff;
 always @(posedge CLK_14M) begin
@@ -2823,8 +2847,8 @@ wire ready_out;
 
   // SCC (Serial Communications Controller) - Zilog 8530
   // Apple IIgs port assignment:
-  //   Modem port (Port 1, Slot 1) = SCC Channel B (C038/C03A)
-  //   Printer port (Port 2, Slot 2) = SCC Channel A (C039/C03B)
+  //   Modem port (Port 2, Slot 2) = SCC Channel B (C038/C03A)
+  //   Printer port (Port 1, Slot 1) = SCC Channel A (C039/C03B)
   // ROM selftest uses internal loopback (WR14 bit 4), not cross-channel,
   // so external wiring doesn't affect selftest results.
   // SCC serial data lines. In --serial-loopback mode each channel's TXD is
@@ -2834,7 +2858,10 @@ wire ready_out;
   wire scc_txd_b;
   assign UART_TXD = scc_txd_b;   // Channel B still drives the MiSTer UART
 
+  wire scc_print;
+  assign printer_valid = SLOT1 && scc_print && !serial_loopback && !reset;
   scc_iigs_wrapper scc_inst(
+            .printer_valid(scc_print), .printer_byte(printer_byte),
             .clk_14m(CLK_14M),
             .ph0_en(phi0),
             .ph2_en(bus_phi2),
@@ -3393,11 +3420,31 @@ wire bus_phi2 = EXTERNAL_CPU
     : (ph2_en & (~mem_stall | reset));
 // A DMA transaction never creates a CPU response. CPU CE must also stay low
 // until DMA relinquishes the address bus, enforced independently by RDY_IN.
+// Only one native commit per CPU access. Keep the mailbox alive across
+// warm reset and consume an abandoned response before accepting new work.
+reg slot1_busy=0, slot1_discard=0;
 always @(posedge CLK_14M) begin
-    if (reset) begin native_read_data<=0; native_return_toggle<=0; end
-    else if (EXTERNAL_CPU && NATIVE_COMMIT && !hdd_dma) begin
-        native_read_data<=cpu_din;
+    if (slot1_valid && slot1_ready) slot1_valid<=0;
+    if (SLOT1 && slot1_reply_valid) begin
+        slot1_busy<=0;
+        slot1_discard<=0;
+    end
+    if (reset) begin
+        native_read_data<=0;
+        native_return_toggle<=0;
+        slot1_discard<=slot1_busy && !slot1_reply_valid;
+    end else if (SLOT1 && slot1_busy && slot1_reply_valid && !slot1_discard) begin
+        native_read_data<=slot1_reply;
         native_return_toggle<=~native_return_toggle;
+    end else if (EXTERNAL_CPU && NATIVE_COMMIT && !hdd_dma) begin
+        if (slot1_cycle) begin
+            slot1_request<={slot1_rom,we,addr_bef[11:0],cpu_bus_write_byte};
+            slot1_valid<=1;
+            slot1_busy<=1;
+        end else begin
+            native_read_data<=cpu_din;
+            native_return_toggle<=~native_return_toggle;
+        end
     end
 end
 assign cpu_speed = (accel_active || cpu_floppy_guard || cpu_floppy_access) ? eff_speed_code : 3'd0;
@@ -3458,7 +3505,7 @@ wire [7:0] cpu_bus_write_byte = (hdd_dma & hdd_dma_we) ? HDD_DO : cpu_dout;
 // again before that access ran, so a register/RAM write is lost or lands at
 // a moved address and a read returns stale data. Hold the next GLU access
 // on the native bridge until the GLU is idle. Stock timing is unchanged.
-assign cpu_native_hold = external_accel && native_snd_sel && snd_busy;
+assign cpu_native_hold = (SLOT1 && slot1_busy) || (external_accel && native_snd_sel && snd_busy);
 
 assign cpu_program_read = cpu_address_ready && cpu_vpa && cpu_we_n && !hdd_dma;
 assign cpu_valid = valid || hdd_dma;

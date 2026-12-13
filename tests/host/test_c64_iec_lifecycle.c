@@ -138,6 +138,7 @@ SAVE_STUB(genesis_content_service_prepare_reset)
 SAVE_STUB(genesis_content_service_resume_after_reset)
 SAVE_STUB(nes_content_service_prepare_reset)
 SAVE_STUB(nes_content_service_resume_after_reset)
+static bool mt_slot1_finish(void) { return true; }
 SAVE_STUB(iigs_content_service_prepare_reset)
 SAVE_STUB(iigs_content_service_resume_after_reset)
 SAVE_STUB(amiga_content_service_prepare_reset)

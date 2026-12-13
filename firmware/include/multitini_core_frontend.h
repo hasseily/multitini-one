@@ -54,6 +54,8 @@ typedef struct {
     mt_iigs_config_t iigs_config;
     uint32_t iigs_accel_caps;
     bool iigs_fast_floppy_supported;
+    bool iigs_slot1, iigs_ethernet, iigs_printer;
+    const char *iigs_print_status;
     uint16_t iigs_mouse_sensitivity;
     bool iigs_ready;
     const char *amiga_drive_name[MT_AMIGA_DRIVE_COUNT];

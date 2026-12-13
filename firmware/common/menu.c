@@ -1101,6 +1101,8 @@ static const char *browser_title(mt_menu_browser_t browser)
         return "Load cartridge";
     case MT_MENU_BROWSER_OVERLAY:
         return "Load overlay";
+    case MT_MENU_BROWSER_PRINTOUTS:
+        return "ImageWriter II printouts";
     case MT_MENU_BROWSER_DOCUMENTS:
         return "Read documents";
     case MT_MENU_BROWSER_REU:

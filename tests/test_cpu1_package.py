@@ -130,26 +130,30 @@ class PackageTests(unittest.TestCase):
         evidence = self.reports / "w5100s_timing.rpt"
         valid = "present true output_paths 22 input_paths 8 output_max_ns 3.337 input_max_ns 7.684\n"
         coverage.write_text(base + partial)
-        with self.assertRaisesRegex(ValueError, "Missing routed"):
-            package.timing(self.root, "C64", False)
+        for machine in ("C64", "APPLE_IIGS"):
+            with self.assertRaisesRegex(ValueError, "Missing routed"):
+                package.timing(self.root, machine, False)
         evidence.write_text(valid)
-        result = package.timing(self.root, "C64", False)
-        self.assertEqual(result["w5100s_external_timing"]["input_paths"], 8)
+        for machine in ("C64", "APPLE_IIGS"):
+            result = package.timing(self.root, machine, False)
+            self.assertEqual(result["w5100s_external_timing"]["input_paths"], 8)
         with self.assertRaisesRegex(ValueError, "Unqualified partial"):
             package.timing(self.root, "SUPERVISOR", False)
         for broken in (partial.replace("eth_d[7]", "unrelated_pin"),
                        partial.replace("eth_d[7]", "eth_d[0]"),
                        partial.replace("are 8", "are 7"), partial + partial):
             coverage.write_text(base + broken)
-            with self.assertRaises(ValueError):
-                package.timing(self.root, "C64", False)
+            for machine in ("C64", "APPLE_IIGS"):
+                with self.assertRaises(ValueError):
+                    package.timing(self.root, machine, False)
         coverage.write_text(base + partial)
         for broken in (valid.replace("22", "21"), valid.replace("true", "false"),
                        valid.replace("3.337", "4.001"), valid.replace("7.684", "9.001"),
                        valid.replace("3.337", "1e999"), valid + "extra evidence\n"):
             evidence.write_text(broken)
-            with self.assertRaises(ValueError):
-                package.timing(self.root, "C64", False)
+            for machine in ("C64", "APPLE_IIGS"):
+                with self.assertRaises(ValueError):
+                    package.timing(self.root, machine, False)
 
     def test_gbc_package_rejects_psram_disabled_image(self):
         (self.root / "source-inputs.json").write_text(json.dumps({

@@ -598,6 +598,20 @@ static void build_iigs(mt_core_frontend_t *frontend,
             "Fast uses 4x floppy timing with ZipGS at 14 MHz or higher. Changing saves media and restarts the IIgs.":
             "Update the Apple IIgs FPGA core to enable Fast floppy.",
         MT_MENU_ACTION_TOGGLE_CORE_OPTION,10U,state->iigs_fast_floppy_supported,MT_UI_COLOR_BLUE);
+    if(state->iigs_slot1) {
+        frontend->core_options[view->core_option_count++]=item("Uthernet II",state->iigs_ethernet ? "On":"Off",
+            "Slot 1 Ethernet. Configure networking in the IIgs software.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,11U,true,MT_UI_COLOR_BLUE);
+        frontend->core_options[view->core_option_count++]=item("ImageWriter II",state->iigs_printer ? "On":"Off",
+            "Print to SD. Set IIgs slot 1 to Printer for the built-in port or Your Card for the Super Serial Card.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,12U,true,MT_UI_COLOR_BLUE);
+        frontend->core_options[view->core_option_count++]=item("Finish page",state->iigs_print_status ? state->iigs_print_status:"",
+            "Save pending output to /printouts or retry a failed save. Pages also finish after five idle seconds.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,13U,state->iigs_printer,MT_UI_COLOR_BLUE);
+        frontend->core_options[view->core_option_count++]=item("Printouts","Browse",
+            "Preview page layouts. Open the PNG files in /printouts on the SD card for full detail.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,14U,true,MT_UI_COLOR_BLUE);
+    }
     view->save_faulted=state->save_faulted;
 }
 

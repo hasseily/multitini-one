@@ -2,6 +2,13 @@
   "schema_version": 1,
   "sources": [
     {
+      "name": "Appletini ONE ImageWriter II renderer",
+      "url": "https://github.com/hasseily/appletini-one.git",
+      "commit": "78fec387fc39da0b631369e1f022650244e76bf7",
+      "license": "GPL-3.0-only",
+      "use": "IIgs page rendering and host tests adapted to the Multitini font."
+    },
+    {
       "name": "Appletini ONE and ONE+ board capability",
       "url": "https://github.com/hasseily/appletini-one.git",
       "commit": "be9a227710098223b8dd515711d8c218cd4a5764",

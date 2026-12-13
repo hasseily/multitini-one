@@ -35,7 +35,8 @@ module tb_gs_memory_phases;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
     reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
-    multitini_apple_iigs_adapter dut(.*);
+    multitini_apple_iigs_adapter dut(.slot1_clk(),.slot1_reset(),.slot1_request(),.slot1_valid(),
+        .slot1_reply_valid(1'b0),.slot1_reply(8'd0),.slot1_ready(1'b0),.printer_byte(),.printer_valid(),.*);
     localparam integer WORDS=16;
     localparam [23:0] BASE=24'h020000;
     reg [63:0] memory[0:2097151];

@@ -3040,6 +3040,93 @@ def generate_track_length_geometry(ports: dict[str, str]) -> None:
     ports["iigs.sv"]=replace(iigs,"  iwm_woz iwmc (","  iwm_woz #(.SPLIT_TRACK_LENGTH(SPLIT_TRACK_LENGTH)) iwmc (\n      .WOZ_TRACK3_LENGTH_SOURCES(WOZ_TRACK3_LENGTH_SOURCES),")
 
 
+def add_slot1(result: dict[str, str]) -> None:
+    # Emit the accepted UART byte, including deferred writes. Diagnostic
+    # loopback traffic must never reach the printer.
+    scc = replace(result["scc8530.sv"], "input clk,", """input clk,
+    output wire printer_valid,
+    output wire [7:0] printer_byte,""")
+    result["scc8530.sv"] = replace(scc, "txuart txuart_a", """assign printer_valid = auto_echo_tx_wr_a && !tx_busy_a && !txuart_reset_a && !local_loopback_a;
+assign printer_byte = auto_echo_tx_data_a;
+txuart txuart_a""")
+    wrapper = replace(upstream("rtl/scc_iigs_wrapper.v"), "module scc_iigs_wrapper\n(",
+                      NOTICE + """module scc_iigs_wrapper
+(
+    output wire printer_valid,
+    output wire [7:0] printer_byte,""")
+    result["scc_iigs_wrapper.sv"] = normalize(replace(wrapper, "scc scc_inst (", """scc scc_inst (
+    .printer_valid(printer_valid), .printer_byte(printer_byte),"""))
+    t = replace(result["iigs.sv"], "parameter EXCLUSIVE_IWM_BUS=0",
+                "parameter SLOT1=0, parameter EXCLUSIVE_IWM_BUS=0")
+    t = replace(t, "output reg native_return_toggle,", """output reg native_return_toggle,
+output reg [21:0] slot1_request=0,
+output reg slot1_valid=0,
+input slot1_ready, slot1_reply_valid,
+input [7:0] slot1_reply,
+output printer_valid,
+output [7:0] printer_byte,""")
+    t = replace(t, "Modem port (Port 1, Slot 1)", "Modem port (Port 2, Slot 2)")
+    t = replace(t, "Printer port (Port 2, Slot 2)", "Printer port (Port 1, Slot 1)")
+    t = replace(t, "scc_iigs_wrapper scc_inst(", """wire scc_print;
+  assign printer_valid = SLOT1 && scc_print && !serial_loopback && !reset;
+  scc_iigs_wrapper scc_inst(
+            .printer_valid(scc_print), .printer_byte(printer_byte),""")
+    t = replace(t, "reg hdd_expansion_owner=1'b0;", """reg hdd_expansion_owner=1'b0;
+reg ssc_expansion_owner=1'b0;
+wire ssc_expansion_select=ssc_expansion_owner && mapped_cxxx &&
+    !CXROM && !INTC8ROM && SLTROMSEL[1] && addr_bef[15:11]==5'b11001;
+// /DEVSEL for the four ROMless Ethernet registers is independent of
+// slot ROM selection. Nothing else steals internal printer firmware.
+wire slot1_io = mapped_cxxx && addr_bef[15:4]==12'hc09 &&
+    (addr_bef[3:2]==2'b01 || (device_select[1] &&
+      (addr_bef[3] || addr_bef[3:0]==1 || addr_bef[3:0]==2)));
+wire slot1_rom = io_select[1] || ssc_expansion_select;
+wire slot1_cycle = SLOT1 && valid && (slot1_io || (slot1_rom && !we));
+always @(posedge CLK_14M) begin
+    if (reset) ssc_expansion_owner<=0;
+    else if (bus_phi2 && valid && !hdd_dma && mapped_cxxx) begin
+        if (addr_bef==16'hcfff) ssc_expansion_owner<=0;
+        else if (addr_bef>=16'hc100 && addr_bef<16'hc800)
+            ssc_expansion_owner<=io_select[1];
+    end
+end""")
+    t = replace(t, """always @(posedge CLK_14M) begin
+    if (reset) begin native_read_data<=0; native_return_toggle<=0; end
+    else if (EXTERNAL_CPU && NATIVE_COMMIT && !hdd_dma) begin
+        native_read_data<=cpu_din;
+        native_return_toggle<=~native_return_toggle;
+    end
+end""", """// Only one native commit per CPU access. Keep the mailbox alive across
+// warm reset and consume an abandoned response before accepting new work.
+reg slot1_busy=0, slot1_discard=0;
+always @(posedge CLK_14M) begin
+    if (slot1_valid && slot1_ready) slot1_valid<=0;
+    if (SLOT1 && slot1_reply_valid) begin
+        slot1_busy<=0;
+        slot1_discard<=0;
+    end
+    if (reset) begin
+        native_read_data<=0;
+        native_return_toggle<=0;
+        slot1_discard<=slot1_busy && !slot1_reply_valid;
+    end else if (SLOT1 && slot1_busy && slot1_reply_valid && !slot1_discard) begin
+        native_read_data<=slot1_reply;
+        native_return_toggle<=~native_return_toggle;
+    end else if (EXTERNAL_CPU && NATIVE_COMMIT && !hdd_dma) begin
+        if (slot1_cycle) begin
+            slot1_request<={slot1_rom,we,addr_bef[11:0],cpu_bus_write_byte};
+            slot1_valid<=1;
+            slot1_busy<=1;
+        end else begin
+            native_read_data<=cpu_din;
+            native_return_toggle<=~native_return_toggle;
+        end
+    end
+end""")
+    result["iigs.sv"] = replace(t, "assign cpu_native_hold = external_accel && native_snd_sel && snd_busy;",
+        "assign cpu_native_hold = (SLOT1 && slot1_busy) || (external_accel && native_snd_sel && snd_busy);")
+
+
 def outputs() -> dict[str, str]:
     result = {"iigs.sv": generate_fast_floppy_iigs(generate_iigs()), "vgc.sv": generate_vgc(), "adb.sv": generate_adb(),
             "hdd.sv": generate_hdd(), "prtc.sv": generate_prtc(), "bram.sv": generate_bram(),
@@ -3168,6 +3255,7 @@ assign cpu_memory_cycle = cpu_valid""")
                  "parameter EXCLUSIVE_IWM_BUS=0, parameter STAGE_CPU_ADDRESS=0")
     result["iigs.sv"]=replace(iigs,"(NATIVE_COMMIT && !hdd_dma && NATIVE_EDGE)",
         "(NATIVE_COMMIT && (EXCLUSIVE_IWM_BUS || !hdd_dma) && NATIVE_EDGE)")
+    add_slot1(result)
     return result
 
 def main() -> int:

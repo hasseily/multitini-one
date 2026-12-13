@@ -31,33 +31,61 @@ static bool emit(mt_screenshot_png_t *png, const void *data, size_t size)
     if(png->failed || !png->write(png->context,data,size)) { png->failed=true; return false; }
     return true;
 }
-bool mt_screenshot_png_begin(mt_screenshot_png_t *png,uint32_t width,uint32_t height,
+static bool png_start(mt_screenshot_png_t *png,uint32_t width,uint32_t height,bool indexed,
                             mt_screenshot_write_fn write,void *context)
 {
     static const uint8_t signature[8]={137U,80U,78U,71U,13U,10U,26U,10U};
-    if(png==NULL || write==NULL || width==0U || width>MT_SCREENSHOT_MAX_WIDTH || height==0U || height>1080U) return false;
+    if(png==NULL || write==NULL || width==0U || width>MT_SCREENSHOT_MAX_WIDTH || height==0U || height>(indexed ? 65535U : 1080U) || (indexed && (width&1U)!=0U)) return false;
     memset(png,0,sizeof(*png)); png->write=write; png->context=context;
     png->width=width; png->height=height; png->adler_a=1U;
     uint8_t *p=png->chunk;
     memcpy(p,signature,8U); big32(p+8U,13U); memcpy(p+12U,"IHDR",4U);
-    big32(p+16U,width); big32(p+20U,height); p[24U]=8U; p[25U]=2U;
+    big32(p+16U,width); big32(p+20U,height); p[24U]=indexed ? 4U:8U; p[25U]=indexed ? 3U:2U;
     big32(p+29U,crc32(p+12U,17U));
     return emit(png,p,33U);
 }
-bool mt_screenshot_png_row(mt_screenshot_png_t *png,const uint16_t *rgb565)
+bool mt_screenshot_png_begin(mt_screenshot_png_t *png,uint32_t width,uint32_t height,
+                             mt_screenshot_write_fn write,void *context)
 {
-    if(png==NULL || rgb565==NULL || png->write==NULL || png->row>=png->height || png->failed) return false;
+    return png_start(png,width,height,false,write,context);
+}
+bool mt_ink_png_begin(mt_screenshot_png_t *png,uint32_t width,uint32_t height,uint32_t dpi,
+                      mt_screenshot_write_fn write,void *context)
+{
+    if(!png_start(png,width,height,true,write,context))return false;
+    uint8_t *p=png->chunk;
+    big32(p,48U); memcpy(p+4U,"PLTE",4U);
+    for(unsigned i=0U;i<16U;++i) {
+        /* Subtractive ribbon strikes in Y, M, C, K bit order. */
+        p[8U+3U*i]=(i&12U)!=0U ? 0U:255U;
+        p[9U+3U*i]=(i&10U)!=0U ? 0U:255U;
+        p[10U+3U*i]=(i&9U)!=0U ? 0U:255U;
+    }
+    big32(p+56U,crc32(p+4U,52U));
+    if(!emit(png,p,60U))return false;
+    big32(p,9U); memcpy(p+4U,"pHYs",4U);
+    const uint32_t ppm=(dpi*10000U+127U)/254U;
+    big32(p+8U,ppm);big32(p+12U,ppm);p[16U]=1U;
+    big32(p+17U,crc32(p+4U,13U));
+    return emit(png,p,21U);
+}
+static bool png_row(mt_screenshot_png_t *png,const uint16_t *rgb565,const uint8_t *ink)
+{
+    if(png==NULL || (rgb565==NULL && ink==NULL) || png->write==NULL || png->row>=png->height || png->failed) return false;
     uint8_t *p=png->chunk; size_t cursor=8U;
     memcpy(p+4U,"IDAT",4U);
     if(png->row==0U) { p[cursor++]=0x78U; p[cursor++]=0x01U; }
-    const uint16_t bytes=(uint16_t)(1U+png->width*3U);
+    const uint16_t bytes=(uint16_t)(1U+(ink!=NULL ? png->width/2U:png->width*3U));
     const uint16_t complement=(uint16_t)~bytes;
     p[cursor++]=png->row+1U==png->height ? 1U : 0U;
     p[cursor++]=(uint8_t)bytes; p[cursor++]=(uint8_t)(bytes>>8);
     p[cursor++]=(uint8_t)complement; p[cursor++]=(uint8_t)(complement>>8);
     const size_t data=cursor;
     p[cursor++]=0U; /* PNG filter None. */
-    for(uint32_t x=0U;x<png->width;++x) {
+    if(ink!=NULL) {
+        for(uint32_t x=0U;x+1U<png->width;x+=2U)
+            p[cursor++]=(uint8_t)(((unsigned)ink[x]<<4U)|(ink[x+1U]&15U));
+    } else for(uint32_t x=0U;x<png->width;++x) {
         const unsigned pixel=rgb565[x],r=pixel>>11,g=(pixel>>5)&63U,b=pixel&31U;
         p[cursor++]=(uint8_t)((r<<3)|(r>>2));
         p[cursor++]=(uint8_t)((g<<2)|(g>>4));
@@ -72,6 +100,10 @@ bool mt_screenshot_png_row(mt_screenshot_png_t *png,const uint16_t *rgb565)
     if(!emit(png,p,cursor+4U)) return false;
     ++png->row; return true;
 }
+bool mt_screenshot_png_row(mt_screenshot_png_t *png,const uint16_t *rgb565)
+{ return png_row(png,rgb565,NULL); }
+bool mt_ink_png_row(mt_screenshot_png_t *png,const uint8_t *ink)
+{ return png_row(png,NULL,ink); }
 bool mt_screenshot_png_end(mt_screenshot_png_t *png)
 {
     if(png==NULL || png->write==NULL || png->failed || png->row!=png->height) return false;

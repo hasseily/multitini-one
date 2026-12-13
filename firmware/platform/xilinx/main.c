@@ -10,6 +10,7 @@
 #include "gameboy_content_service.h"
 #include "genesis_content_service.h"
 #include "iigs_content_service.h"
+#include "iigs_slot1.h"
 #include "amiga_content_service.h"
 #include "amiga_display_service.h"
 #include "multitini_ak4493.h"
@@ -653,6 +654,10 @@ static void service_runtime(void)
     }
     if(shell_read(MT_REG_CORE_ID)==MT_IIGS_CORE_ID && iigs_service_initialized) {
         iigs_content_service_poll();
+        if(!usb_sd_modal) {
+            const char *warning=mt_slot1_poll((uint32_t)monotonic_ms(NULL));
+            if(warning!=NULL)set_supervisor_warning(warning);
+        }
         if(iigs_fault_displayed!=iigs_content_service_faulted()) {
             iigs_fault_displayed=iigs_content_service_faulted(); supervisor_menu_dirty=true;
         }
@@ -3518,6 +3523,10 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.iigs_accel_caps=iigs_content_service_accel_caps();
         state.iigs_fast_floppy_supported=iigs_content_service_fast_floppy_supported();
         state.iigs_mouse_sensitivity=iigs_content_service_mouse_sensitivity();
+        state.iigs_slot1=mt_slot1_present();
+        state.iigs_ethernet=(iigs_content_service_slot1()&MT_IIGS_ETHERNET)!=0U;
+        state.iigs_printer=(iigs_content_service_slot1()&MT_IIGS_PRINTER)!=0U;
+        state.iigs_print_status=mt_slot1_status();
         state.save_faulted=iigs_content_service_faulted();
         for(unsigned d=0U;d<MT_IIGS_DRIVE_COUNT;++d) {
             state.iigs_drive_name[d]=iigs_content_service_name(d);
@@ -3581,6 +3590,7 @@ static mt_menu_view_t supervisor_menu_view(void)
         view.status_text = amiga_content_service_error();
         view.status_color = MT_UI_COLOR_RED;
     }
+    if(supervisor_menu.browser==MT_MENU_BROWSER_PRINTOUTS)view.content_root=MT_PRINTOUTS;
     view.files = supervisor_menu_files;
     view.file_count = supervisor_menu_file_count;
     if (mt_core_frontend_browser_folders(supervisor.has_active ? supervisor.active.package.core_id:0U,
@@ -3711,7 +3721,8 @@ static mt_menu_file_t *collect_menu_file_entry(mt_menu_browser_t browser,
         supervisor.has_active ? supervisor.active.package.core_id : 0U, name);
     size_t name_size;
     bool accepted;
-    const bool document = !is_directory && is_text_document(name);
+    const bool printouts=browser==MT_MENU_BROWSER_PRINTOUTS;
+    const bool document = !is_directory && (printouts ? mt_printout_name(name):is_text_document(name));
     const bool folders = mt_core_frontend_browser_folders(
         supervisor.has_active ? supervisor.active.package.core_id:0U,browser);
     if (!mt_media_browser_visible_component(name)) return NULL;
@@ -3720,7 +3731,7 @@ static mt_menu_file_t *collect_menu_file_entry(mt_menu_browser_t browser,
                         (extension[1] == 'c' || extension[1] == 'C') &&
                         (extension[2] == 'f' || extension[2] == 'F') &&
                         (extension[3] == 'g' || extension[3] == 'G');
-    accepted =
+    accepted = printouts ? document :
         is_directory ? folders
         : browser == MT_MENU_BROWSER_CONFIG
             ? config
@@ -3959,7 +3970,7 @@ static void list_vectrex_browser(mt_menu_browser_t browser,
         };
     }
     const size_t leading_count = supervisor_menu_file_count;
-    const mt_sd_status_t listed = browser == MT_MENU_BROWSER_DOCUMENTS || browser == MT_MENU_BROWSER_CONFIG ?
+    const mt_sd_status_t listed = browser == MT_MENU_BROWSER_PRINTOUTS || browser == MT_MENU_BROWSER_DOCUMENTS || browser == MT_MENU_BROWSER_CONFIG ?
         mt_sd_storage_list(path, collect_menu_file, &browser).status :
         list_media_browser_files(path, browser, directory);
     if (listed != MT_SD_OK && !eject_cartridge) {
@@ -4069,6 +4080,8 @@ static int supervisor_quiesce(void *context)
     if (shell_is_c64() && c64_uci_service_reload_required()) {
         if (quiesce_c64_for_reload() != 0) return -1;
     } else if (set_core_reset_request(true) != 0) return -1;
+    if(shell_read(MT_REG_CORE_ID)==MT_IIGS_CORE_ID && iigs_service_initialized &&
+       !mt_slot1_finish())return -1;
     if(!usb_sd_modal && shell_read(MT_REG_CORE_ID)==MT_AMIGA_CORE_ID &&
         amiga_service_initialized && amiga_content_service_shutdown()!=0)return -1;
     /* The guest is held, so the EasyFlash journal cannot grow during this save. */
@@ -4378,6 +4391,7 @@ static int supervisor_activate(void *context,
     }
     if(selection->package.core_id==MT_IIGS_CORE_ID) {
         iigs_content_service_init(&shell_link,selection->package.content_root,iigs_transfer_progress,NULL);
+        mt_slot1_init(&shell_link,iigs_content_service_slot1());
         iigs_service_initialized=true;
         iigs_content_service_set_timestamp(iigs_clock_timestamp());
         const int boot=iigs_boot_with_input();
@@ -6610,11 +6624,20 @@ static void handle_menu_action(mt_menu_action_t action)
             supervisor_menu.browser == MT_MENU_BROWSER_DISK_PROGRAM || view.content_root == NULL)
             return;
         entry = &supervisor_menu_files[action.file_index];
+        const bool printout=supervisor_menu.browser==MT_MENU_BROWSER_PRINTOUTS;
         if ((entry->cookie & MT_MENU_FILE_TEXT) == 0U ||
-            !mt_media_browser_valid_component(entry->name) || !is_text_document(entry->name)) return;
+            !mt_media_browser_valid_component(entry->name) ||
+            !(printout ? mt_printout_name(entry->name):is_text_document(entry->name))) return;
         length = snprintf(path, sizeof(path), "%s/%s", view.content_root, entry->name);
         if (length < 0 || (size_t)length >= sizeof(path)) {
             set_supervisor_error("Document path is too long");
+            return;
+        }
+        if(printout) {
+            if(mt_printout_preview(&document_reader,path)) {
+                memcpy(document_title,entry->name,strlen(entry->name)+1U);
+                set_supervisor_status("Page layout preview. Escape returns to printouts.");
+            } else set_supervisor_error("Cannot preview this printout");
             return;
         }
         result = mt_text_document_load(&document_reader, path,
@@ -7396,6 +7419,33 @@ static void handle_menu_action(mt_menu_action_t action)
             (void)apply_amiga_config(&changed);return;
         }
         if(supervisor.has_active && supervisor.active.package.core_id==MT_IIGS_CORE_ID) {
+            if(action.file_index>=11U && action.file_index<=14U && mt_slot1_present()) {
+                if(action.file_index==14U) {
+                    mt_media_browser_t directory;
+                    if(mt_sd_storage_ensure_directory(MT_PRINTOUTS).status!=MT_SD_OK ||
+                       !mt_media_browser_init(&directory,MT_PRINTOUTS))
+                        set_supervisor_error("Cannot open /printouts");
+                    else list_vectrex_browser(MT_MENU_BROWSER_PRINTOUTS,&directory);
+                    return;
+                }
+                if(action.file_index!=11U && !mt_slot1_finish()) {
+                    set_supervisor_error("Print failed. Check SD and use Finish page to retry.");
+                    return;
+                }
+                if(action.file_index==13U) {
+                    set_supervisor_status("All pending pages saved to /printouts");
+                    return;
+                }
+                const uint8_t next=(uint8_t)(iigs_content_service_slot1() ^
+                    (action.file_index==11U ? MT_IIGS_ETHERNET:MT_IIGS_PRINTER));
+                if(iigs_content_service_set_slot1(next)!=0)
+                    set_supervisor_error(iigs_content_service_error());
+                else {
+                    mt_slot1_apply(next);
+                    set_supervisor_status("Apple IIgs slot 1 settings saved");
+                }
+                return;
+            }
             if(action.file_index==9U) {
                 const uint16_t next=mt_iigs_mouse_next_sensitivity(iigs_content_service_mouse_sensitivity());
                 if(iigs_content_service_set_mouse_sensitivity(next)!=0)

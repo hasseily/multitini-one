@@ -3,7 +3,7 @@
 module BUFG(input wire I,output wire O);assign O=I;endmodule
 // Original synthetic 65816 programs check slot mapping through the complete
 // production adapter/cache at stock and accelerated speeds. Expected slot
-// latch semantics follow physical ROM03 observations; no Apple ROM bytes are used.
+// latch semantics follow physical ROM03 observations; the machine ROM is synthetic.
 module tb_apple_iigs_mmu_slots;
     reg core_clk=0;always #4.989 core_clk=~core_clk;
     reg reset=1,core_reset_request=1,pause_request=0,clear_load_error=0;
@@ -29,7 +29,20 @@ module tb_apple_iigs_mmu_slots;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
     reg clk28_source=0; always #17.460 clk28_source=~clk28_source;
-    multitini_apple_iigs_adapter dut(.*);
+    wire slot1_clk,slot1_reset,slot1_valid,slot1_ready,slot1_reply_valid,printer_valid;
+    wire [21:0] slot1_request;
+    wire [7:0] slot1_reply,printer_byte;
+    reg host_clk=0;
+    always #5 host_clk=~host_clk;
+    wire [31:0] host_status;
+    multitini_apple_iigs_adapter #(.SLOT1(1)) dut(.*);
+    multitini_iigs_slot1 peripheral(
+        .clk(host_clk),.resetn(!reset),.run(1'b1),
+        .host_valid(1'b1),.host_word(32'h10000001),.host_status(host_status),
+        .bridge_valid(),.bridge_word(),.bridge_status(32'h11),
+        .native_clk(slot1_clk),.guest_reset(slot1_reset),.request(slot1_request),
+        .valid(slot1_valid),.ready(slot1_ready),.reply_valid(slot1_reply_valid),
+        .reply(slot1_reply),.printer_valid(printer_valid),.printer_byte(printer_byte));
     reg [63:0] memory[0:2097151];
     reg busy=0,pending_write=0,pending_burst=0;integer beats_left=0;reg [23:0] pending_addr;reg [63:0] pending_data;reg [7:0] pending_mask;
     integer delay_count=0,writes=0;
@@ -149,8 +162,8 @@ module tb_apple_iigs_mmu_slots;
 
     initial begin
       integer polls;byte actual;reg [7:0] bank_id;
-      for(integer setting=0;setting<4;setting++)begin
-        speed=(setting&1)==0 ? 0:6;rom_size=setting<2 ? 131072:262144;ff_base=rom_size-65536;reset=1;core_reset_request=1;
+      for(integer setting=0;setting<6;setting++)begin
+        speed=setting%3==0 ? 0:setting%3==1 ? 6:7;rom_size=setting<3 ? 131072:262144;ff_base=rom_size-65536;reset=1;core_reset_request=1;
         result_count=0;retired_slots=0;protected_writes=0;observed_result=0;captured_read=0;pc=24'h02a000;
         for(integer i=0;i<rom_size;i++)rom[i]=8'hea;
         rom[rom_size-4]=0;rom[rom_size-3]=8'he0;
@@ -166,6 +179,29 @@ module tb_apple_iigs_mmu_slots;
         io_write(16'hc007,0);
         capture(24'h00c700,8'hc7,1,"INTCXROM overrides external slot7");
         io_write(16'hc006,0);
+        capture(24'h00c123,8'hc1,1,"internal printer firmware");
+        io_write(16'hc095,8'h44);io_write(16'hc096,8'h51);
+        capture(24'h00c095,8'h44,1,"Uthernet high pointer with internal printer");
+        capture(24'he1c096,8'h51,1,"Uthernet low pointer");
+        write_long(24'h08c096,8'hab);
+        capture(24'h08c096,8'hab,1,"bank 8 RAM bypasses slot 1");
+        io_write(16'hc02d,8'h82);
+        capture(24'h01c096,8'h51,1,"slot1 selection preserves pointer");
+        capture(24'h00c091,8'he2,1,"SSC DIP 1");
+        capture(24'h00c092,8'h20,1,"SSC DIP 2");
+        capture(24'h00c100,8'h2c,1,"SSC firmware");
+        capture(24'h00c800,8'h20,1,"SSC expansion");
+        capture(24'h00cfff,8'h00,1,"SSC CFFF byte before release");
+        capture(24'h00c800,0,0,"SSC expansion released");
+        capture(24'h00c099,8'h10,1,"SSC ready");
+        io_write(16'hc098,8'h41);
+        io_write(16'hc039,8'h05);io_write(16'hc039,8'h68);
+        io_write(16'hc03a,8'h58); // Channel B is not a printer.
+        io_write(16'hc03b,8'h42);
+        io_write(16'hc039,8'h0e);io_write(16'hc039,8'h10);
+        io_write(16'hc03b,8'h59); // Diagnostic loopback must stay private.
+        io_write(16'hc039,8'h0e);io_write(16'hc039,8'h00);
+        read_long(24'he0c100);
         capture(24'h00c700,8'ha7,1,"external slot7 CN ROM");
         capture(24'h00c800,8'ha8,1,"slot7 owns expansion after CN read");
         capture(24'h00cfff,8'haf,1,"CFFF returns old external byte before release");
@@ -317,6 +353,8 @@ module tb_apple_iigs_mmu_slots;
           if(check_value[i] && actual!==expected[i])
             $fatal(1,"Slot check%0d speed%0d %s src%06x got%02x expected%02x",i,speed,case_name[i],expected_source[i],actual,expected[i]);
         end
+        if(!host_status[21] || host_status[20:8]!=2 || host_status[7:0]!=8'h41 || peripheral.fifo[1]!=8'h42)
+          $fatal(1,"Printer FIFO expected SSC A and native B, status %08x",host_status);
         if(observed_result!=result_count || retired_slots<40 || protected_writes<14)$fatal(1,"Missing slot retirement coverage");
         $display("PASS: MMU slots speed%0d checks%0d native_slot_accesses%0d protected_writes%0d",speed,result_count,retired_slots,protected_writes);$fflush();
       end

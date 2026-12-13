@@ -913,11 +913,11 @@ set coverage_stream [open [file join $report_dir timing_coverage_gate.rpt] w]
 puts -nonewline $coverage_stream $coverage_checks
 close $coverage_stream
 set ethernet_checked false
-if {$image_kind eq "C64"} {
+if {$image_kind in {C64 APPLE_IIGS}} {
     source [file join $script_dir check_w5100s_constraints.tcl]
     set ethernet_timing [check_w5100s_constraints]
     set ethernet_checked [dict get $ethernet_timing present]
-    if {!$ethernet_checked} {error "C64 W5100S bridge is absent from the routed design"}
+    if {!$ethernet_checked} {error "$image_kind W5100S bridge is absent from the routed design"}
     set ethernet_stream [open [file join $report_dir w5100s_timing.rpt] w]
     puts $ethernet_stream $ethernet_timing
     close $ethernet_stream

@@ -33,6 +33,7 @@ add_library(multitini_common STATIC
     firmware/common/content_type.c
     firmware/common/controls.c
     firmware/common/screenshot.c
+    firmware/common/imagewriter.c
     firmware/common/spectrum_tzx.c
     firmware/common/core_frontend.c
     firmware/common/core_package.c
@@ -552,6 +553,16 @@ endif()
 add_executable(test_core_frontend tests/host/test_core_frontend.c)
 target_link_libraries(test_core_frontend PRIVATE multitini_common)
 add_test(NAME core_frontend COMMAND test_core_frontend)
+add_executable(test_imagewriter tests/host/test_imagewriter_host.c)
+target_link_libraries(test_imagewriter PRIVATE multitini_common)
+add_test(NAME imagewriter COMMAND test_imagewriter)
+add_executable(test_iigs_slot1 tests/host/test_iigs_slot1.c firmware/platform/xilinx/iigs_slot1.c)
+target_include_directories(test_iigs_slot1 PRIVATE firmware/platform/xilinx)
+target_link_libraries(test_iigs_slot1 PRIVATE multitini_common)
+add_test(NAME iigs_slot1 COMMAND test_iigs_slot1)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(test_iigs_slot1 PRIVATE -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes)
+endif()
 
 add_executable(menu_preview tools/menu_preview.c)
 target_link_libraries(menu_preview PRIVATE multitini_common)

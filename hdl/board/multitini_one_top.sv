@@ -253,6 +253,9 @@ module multitini_one_top #(
     wire uci_read_port_free=!(reg_wr_en && (uci_buffer_wr_select ||
         (amiga_block_wr_select && reg_wr_addr>=16'hd200)));
     assign m_axi_arready=axi_arready && uci_read_port_free;
+    wire slot1_clk,slot1_reset,slot1_valid,slot1_ready,slot1_reply_valid,printer_valid;
+    wire [21:0] slot1_request;
+    wire [7:0] slot1_reply,printer_byte;
     wire [31:0] net_status,net_access_word,c64_uci_status,c64_uci_status2;
     wire net_run,net_access_valid,net_access_error,c64_uci_op_ready,c64_uci_op_valid;
     wire [31:0] c64_uci_op,c64_uci_ram_request,c64_sid_data,c64_sid_status;
@@ -815,7 +818,7 @@ module multitini_one_top #(
     multitini_control_regs #(.SHELL_BUILD_ID(SHELL_BUILD_ID),
         .IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32'h800007ff : 32'd0),
         .C64_EXPANSION_CAPS(ACTIVE_MACHINE==0 ? 32'h807FFF7F : 32'd0),
-        .NET_CAPS(ACTIVE_MACHINE==0 ? MT_NET_CAPS_W5100S : 32'd0),
+        .NET_CAPS(ACTIVE_MACHINE==0 ? MT_NET_CAPS_W5100S : ACTIVE_MACHINE==5 ? 32'h80015331 : 32'd0),
         .C64_CPU_CAPS(ACTIVE_MACHINE==0 ? MT_C64_CPU_CAPS_RELEASE : 32'd0),
         .C64_IEC_CAPS(ACTIVE_MACHINE==0 ? (MT_C64_IEC_CAPS_DEVICE9 | MT_C64_IEC_CAPS_ADDRESS) : 32'd0),
         .C64_CPU_CAPS2(ACTIVE_MACHINE==0 ?
@@ -1972,7 +1975,11 @@ module multitini_one_top #(
             assign gbc_cart_size=0,gbc_cart_loaded=0;
             assign gbc_memory_addr=0,gbc_memory_write=0,gbc_memory_wdata=0,gbc_memory_wstrb=0;
             assign gbc_memory_valid=0,gbc_memory_ready=0,gbc_memory_rdata=0,gbc_memory_rvalid=0,gbc_memory_fault=0;
-            (* DONT_TOUCH = "yes" *) multitini_apple_iigs_adapter machine_adapter (
+            (* DONT_TOUCH = "yes" *) multitini_apple_iigs_adapter #(.SLOT1(1)) machine_adapter (
+                .slot1_clk(slot1_clk),.slot1_reset(slot1_reset),
+                .slot1_valid(slot1_valid),.slot1_ready(slot1_ready),.slot1_request(slot1_request),
+                .slot1_reply_valid(slot1_reply_valid),.slot1_reply(slot1_reply),
+                .printer_valid(printer_valid),.printer_byte(printer_byte),
                 .clk28_source(c64_cpu_clk), .core_clk(c64_clk), .reset(!c64_aresetn),
                 .core_reset_request(c64_core_reset_request),
                 .pause_request(core_menu_pause),
@@ -2820,22 +2827,40 @@ module multitini_one_top #(
     assign dvi_scl = 1'bz;
     assign dvi_sda = 1'bz;
 
-    generate if(ACTIVE_MACHINE==0)begin:g_w5100s
+    generate if(ACTIVE_MACHINE==0 || ACTIVE_MACHINE==5)begin:g_w5100s
         wire [7:0] eth_d_o,eth_d_oe;
         for(genvar i=0;i<8;i=i+1)begin:g_data
             IOBUF data_i(.I(eth_d_o[i]),.O(eth_d_i[i]),.T(!eth_d_oe[i]),.IO(eth_d[i]));
         end
         wire [7:0] eth_d_i;
+        wire [31:0] bridge_status,bridge_word;
+        wire bridge_valid;
+        if (ACTIVE_MACHINE==5) begin:g_slot1
+            multitini_iigs_slot1 slot1_i(
+                .clk(control_clk),.resetn(control_aresetn),.run(net_run),
+                .host_valid(net_access_valid),.host_word(net_access_word),.host_status(net_status),
+                .bridge_valid(bridge_valid),.bridge_word(bridge_word),.bridge_status(bridge_status),
+                .native_clk(slot1_clk),.guest_reset(slot1_reset),
+                .request(slot1_request),.valid(slot1_valid),.ready(slot1_ready),
+                .reply(slot1_reply),.reply_valid(slot1_reply_valid),
+                .printer_valid(printer_valid),.printer_byte(printer_byte));
+        end else begin:g_host
+            assign bridge_valid=net_access_valid;
+            assign bridge_word=net_access_word;
+            assign net_status=bridge_status;
+        end
         multitini_w5100s_bridge w5100s_bridge_i(
             .clk(control_clk),.resetn(control_aresetn),.run(net_run),
-            .access_valid(net_access_valid),.access_word(net_access_word),
-            .status(net_status),.access_error(net_access_error),
+            .access_valid(bridge_valid),.access_word(bridge_word),
+            .status(bridge_status),.access_error(net_access_error),
             .eth_a(eth_a),.eth_rd_n(eth_rd_n),.eth_wr_n(eth_wr_n),
             .eth_cs_n(eth_cs_n),.eth_rst_n(eth_rst_n),
             .eth_d_o(eth_d_o),.eth_d_oe(eth_d_oe),.eth_d_i(eth_d_i),.eth_int_n(eth_int_n));
     end else begin:g_no_w5100s
         assign eth_d=8'hzz;assign eth_a=0;assign eth_rd_n=1;assign eth_wr_n=1;
         assign eth_cs_n=1;assign eth_rst_n=0;assign net_status=0;assign net_access_error=0;
+    end
+    if(ACTIVE_MACHINE!=0)begin:g_no_uci
         assign c64_uci_status=0;assign c64_uci_status2=0;assign c64_uci_op_ready=0;
         assign c64_palette_ready=0;assign c64_cart_erase_status=0;assign c64_drive_status=0;
         assign c64_sid_status=0;assign uci_buffer_data=0;

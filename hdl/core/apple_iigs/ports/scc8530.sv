@@ -37,6 +37,8 @@
 module scc
 (
 	input clk,
+    output wire printer_valid,
+    output wire [7:0] printer_byte,
 	input cep,
 	input cen,
 
@@ -1724,6 +1726,8 @@ if (cen && wreg_a && (rindex_latch==4 || rindex_latch==5 || rindex_latch==11 || 
 	$display("SCC_TXUART_RESET: ch=A WR%0d write triggers TX UART reset, uart_setup_tx_a=%h [30]=%d time=%0d",
 		rindex_latch, uart_setup_tx_a, uart_setup_tx_a[30], $time);
 
+assign printer_valid = auto_echo_tx_wr_a && !tx_busy_a && !txuart_reset_a && !local_loopback_a;
+assign printer_byte = auto_echo_tx_data_a;
 txuart txuart_a
 	(
 	.i_clk(clk),

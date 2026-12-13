@@ -1,4 +1,8 @@
 path,origin,commit,license,status,notes
+firmware/common/imagewriter.c,Appletini One,78fec387fc39da0b631369e1f022650244e76bf7,GPL-3.0-only,adapted,From ps_sources/frontend/imagewriter.c using the Multitini font
+firmware/include/imagewriter.h,Appletini One,78fec387fc39da0b631369e1f022650244e76bf7,GPL-3.0-only,adapted,From ps_sources/frontend/imagewriter.h using the Multitini font
+tests/host/test_imagewriter_host.c,Appletini One,78fec387fc39da0b631369e1f022650244e76bf7,GPL-3.0-only,adapted,From scripts/test_imagewriter_host.c using the Multitini font
+hdl/core/apple_iigs/ports/scc_iigs_wrapper.sv,MiSTer Apple IIgs and Multitini One,9adbba8622f378253765b7d438b6cbcc4d03fc57,GPL-3.0,adapted,Generated from rtl/scc_iigs_wrapper.v by scripts/port_apple_iigs_core.py
 firmware/platform/xilinx/pl_loader.c,Multitini and Appletini One,be9a227710098223b8dd515711d8c218cd4a5764,GPL-3.0-only,adapted,MIO strap read and bounded AXSS packet check adapted from ps_sources/lib/board_revision.c and multiboot.c
 third_party/atari-xt/upstream/LICENSE,Atari-XT by ThrudTheBarbarian,a4340eb034503c6189197480bccc55564e7708a5,LicenseRef-CERN-OHL-S-2.0-with-attribution,reference,Exact pinned Atari-XT source with upstream license and attribution retained
 third_party/atari-xt/upstream/README.md,Atari-XT by ThrudTheBarbarian,a4340eb034503c6189197480bccc55564e7708a5,LicenseRef-CERN-OHL-S-2.0-with-attribution,reference,Exact pinned Atari-XT source with upstream license and attribution retained

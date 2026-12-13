@@ -37,6 +37,8 @@ const mt_iigs_config_t *iigs_content_service_config(void);
 uint32_t iigs_content_service_speed_mask(void);
 uint32_t iigs_content_service_accel_caps(void);
 bool iigs_content_service_fast_floppy_supported(void);
+uint8_t iigs_content_service_slot1(void);
+int iigs_content_service_set_slot1(uint8_t options);
 uint16_t iigs_content_service_mouse_sensitivity(void);
 int iigs_content_service_set_mouse_sensitivity(uint16_t percent);
 const char *iigs_content_service_name(unsigned drive);

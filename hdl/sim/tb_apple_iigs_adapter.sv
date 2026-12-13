@@ -28,6 +28,11 @@ module tb_apple_iigs_adapter;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
     wire clk28_source=1'b0; // Reserved input; the native-clock bench drives its waveform.
+    wire slot1_clk,slot1_reset,slot1_valid,printer_valid;
+    wire [21:0] slot1_request;
+    wire [7:0] printer_byte;
+    wire slot1_ready=0,slot1_reply_valid=0;
+    wire [7:0] slot1_reply=0;
     multitini_apple_iigs_adapter dut(.*);
     // Resolve each physical bus response and retire/drive gate independently
     // using the original coherent-cache stall, including the first miss.

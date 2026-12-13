@@ -45,6 +45,7 @@ static uint8_t raw_header[MT_IIGS_FLOPPY_HEADER_BYTES],staged_sector[512];
 static char remembered[MT_IIGS_DRIVE_COUNT][GS_NAME];
 static mt_iigs_config_t config;
 static uint16_t mouse_sensitivity;
+static uint8_t slot1_options;
 static uint32_t accel_caps;
 static uint32_t next_generation, pram_generation, seen_id, seen_generation;
 static uint32_t completion_id, completion_status, completion_blocks, completion_generation;
@@ -159,6 +160,7 @@ static int settings_save(void)
     mt_iigs_config_encode(&saved,settings_wire+8U);
     /* ARM-only setting in a formerly zero byte. Legacy zero means 100%. */
     settings_wire[17]=(uint8_t)(mouse_sensitivity/25U);
+    settings_wire[18]=slot1_options;
     for(unsigned i=0U;i<MT_IIGS_DRIVE_COUNT;++i)
         memcpy(settings_wire+24U+i*GS_NAME,remembered[i],GS_NAME);
     /* Reserved config bytes12..15 carry the enclosing record checksum. */
@@ -197,6 +199,7 @@ static void settings_load(void)
     normalize_config(&candidate);
     config=candidate;
     mouse_sensitivity=candidate_mouse;
+    if(current)slot1_options=settings_wire[18]&3U;
     for(unsigned i=0U;i<saved_drives;++i)memcpy(remembered[i],settings_wire+24U+i*GS_NAME,GS_NAME);
 }
 /* Legacy single-sector redo, still used by WOZ, raw floppy and 2MG images. */
@@ -859,6 +862,7 @@ void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_lin
      * configuration below replaces this default, including an explicit On. */
     config=(mt_iigs_config_t){1U,0U,0U,UINT8_C(0x10),0U,0U};
     mouse_sensitivity=100U;
+    slot1_options=0U;
     accel_caps=MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
     if(link!=NULL && link->read32!=NULL) {
         const uint32_t abi=link->read32(link->context,MT_REG_ABI_VERSION);
@@ -987,6 +991,15 @@ int iigs_content_service_configure(const mt_iigs_config_t *candidate)
     return 0;
 }
 const mt_iigs_config_t *iigs_content_service_config(void) { return &config; }
+uint8_t iigs_content_service_slot1(void) { return slot1_options; }
+int iigs_content_service_set_slot1(uint8_t options)
+{
+    if(options>3U)return fail("Invalid slot 1 options");
+    const uint8_t previous=slot1_options;
+    slot1_options=options;
+    if(settings_save()!=0) { slot1_options=previous;return -1; }
+    return 0;
+}
 uint16_t iigs_content_service_mouse_sensitivity(void) { return mouse_sensitivity; }
 int iigs_content_service_set_mouse_sensitivity(uint16_t percent)
 {

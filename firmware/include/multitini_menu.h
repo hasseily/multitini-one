@@ -120,7 +120,8 @@ typedef enum {
     MT_MENU_BROWSER_OVERLAY,
     MT_MENU_BROWSER_DOCUMENTS,
     MT_MENU_BROWSER_REU,
-    MT_MENU_BROWSER_CONFIG
+    MT_MENU_BROWSER_CONFIG,
+    MT_MENU_BROWSER_PRINTOUTS
 } mt_menu_browser_t;
 
 typedef struct {
