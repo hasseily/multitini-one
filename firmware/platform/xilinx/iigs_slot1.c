@@ -17,11 +17,11 @@
 #define PORT_COUNT UINT32_C(0x001fff00)
 #define PAGE_PIXELS (IW_PAGE_WIDTH * IW_PAGE_HEIGHT)
 #define PAGE_ROWS_PER_POLL 24U
-#define FIFO_BYTES_PER_POLL 256U
+#define PRINT_STEPS_PER_POLL 256U
 
 static mt_core_link_t *bus;
 static bool printing, pending, failed;
-static uint32_t last_byte;
+static uint32_t last_activity;
 static unsigned sequence;
 static imagewriter_t printer;
 static uint8_t sheet[2][PAGE_PIXELS];
@@ -35,8 +35,8 @@ static size_t filled;
 static void page_done(void *context,const uint8_t *pixels,uint32_t width,uint32_t height)
 {
     (void)context;(void)width;(void)height;
-    /* Feed one byte at a time and stop on page completion. The renderer
-     * clears the new sheet on return, leaving a complete page for retries. */
+    /* Each input or repeat step can complete only one sheet. Stop stepping
+     * until this sheet is saved, including across failed SD writes. */
     completed=pixels;
     printer.canvas=pixels==sheet[0] ? sheet[1]:sheet[0];
     pending=true;
@@ -173,8 +173,7 @@ void mt_slot1_init(mt_core_link_t *link,uint8_t options)
 }
 static void consume(uint32_t status)
 {
-    const uint8_t byte=(uint8_t)status;
-    imagewriter_feed(&printer,&byte,1U);
+    imagewriter_feed_byte(&printer,(uint8_t)status);
     port_write(PORT_POP);
 }
 const char *mt_slot1_poll(uint32_t now)
@@ -183,14 +182,17 @@ const char *mt_slot1_poll(uint32_t now)
     uint32_t status=port_status();
     const bool overflow=(status&PORT_OVERFLOW)!=0U;
     if(overflow)port_write(PORT_ACK);
-    for(unsigned i=0U;i<FIFO_BYTES_PER_POLL && !pending;++i) {
-        if((status&PORT_READABLE)==0U)break;
-        consume(status);
-        last_byte=now;
-        status=port_status();
+    for(unsigned i=0U;i<PRINT_STEPS_PER_POLL && !pending;++i) {
+        if(!imagewriter_repeat_step(&printer)) {
+            if((status&PORT_READABLE)==0U)break;
+            consume(status);
+            status=port_status();
+        }
+        last_activity=now;
     }
     if(!pending && !(status&PORT_COUNT) && imagewriter_page_dirty(&printer) &&
-       now-last_byte>=5000U && printer.graphics_remaining==0U && printer.esc_state==IW_ESC_NONE)
+       now-last_activity>=5000U && printer.repeat_remaining==0U &&
+       printer.graphics_remaining==0U && printer.esc_state==IW_ESC_NONE)
         imagewriter_flush_page(&printer);
     if(!save_page(false))return "Print failed. Check SD and use Finish page to retry.";
     return overflow ? "Printer overflow. Some SCC bytes were lost.":NULL;
@@ -202,6 +204,11 @@ bool mt_slot1_finish(void)
     if(!save_page(true))return false;
     /* Caller has paused or reset the guest. Bound the drain even on stale hardware. */
     for(unsigned i=0U;i<8192U;++i) {
+        /* Repeats belong to the byte already popped. Drain them even when
+         * the FIFO is empty, without charging them to the hardware limit. */
+        while(imagewriter_repeat_step(&printer)) {
+            if(!save_page(true))return false;
+        }
         const uint32_t status=port_status();
         if((status&PORT_COUNT)==0U) {
             imagewriter_flush_page(&printer);
@@ -218,7 +225,7 @@ const char *mt_slot1_status(void)
 {
     if(failed)return "Retry save";
     if(pending)return "Saving";
-    if(printing && imagewriter_page_dirty(&printer))return "Printing";
+    if(printing && (printer.repeat_remaining || imagewriter_page_dirty(&printer)))return "Printing";
     return last_name;
 }
 

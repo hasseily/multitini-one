@@ -72,6 +72,8 @@ typedef struct {
     uint8_t  params[8];
 
     uint32_t graphics_remaining;   /* pending ESC G/S/g data bytes */
+    uint16_t repeat_remaining;     /* pending ESC R glyphs (0-999) */
+    uint8_t  repeat_char;
 
     iw_page_done_fn page_done;
     void *page_done_ctx;
@@ -89,7 +91,15 @@ int imagewriter_init(imagewriter_t *iw,
  * The canvas is wiped only if it holds no committed content. */
 void imagewriter_reset(imagewriter_t *iw);
 
+/* Synchronous input. A single ESC R payload can complete several pages. */
 void imagewriter_feed(imagewriter_t *iw, const uint8_t *data, uint32_t len);
+
+/* Incremental input for callers that must save a page before continuing.
+ * Each call completes at most one page. After feeding a byte, drain ESC R
+ * with repeat_step before feeding another byte or flushing. It returns 1
+ * for each glyph processed and 0 when there is no work left. */
+void imagewriter_feed_byte(imagewriter_t *iw, uint8_t ch);
+uint8_t imagewriter_repeat_step(imagewriter_t *iw);
 
 /* Emits the current page if anything was printed on it (job end). */
 void imagewriter_flush_page(imagewriter_t *iw);

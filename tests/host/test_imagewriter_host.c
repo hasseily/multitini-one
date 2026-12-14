@@ -53,6 +53,74 @@ static void feed_str(imagewriter_t *iw, const char *s)
     imagewriter_feed(iw, (const uint8_t *)s, (uint32_t)strlen(s));
 }
 
+static void test_wrap(imagewriter_t *iw, unsigned long plain_ink)
+{
+    /* 680 graphics columns = 85 pica cells. The last cell fits exactly. */
+    imagewriter_init(iw, g_canvas, page_done, NULL);
+    feed_str(iw, "\033F0672A");
+    REQUIRE(iw->y == 0 && iw->x == IW_PAGE_WIDTH * IW_XUNITS_PER_PX,
+            "exact fit stays on the line");
+    feed_str(iw, "H");
+    REQUIRE(ink_in_rect(g_canvas, 0, 0, 30, 16) == 0, "no H on the old line");
+    REQUIRE(ink_in_rect(g_canvas, 0, 24, 30, 40) == plain_ink,
+            "wrapped H starts on the next line");
+
+    /* SO is for one line. Use its width for the fit check, then normal
+     * pitch, dot size and advance for the first glyph on the next line. */
+    imagewriter_init(iw, g_canvas, page_done, NULL);
+    feed_str(iw, "\033F0664\016H");
+    REQUIRE(iw->y == 0 && iw->x == IW_PAGE_WIDTH * IW_XUNITS_PER_PX &&
+            ink_in_rect(g_canvas, IW_PAGE_WIDTH - 30, 0, IW_PAGE_WIDTH, 16) > plain_ink,
+            "last double-width cell fits");
+    feed_str(iw, "H");
+    REQUIRE(!iw->doublewide_line && iw->x == iw->char_advance,
+            "SO expires before advancing the wrapped character");
+    REQUIRE(ink_in_rect(g_canvas, 0, 24, 14, 40) == plain_ink &&
+            ink_in_rect(g_canvas, 14, 24, 30, 40) == 0,
+            "wrapped SO glyph uses normal dots and column pitch");
+
+    imagewriter_init(iw, g_canvas, page_done, NULL);
+    g_pages = 0;
+    for (int line = 1; line < 66; ++line) {
+        feed_str(iw, "\n");
+    }
+    feed_str(iw, "\033F0672H");
+    const unsigned long last_cell = ink_in_rect(g_canvas, IW_PAGE_WIDTH - 15, 1560,
+                                               IW_PAGE_WIDTH, 1576);
+    feed_str(iw, "H");
+    REQUIRE(g_pages == 1 && last_cell > 0 && g_last_page_ink == last_cell,
+            "last cell on Letter paper is emitted once");
+    REQUIRE(iw->y == 0 && ink_in_rect(g_canvas, 0, 0, 14, 16) == plain_ink,
+            "first glyph on the new sheet is at the top");
+    REQUIRE(ink_in_rect(g_canvas, 0, 1560, 14, 1576) == 0,
+            "no stale bottom-row ink on the new sheet");
+
+    /* One normal cell remains. SO forces a wrap. The 24-dot feed from
+     * row 24 carries eight dots onto the next 40-dot form. */
+    imagewriter_init(iw, g_canvas, page_done, NULL);
+    g_pages = 0;
+    feed_str(iw, "\033H0040A\n\033F0672\016\033R001H");
+    REQUIRE(g_pages == 1 && iw->y == 8 && iw->x == iw->char_advance &&
+            ink_in_rect(g_canvas, 0, 8, 14, 24) == plain_ink,
+            "single repeated glyph preserves form overshoot and expires SO");
+}
+
+static void test_repeat(imagewriter_t *iw)
+{
+    /* Two cells per line, one line per form. Only the last byte of R006H
+     * triggers printing. The synchronous API must still finish the run. */
+    imagewriter_init(iw, g_canvas, page_done, NULL);
+    g_pages = 0;
+    feed_str(iw, "\033H0024\033L083A\033R000X\033R006");
+    REQUIRE(g_pages == 0 && iw->x == iw->left_margin + iw->char_advance,
+            "zero repeat and incomplete command do not advance");
+    feed_str(iw, "\310"); /* H with bit 7 set */
+    REQUIRE(g_pages == 3 && imagewriter_page_dirty(iw),
+            "one repeat payload completes three forms and starts a fourth");
+    feed_str(iw, "Z\f\f");
+    REQUIRE(g_pages == 4, "trailing text completes the last form exactly once");
+}
+
 int main(void)
 {
     imagewriter_t iw;
@@ -150,6 +218,9 @@ int main(void)
     feed_str(&iw, "\x1bK6");
     REQUIRE(iw.ink_mask == (IW_INK_MAGENTA | IW_INK_CYAN),
             "ESC K6 selects purple");
+
+    test_wrap(&iw, plain_ink);
+    test_repeat(&iw);
 
     if (g_failures != 0) {
         fprintf(stderr, "%d failure(s)\n", g_failures);

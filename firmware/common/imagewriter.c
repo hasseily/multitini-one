@@ -79,6 +79,7 @@ void imagewriter_reset(imagewriter_t *iw)
     iw->ink_mask = IW_INK_BLACK;
     iw->esc_state = IW_ESC_NONE;
     iw->graphics_remaining = 0U;
+    iw->repeat_remaining = 0U;
 }
 
 uint8_t imagewriter_page_dirty(const imagewriter_t *iw)
@@ -167,6 +168,13 @@ static int32_t iw_effective_advance(const imagewriter_t *iw)
 
 static void iw_draw_char(imagewriter_t *iw, uint8_t ch)
 {
+    /* Fit using the current line's width. A feed can change the sheet,
+     * vertical position and one-line double-width setting. */
+    if (iw->x + iw_effective_advance(iw) > IW_X_LIMIT) {
+        iw->x = iw->left_margin;
+        iw_line_feed(iw);
+    }
+
     const uint64_t glyph = ch >= 32U && ch < 128U ? mt_screenshot_font[ch - 32U] : 0U;
     const int32_t adv = iw_effective_advance(iw);
     const int32_t col_pitch = adv / IW_GLYPH_COLS;
@@ -177,11 +185,6 @@ static void iw_draw_char(imagewriter_t *iw, uint8_t ch)
     int32_t y_base = iw->y;
     int32_t row;
     int32_t col;
-
-    if (iw->x + adv > IW_X_LIMIT) {
-        iw->x = iw->left_margin;
-        iw_line_feed(iw);
-    }
 
     if (iw->halfheight != 0U || iw->script != 0U) {
         row_pitch = 1;
@@ -350,14 +353,17 @@ static void iw_exec_params(imagewriter_t *iw)
         }
         break;
     }
-    case 'R': {
-        uint32_t count = iw_param_digits(iw, 3U);
-        uint8_t ch = iw->params[3];
+    case 'R':
+        iw->repeat_remaining = (uint16_t)iw_param_digits(iw, 3U);
+        iw->repeat_char = iw->params[3];
         if (iw->msb_pass == 0U) {
-            ch &= 0x7FU;
+            iw->repeat_char &= 0x7FU;
         }
-        while (count-- > 0U) {
-            iw_draw_char(iw, ch);
+        break;
+    case 0x1F: {    /* US n */
+        uint32_t lines = iw->params[0] & 0x0FU;
+        while (lines-- > 0U) {
+            iw_line_feed(iw);
         }
         break;
     }
@@ -414,7 +420,7 @@ static void iw_exec_params(imagewriter_t *iw)
     }
 }
 
-static void iw_feed_byte(imagewriter_t *iw, uint8_t ch)
+void imagewriter_feed_byte(imagewriter_t *iw, uint8_t ch)
 {
     if (iw->graphics_remaining > 0U) {
         iw->graphics_remaining--;
@@ -523,20 +529,22 @@ static void iw_feed_byte(imagewriter_t *iw, uint8_t ch)
     }
 }
 
+uint8_t imagewriter_repeat_step(imagewriter_t *iw)
+{
+    if (iw->repeat_remaining == 0U) {
+        return 0U;
+    }
+    --iw->repeat_remaining;
+    iw_draw_char(iw, iw->repeat_char);
+    return 1U;
+}
+
 void imagewriter_feed(imagewriter_t *iw, const uint8_t *data, uint32_t len)
 {
-    uint32_t i;
-
-    for (i = 0U; i < len; ++i) {
-        /* US collects its count through the parameter machinery. */
-        if (iw->esc_state == IW_ESC_PARAMS && iw->esc_cmd == 0x1FU) {
-            uint32_t lines = (uint32_t)(data[i] & 0x0FU);
-            iw->esc_state = IW_ESC_NONE;
-            while (lines-- > 0U) {
-                iw_line_feed(iw);
-            }
-            continue;
+    uint32_t i = 0U;
+    while (i < len || iw->repeat_remaining != 0U) {
+        if (!imagewriter_repeat_step(iw)) {
+            imagewriter_feed_byte(iw, data[i++]);
         }
-        iw_feed_byte(iw, data[i]);
     }
 }
