@@ -35,7 +35,7 @@ def generate_iigs() -> str:
     text = replace(text, "module iigs\n", NOTICE + "module iigs\n")
     text = replace(text, "   input              reset,", "   // Runtime auxiliary ROM upload, only while the machine is held in reset.\n" +
                    "   // 0000=CHAR,1000=ADB3,2000=HDD,3000=ADB1; each window is 4KiB.\n" +
-                   rom_inputs(16) + "output cpu_valid,\noutput [9:0] video_x,\noutput [8:0] video_y,\noutput video_pal,\n" +
+                   rom_inputs(16) + "output cpu_valid,\noutput [9:0] video_x,\noutput [8:0] video_y,\noutput video_pal,\noutput [6:0] video_left,\n" +
                    "   input              reset,")
     # Keep the external raw bus cadence visible to the memory adapter. Every
     # internal bus side effect and CPU CE uses the completed cadence instead.
@@ -43,11 +43,14 @@ def generate_iigs() -> str:
     text = replace(text, "  output bus_phi2,", "  output phi2,")
     text = replace(text, "assign bus_phi2 = ph2_en;", "assign phi2 = ph2_en;\nwire bus_phi2 = ph2_en & (~mem_stall | reset);\n" +
                    "assign cpu_valid = cpu_vpa | cpu_vda | hdd_dma;\nassign video_x = H;\nassign video_y = V;\nassign video_pal = C02BVAL[4];")
+    # A C034 commit and the VGC pixel strobe share an edge. The old color
+    # belongs to that pixel, the written color to the following pixel.
+    text = replace(text, "BORDERCOLOR=dout[3:0];", "BORDERCOLOR <= dout[3:0];")
     text = replace(text, "`ifdef VERILATOR\ndpram #(.widthad_a(17),.prefix(\"slow\"),.p(\" e\")) slowram\n`else\nbram #(.widthad_a(17)) slowram\n`endif", "apple_iigs_slowram slowram")
     text = replace(text, "        .wren_a(slowram_we),", "        .wren_a(slowram_we & bus_phi2),")
     text = replace(text, "  wire adb_strobe_mux = adb_read | adb_strobe;", "  wire adb_strobe_mux = (adb_read | adb_strobe) & ~mem_stall;")
     text = replace(text, "`ifdef VERILATOR\n        .ce_a(slowram_ce),\n`else\n        .enable_a(slowram_ce),\n`endif", "        .enable_a(slowram_ce),")
-    text = replace(text, "vgc vgc(\n", "vgc vgc(\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
+    text = replace(text, "vgc vgc(\n", "vgc vgc(\n        .video_left(video_left),\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
     text = replace(text, "  adb adb(\n", "  adb adb(\n          .load_rom_clk(load_rom_clk),\n          .load_rom_we(load_rom_we & ((load_rom_addr[15:12]==4'h1) | (load_rom_addr[15:12]==4'h3))),\n          .load_rom_bank(load_rom_addr[13]),\n          .load_rom_addr(load_rom_addr[11:0]),\n          .load_rom_data(load_rom_data),\n")
     text = replace(text, "    hdd hdd(\n", "    hdd hdd(\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h2)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
     text = smartport_iigs(text)
@@ -652,7 +655,25 @@ def generate_zipgs() -> str:
 
 def generate_vgc() -> str:
     text = upstream("rtl/vgc.v")
-    text = replace(text, "module vgc (\n", NOTICE + "module vgc (\n" + rom_inputs())
+    text = replace(text, "module vgc (\n", NOTICE + "module vgc (\n    output [6:0] video_left,\n" + rom_inputs())
+    # The GS can draw in the border with multiple C034 writes on one line.
+    start = text.index("// Latched border color")
+    end = text.index("// one cycle before", start)
+    text = text[:start] + text[end:]
+    start = text.index("\t// Latch border color")
+    end = text.index("\t// Pre-fetch SCB", start)
+    text = text[:start] + text[end:]
+    text = replace(text, "// Use latched border color for consistent horizontal lines during raster effects\n"
+                   "wire [11:0] BORGB = palette_rgb_r[bordercolor_latched];",
+                   "// Sample the current C034 register at every border pixel.\n"
+                   "wire [11:0] BORGB = palette_rgb_r[BORDERCOLOR];")
+    # Prepare both renderers before their visible windows. Legacy video
+    # does not drive the floating bus in the SHR palette fetch interval.
+    text = replace(text, "assign video_addr = SHRG ? video_addr_shrg : video_addr_ii;",
+                   "// Keep SCB/palette valid even if SHR is enabled after the previous line.\n"
+                   "// The first legacy column is addressed at BLE-4, after these reads.\n"
+                   "wire shr_prefetch = H >= HTOTAL-3 || H < BLE-4;\n"
+                   "assign video_addr = (SHRG || shr_prefetch) ? video_addr_shrg : video_addr_ii;")
     # Vivado 2025.2 loses the drivers of these forward-referenced net
     # declaration assignments, then removes the legacy graphics pipeline.
     # Declare them before any use and retain the original continuous logic.
@@ -710,7 +731,8 @@ end
                    "// Registered color decode and standard hires both start at BLE+5.\n"
                    "// Lores uses a palette index directly and starts at BLE.\n"
                    "wire [9:0] gfx_lb = lores_mode ? BLE : (dhires_mode && DHRG_MONO ? BLE-10'd1 : BLE+10'd5);\n"
-                   "wire [9:0] gfx_rb = lores_mode ? BRE-10'd1 : (dhires_mode && DHRG_MONO ? BRE-10'd2 : BRE+10'd4);")
+                   "wire [9:0] gfx_rb = lores_mode ? BRE-10'd1 : (dhires_mode && DHRG_MONO ? BRE-10'd2 : BRE+10'd4);\n"
+                   "assign video_left = SHRG ? BL[6:0] : GR ? gfx_lb[6:0] : BLE[6:0];")
     text = replace(text, "assign lores_mode = (line_type_w == LORES40_LINE) | (line_type_w == LORES80_LINE);",
                    "assign lores80_mode = line_type_w == LORES80_LINE;\n"
                    "assign lores_mode = (line_type_w == LORES40_LINE) | lores80_mode;\n\n"
@@ -731,6 +753,20 @@ end
                    "graphics_color <= lores_color(video_data, window_y_w[2], lores80_mode && aux[16]);", 2)
     text = replace(text, "wire use_aux_bank = (text80_mode | dhires_mode)",
                    "wire use_aux_bank = (text80_mode | lores80_mode | dhires_mode)")
+    # The legacy character sequencer must keep the Mega II 14/7-dot phase
+    # even when SHR owns the video RAM port. On a live switch its next reload
+    # then fetches the correct column, not one counted from the SHR origin.
+    start = text.index("assign ldps_load = (SHRG)")
+    end = text.index("((H >= (BLE-4)", start)
+    text = text[:start] + "assign ldps_load = " + text[end:]
+    start = text.index("\tif ((SHRG && H<BL)")
+    end = text.index("\t\t\tif (H == BLE-4)", start)
+    text = text[:start] + ("\t// Maintain legacy column timing even while SHR is displayed.\n"
+                           "\tif (H < BLE)\n\tbegin\n\t\tbegin : legacy_preload\n") + text[end:]
+    start = text.index("// Mode-dependent border generation")
+    end = text.index("if ((!SHRG && GR", start)
+    text = text[:start] + ("// NEWVIDEO selects the current pixel. Legacy ends at row 192,\n"
+                           "// so disabling SHR exposes the border on rows 192..199 too.\n") + text[end:]
     return normalize(text)
 
 def generate_adb() -> str:

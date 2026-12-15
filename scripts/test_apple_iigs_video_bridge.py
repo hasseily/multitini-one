@@ -54,6 +54,7 @@ def main():
         'source_sha256':before,'checks':['NTSC and PAL native four-enable cadence',
         '724 image pixels plus44 zero stride samples in every496-row frame',
         'complete frame publication only after all95232 DDR words',
+        'distinct native and filtered row pairs, pure and late-switch frames',
         'every359104 real image pixel observed at reader scanout',
         'bounded four-slot DDR ring and display ownership','modeled AXI backpressure',
         'pause and stopped pixel-clock drain/restart','source reset abort/drain/recovery']},indent=2)+'\n',encoding='utf-8')

@@ -24,6 +24,7 @@ module tb_apple_iigs_boot;
     reg media_write_data_ready=0;
     wire media_state_mounted,media_state_dirty,media_state_eject_pending;
     wire [31:0] core_id;wire ready,load_error,rom_loaded;
+    wire [16:0] video_native;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
@@ -86,6 +87,8 @@ module tb_apple_iigs_boot;
     integer irq_dispatch_fetches=0,rti_opcode_fetches=0;
     localparam integer FRAME_WIDTH=724,FRAME_HEIGHT=248,FRAME_PIXELS=FRAME_WIDTH*FRAME_HEIGHT;
     reg [23:0] frame_rgb[0:2*FRAME_PIXELS-1];
+    reg [11:0] frame_raw[0:2*FRAME_PIXELS-1];
+    reg seen_shr,seen_legacy,frame_last_mixed;
     reg frame_collecting=0,frame_bad=0,frame_pal=0,frame_write_bank=0,frame_last_bank=0;
     integer frame_pixels=0,complete_frames=0,frame_last_tick=0;
     // Match the production display crop, retaining native 8-bit RGB and
@@ -94,6 +97,7 @@ module tb_apple_iigs_boot;
         integer row;
         if(video_x==0 && video_y==(video_pal ? 9'd232:9'd494))begin
             frame_collecting=1;frame_bad=0;frame_pal=video_pal;frame_pixels=0;
+            seen_shr=0;seen_legacy=0;
         end else if(frame_collecting)begin
             if(video_pal!=frame_pal)frame_bad=1;
             if(video_x>=2 && video_x<726 &&
@@ -101,11 +105,20 @@ module tb_apple_iigs_boot;
                             (video_y>=494 || (video_y>=250 && video_y<480))))begin
                 row=frame_pal ? int'(video_y)-232 : video_y>=494 ? int'(video_y)-494:int'(video_y)-232;
                 if(row!=frame_pixels/FRAME_WIDTH || int'(video_x)!=2+frame_pixels%FRAME_WIDTH)frame_bad=1;
-                else frame_rgb[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]={video_r,video_g,video_b};
+                else begin
+                    frame_rgb[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]={video_r,video_g,video_b};
+                    frame_raw[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]=
+                        {video_native[15:12],video_native[10:7],video_native[4:1]};
+                    if(video_x>=44 && video_x<684 && video_y>=256 && video_y<456)begin
+                        if(video_native[16])seen_shr=1;
+                        else seen_legacy=1;
+                    end
+                end
                 frame_pixels=frame_pixels+1;
                 if(row==FRAME_HEIGHT-1 && video_x==725)begin
                     if(!frame_bad && frame_pixels==FRAME_PIXELS)begin
                         frame_last_bank=frame_write_bank;frame_write_bank=!frame_write_bank;
+                        frame_last_mixed=seen_shr && seen_legacy;
                         complete_frames=complete_frames+1;frame_last_tick=ticks;
                     end
                     frame_collecting=0;
@@ -128,12 +141,15 @@ module tb_apple_iigs_boot;
     task save_rgb_frame(input string path);
         integer fd;
         reg [23:0] rgb;
+        reg [11:0] raw;
         begin
             if(complete_frames!=0)begin
                 fd=$fopen(path,"wb");if(!fd)$fatal(1,"Cannot save RGB frame %s",path);
                 $fwrite(fd,"P6\n724 248\n255\n");
                 for(integer i=0;i<FRAME_PIXELS;i=i+1)begin
                     rgb=frame_rgb[(frame_last_bank ? FRAME_PIXELS:0)+i];
+                    raw=frame_raw[(frame_last_bank ? FRAME_PIXELS:0)+i];
+                    if(!frame_last_mixed)rgb={{2{raw[11:8]}},{2{raw[7:4]}},{2{raw[3:0]}}};
                     $fwrite(fd,"%c%c%c",rgb[23:16],rgb[15:8],rgb[7:0]);
                 end
                 $fclose(fd);

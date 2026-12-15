@@ -116,6 +116,7 @@ output cpu_valid,
 output [9:0] video_x,
 output [8:0] video_y,
 output video_pal,
+output [6:0] video_left,
    input              reset,
    input              cold_reset,  // 1 = cold/power-on reset (CYAREG bit 6 = 1), 0 = warm reset
 
@@ -1155,7 +1156,7 @@ output video_pal,
               prtc_addr <= ~addr[0];
               prtc_din <= io_write_data;
               if (~addr[0])
-                BORDERCOLOR=io_write_data[3:0];
+                BORDERCOLOR <= io_write_data[3:0];
             end
             12'h035: begin
 `ifdef DEBUG_IO
@@ -2034,6 +2035,7 @@ end
 
 
 vgc vgc(
+        .video_left(video_left),
         .load_rom_clk(load_rom_clk),
         .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),
         .load_rom_addr(load_rom_addr[11:0]),

@@ -158,10 +158,12 @@ on a CPU warm reset.
 
 HP3 holds the canonical 724x496 source ring at `0x23000000`. The adapter
 preserves the 640x200 SHR image with 42 pixels of native border on each side
-and 24 source lines above and below, then duplicates each row. The legacy
-560x192 display retains its existing position within that image. Border RGB
-comes from the VGC, including its line-latched guest border color. Capture
-uses the 24 lines immediately preceding SHR in each standard: NTSC wraps
+and 24 source lines above and below. Pure legacy frames keep the sharp
+560x192 image. The VGC samples the current `$C034` color on each border
+pixel. Each DDR row pair holds the native and mixed-mode renderings.
+The reader displays one version twice according to the
+[completed frame's mode](APPLE_IIGS_LEGACY_VIDEO.md).
+Capture uses the 24 lines immediately preceding SHR in each standard. NTSC wraps
 from 511 to 250, while PAL uses 232 through 255. Guest video timing is unchanged.
 The 724-pixel rows use a 1536-byte DDR stride; the 44 padding pixels are never
 displayed. Auto uses 2x at 1920x1080 and 1680x1050, and 1x at the other modes,

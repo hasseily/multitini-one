@@ -8,6 +8,7 @@ module multitini_apple_iigs_video_bridge (
     input wire source_clk,source_resetn,source_ready,source_ready_control,
     input wire source_valid,source_pal,
     input wire [7:0] source_r,source_g,source_b,
+    input wire [16:0] source_native,
     input wire [9:0] source_x,
     input wire [8:0] source_y,
     input wire control_clk,control_resetn,
@@ -40,10 +41,23 @@ module multitini_apple_iigs_video_bridge (
     wire [15:0] normalized_rgb;
     wire normalized_start;
     wire [31:0] malformed_frames;
+    // Count only the active raster. A C029 access confined to blanking
+    // cannot turn a pure legacy frame into a filtered one.
+    reg seen_shr,seen_legacy;
+    always @(posedge source_clk)begin
+        if(!source_resetn || !source_ready || normalized_start)begin
+            seen_shr<=0;seen_legacy<=0;
+        end else if(source_valid && source_x>=44 && source_x<684 &&
+                    source_y>=256 && source_y<456)begin
+            if(source_native[16])seen_shr<=1;
+            else seen_legacy<=1;
+        end
+    end
+    wire [3:0] mixed_slots;
     multitini_apple_iigs_video_normalizer normalizer(
         .clk(source_clk),.resetn(source_resetn),.ready(source_ready),
         .pixel_ce(source_valid),.pal(source_pal),.pixel_x(source_x),.pixel_y(source_y),
-        .red(source_r),.green(source_g),.blue(source_b),
+        .red(source_r),.green(source_g),.blue(source_b),.native565(source_native[15:0]),
         .scan_x(normalized_x),.scan_y(normalized_y),.rgb565(normalized_rgb),
         .frame_start(normalized_start),.malformed_frames(malformed_frames));
     wire [31:0] producer;
@@ -81,7 +95,8 @@ module multitini_apple_iigs_video_bridge (
     assign display_quiescent=!enabled && capture_quiet && reader_quiet;
     multitini_video_capture #(.WIDTH(724),.HEIGHT(496),.VIEW_X(0),.VIEW_Y(0),
         .SCALE_NUM(1),.SCALE_DEN(1),.BASE(32'h23000000),.SHARED_PIXEL_RESET(1'b1),
-        .ABORT_INCOMPLETE_ON_VBLANK(1'b1)) capture_i(
+        .ABORT_INCOMPLETE_ON_VBLANK(1'b1),.ROW_VARIANTS(1'b1)) capture_i(
+        .source_alt(seen_shr && seen_legacy),.slot_alt(mixed_slots),
         .display_view_x(12'd0),.display_view_y(12'd0),.display_view_width(12'd724),.display_view_height(12'd496),
         .display_scale_num(4'd1),.display_scale_den(4'd1),
         .clk(control_clk),.resetn(control_resetn),.enable(enabled),.consumer(consumer),
@@ -94,7 +109,8 @@ module multitini_apple_iigs_video_bridge (
         .bresp(bresp),.bvalid(bvalid),.bready(bready));
     multitini_video_frame_reader #(.DYNAMIC_DISPLAY(1'b1),.WIDTH(724),.HEIGHT(496),
         .VIEW_X(236),.VIEW_Y(44),.SCALE_NUM(2),.SCALE_DEN(1),.BASE(32'h23000000),
-        .SHARED_PIXEL_RESET(1'b1),.SHARED_PIXEL_LIVENESS(1'b1)) reader_i(
+        .SHARED_PIXEL_RESET(1'b1),.SHARED_PIXEL_LIVENESS(1'b1),.ROW_VARIANTS(1'b1)) reader_i(
+        .source_alt(mixed_slots[next_value[1:0]]),
         .display_view_x(display_view_x),.display_view_y(display_view_y),
         .display_view_width(display_view_width),.display_view_height(display_view_height),
         .display_scale_num(display_scale_num),.display_scale_den(display_scale_den),

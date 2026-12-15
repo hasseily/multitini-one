@@ -5,12 +5,13 @@ module tb_apple_iigs_vgc_irq;
     bit [1:0] irq_events;
     logic [15:0] address;
     logic [7:0] cpu_data, dma_data, read_data, expected = 0;
-    integer edges = 0, collisions = 0, dma_reads = 0;
+    integer edges = 0, collisions = 0, dma_reads = 0, irq_edges;
 
     // Drive the transaction and IRQ sources. Exercise the production VGCINT
     // flop, address decodes, read mux and CPU/HDD write bus for every check.
     iigs #(.EXTERNAL_CPU(1), .SPLIT_READ(1), .MAX_ACCEL_SPEED(7), .SPLIT_TRACK_LENGTH(1)) dut (
-        .CLK_14M(clk), .CPU_CLK(clk), .reset(reset), .cold_reset(reset)
+        .CLK_14M(clk), .CPU_CLK(clk), .reset(reset), .cold_reset(reset),
+        .clk_vid(clk), .ce_pix(1'b1)
     );
     initial begin
         force dut.IO = io_select;
@@ -124,7 +125,26 @@ module tb_apple_iigs_vgc_irq;
         end
         if (edges != 409601 || collisions != 12288 || dma_reads != 20480)
             $fatal(1, "Incomplete VGC coverage %0d edges %0d collisions %0d DMA reads", edges, collisions, dma_reads);
-        $display("PASS: VGC IRQ %0d native edges, %0d simultaneous events and %0d DMA reads", edges, collisions, dma_reads);
+        irq_edges = edges;
+        // Reproduce the menu's last legacy rows. Every third slow cycle
+        // commits a new color. The edge doing the write shows the old one.
+        force dut.V = 9'd450;
+        for (int i=0;i<912 && dut.H!=0;i++) tick(0,0,0,0,0,1,0,0,0,0);
+        if (dut.H!==0) $fatal(1,"No horizontal wrap before border test");
+        tick(16'hc029,1,1,0,0,0,8'h41,0,0,0);
+        tick(16'hc034,1,1,0,0,0,8'h02,0,0,0);
+        for (int i=0;i<21;i++) begin
+            tick(16'hc034,1,1,0,0,0,i[0] ? 8'h02 : 8'h01,0,0,0);
+            if ({dut.R,dut.G,dut.B} !== (i[0] ? 24'hdd0033 : 24'h000099))
+                $fatal(1,"C034 changed the committing pixel %0d",i);
+            for (int h=1;h<42;h++) begin
+                tick(16'hc034,1,0,0,0,0,8'h04,0,0,0);
+                if ({dut.R,dut.G,dut.B} !== (i[0] ? 24'h000099 : 24'hdd0033))
+                    $fatal(1,"C034 pixel mismatch %0d + %0d",i,h);
+            end
+        end
+        if (dut.H!==884) $fatal(1,"Expected 2 setup pixels and 21 three-cycle writes on one row");
+        $display("PASS: VGC IRQ %0d native edges, %0d simultaneous events and %0d DMA reads, 21 C034 transitions", irq_edges, collisions, dma_reads);
         $finish;
     end
 endmodule

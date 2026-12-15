@@ -39,9 +39,10 @@ module multitini_apple_iigs_adapter #(
     output wire media_state_mounted,media_state_dirty,media_state_eject_pending,
     output wire [31:0] core_id,output wire ready,load_error,rom_loaded,
     output wire [7:0] video_r,video_g,video_b,
+    output wire [16:0] video_native,
     output wire video_de,video_hsync,video_vsync,
-    output reg video_valid,output reg [9:0] video_x,
-    output reg [8:0] video_y,output wire video_pal,
+    output wire video_valid,output wire [9:0] video_x,
+    output wire [8:0] video_y,output wire video_pal,
     output reg signed [23:0] audio_l,audio_r,output reg audio_valid
 );
     // Seven primary cycles per native peripheral edge. Four of those edges
@@ -459,12 +460,28 @@ module multitini_apple_iigs_adapter #(
         reset_count==0 && !core_reset_request && !native_reset_q;
     wire [9:0] raw_x;
     wire [8:0] raw_y;
-    wire hb,vb;
-    assign video_de=!hb && !vb;
+    wire hb,vb,hs,vs,raw_pal;
+    wire [6:0] raw_left;
+    wire [7:0] raw_r,raw_g,raw_b;
+    // The VGC registers RGB on pixel_ce. Carry the same pixel's coordinates
+    // and mode through that edge even if the guest commits C029 there.
+    reg sample_valid,sample_pal;
+    reg [9:0] sample_x;
+    reg [8:0] sample_y;
+    reg [6:0] sample_left;
     always @(posedge core_clk)begin
-        if(reset)begin video_valid<=0;video_x<=0;video_y<=0;end
-        else begin video_valid<=pixel_ce; if(pixel_ce)begin video_x<=raw_x;video_y<=raw_y;end end
+        sample_valid<=pixel_ce && !reset;
+        if(pixel_ce)begin
+            sample_x<=raw_x;sample_y<=raw_y;sample_pal<=raw_pal;sample_left<=raw_left;
+        end
     end
+    multitini_apple_iigs_crt crt(
+        .clk(core_clk),.reset(reset),.valid(sample_valid),.x(sample_x),.y(sample_y),
+        .left(sample_left),.pal(sample_pal),.de(!hb && !vb),.hs(hs),.vs(vs),
+        .rgb({raw_r[7:4],raw_g[7:4],raw_b[7:4]}),
+        .out_valid(video_valid),.out_x(video_x),.out_y(video_y),.out_pal(video_pal),
+        .out_de(video_de),.out_hs(video_hsync),.out_vs(video_vsync),
+        .out_rgb({video_r,video_g,video_b}),.out_native(video_native));
     wire [15:0] chip_audio_l,chip_audio_r;
     reg [31:0] audio_phase;
     always @(posedge core_clk)begin
@@ -789,10 +806,10 @@ module multitini_apple_iigs_adapter #(
         .cpu_memory_cycle(cpu_memory_cycle),.cpu_logical_addr(cpu_logical_addr),.cpu_vector_n(cpu_vector_n),
         .native_read_data(native_read_data),.native_return_toggle(native_return_toggle),
         .load_rom_clk(core_clk),.load_rom_we(aux_write),.load_rom_addr(aux_addr),.load_rom_data(aux_data),
-        .cpu_valid(cpu_valid),.video_x(raw_x),.video_y(raw_y),.video_pal(video_pal),
+        .cpu_valid(cpu_valid),.video_x(raw_x),.video_y(raw_y),.video_pal(raw_pal),.video_left(raw_left),
         .reset(machine_reset),.cold_reset(native_cold_q),.CLK_28M(clk28),.CLK_14M(clk14),
         .clk_vid(core_clk),.ce_pix(pixel_ce),.timestamp(timestamp),
-        .R(video_r),.G(video_g),.B(video_b),.HBlank(hb),.VBlank(vb),.HS(video_hsync),.VS(video_vsync),
+        .R(raw_r),.G(raw_g),.B(raw_b),.HBlank(hb),.VBlank(vb),.HS(hs),.VS(vs),
         .AUDIO_L(chip_audio_l),.AUDIO_R(chip_audio_r),.phi2(phi2),.phi0(),.clk_7M(),
         .top_addr(bus_addr),.rom_bankaddr(rom_bank),.top_dout(bus_write_data),.top_din(native_memory_data),
         .we(bus_write),.fastram_ce(fast_ce),.rom_ce(rom_ce),.rom_select(!config_bytes[0]),

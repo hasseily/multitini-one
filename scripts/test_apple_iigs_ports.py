@@ -23,6 +23,7 @@ def machine_sources() -> list[Path]:
     result = production_cpu_sources()
     result += sorted(path for path in PORTS.glob("*.sv") if path not in result)
     result.append(DOC_IRQ)
+    result.append(PORTS.parent/"multitini_apple_iigs_crt.sv")
     result += [UPSTREAM/"rtl"/relative for relative in ("syncram.v",
         "paddle_timer.v","video_timing.v")]
     return result

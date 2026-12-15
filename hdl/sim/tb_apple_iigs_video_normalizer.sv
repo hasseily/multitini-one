@@ -19,6 +19,7 @@ module tb_apple_iigs_video_normalizer;
     multitini_apple_iigs_video_normalizer dut(
         .clk(clk),.resetn(resetn),.ready(ready),.pal(pal),
         .pixel_ce(pixel_ce),.pixel_x(x),.pixel_y(y),
+        .native565({r[7:3],g[7:2],b[7:3]}),
         .red(r),.green(g),.blue(b),.scan_x(out_x),.scan_y(out_y),.rgb565(rgb),
         .frame_start(start_frame),.malformed_frames(malformed));
 

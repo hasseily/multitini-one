@@ -2,8 +2,8 @@
 `timescale 1ns/1ps
 // Real VGC, real one-pixel synchronous video RAM latency, and the production
 // adapter/normalizer publication timing. Distinct palette entries expose a
-// lost/duplicated edge pixel. Native C034/BORDERCOLOR palette values change by
-// raw scanline, exposing cropped borders, wrong PAL rows and RGB blanking.
+// lost/duplicated edge pixel. Native C034/BORDERCOLOR values change within
+// each scanline, exposing cropped borders, wrong PAL rows and RGB blanking.
 module tb_apple_iigs_shr_edges;
     reg clk=0;always #5 clk=~clk;
     reg [1:0] phase=0;
@@ -68,7 +68,8 @@ module tb_apple_iigs_shr_edges;
     function automatic integer raw_row(input integer row);
         raw_row=pal ? row+232 : (row<18 ? row+494 : row+232);
     endfunction
-    always @(negedge clk)if(ce && h==0)bordercolor=border_index(int'(v));
+    // Three slow cycles per C034 write, as in the Xmas menu raster.
+    always @(negedge clk)if(ce)bordercolor=border_index(int'(v)+int'(h)/42);
     function automatic [7:0] pixel_byte(input integer row,index);
         pixel_byte=8'((index*29+row*13+8'h37)^((index>>3)*7));
     endfunction
@@ -100,9 +101,20 @@ module tb_apple_iigs_shr_edges;
         valid<=ce;
         if(ce)begin published_h<=h;published_v<=v;end
     end
+    wire corrected_valid,corrected_pal;
+    wire [9:0] corrected_h;
+    wire [8:0] corrected_v;
+    wire [23:0] corrected_rgb;
+    wire [16:0] native_rgb;
+    multitini_apple_iigs_crt crt(.clk(clk),.reset(!ready),.valid(valid),.pal(pal),
+        .x(published_h),.y(published_v),.left(7'd44),.de(!hblank && !vblank),.hs(1'b0),.vs(1'b0),
+        .rgb({r[7:4],g[7:4],b[7:4]}),.out_valid(corrected_valid),.out_pal(corrected_pal),
+        .out_x(corrected_h),.out_y(corrected_v),.out_rgb(corrected_rgb),
+        .out_de(),.out_hs(),.out_vs(),.out_native(native_rgb));
     multitini_apple_iigs_video_normalizer normalizer(.clk(clk),.resetn(ready),.ready(ready),
-        .pal(pal),
-        .pixel_ce(valid),.pixel_x(published_h),.pixel_y(published_v),.red(r),.green(g),.blue(b),
+        .pal(corrected_pal),.pixel_ce(corrected_valid),.pixel_x(corrected_h),.pixel_y(corrected_v),
+        .native565(native_rgb[15:0]),
+        .red(corrected_rgb[23:16]),.green(corrected_rgb[15:8]),.blue(corrected_rgb[7:0]),
         .scan_x(x),.scan_y(y),.rgb565(rgb),.frame_start(),.malformed_frames(malformed));
     always @(negedge clk)if(ready && x<768 && y<496)begin:check
         integer px,row,index,last,n;
@@ -115,7 +127,7 @@ module tb_apple_iigs_shr_edges;
         if(x>=724)begin
             padding_pixels=padding_pixels+1;
         end else if(x<42 || x>=682 || y<48 || y>=448)begin
-            expected=border_rgb(raw_row(int'(y)/2));
+            expected=border_rgb(raw_row(int'(y)/2)+(int'(x)+2)/42);
             if(y<48)top_pixels=top_pixels+1;
             else if(y>=448)bottom_pixels=bottom_pixels+1;
             else if(x<42)left_pixels=left_pixels+1;

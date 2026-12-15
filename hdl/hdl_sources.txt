@@ -233,6 +233,7 @@ core/apple_iigs/ports/vgc.sv
 core/apple_iigs/ports/iigs.sv
 core/apple_iigs/multitini_apple_iigs_loader.sv
 core/apple_iigs/multitini_apple_iigs_cache.sv
+core/apple_iigs/multitini_apple_iigs_crt.sv
 core/apple_iigs/multitini_apple_iigs_adapter.sv
 board/multitini_apple_iigs_video_normalizer.sv
 board/multitini_apple_iigs_video_bridge.sv

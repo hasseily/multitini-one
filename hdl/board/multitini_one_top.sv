@@ -1970,6 +1970,7 @@ module multitini_one_top #(
             wire [9:0] gs_video_x;
             wire [8:0] gs_video_y;
             wire gs_video_pal;
+            wire [16:0] gs_video_native;
             assign c64_rom_loaded={2'd0,gs_rom_loaded};
             assign c64_prg_loaded=0,c64_cart_loaded=0,c64_cart_hardware_type=0,c64_prg_run_busy=0;
             assign gbc_cart_size=0,gbc_cart_loaded=0;
@@ -2032,6 +2033,7 @@ module multitini_one_top #(
                 .video_b(c64_video_b), .video_de(c64_video_de),
                 .video_hsync(c64_video_hsync),
                 .video_vsync(c64_video_vsync),
+                .video_native(gs_video_native),
                 .video_x(gs_video_x),.video_y(gs_video_y),.video_pal(gs_video_pal),.video_valid(c64_video_valid), .audio_l(c64_audio_l),
                 .audio_r(c64_audio_r), .audio_valid(c64_audio_valid)
             );
@@ -2040,6 +2042,7 @@ module multitini_one_top #(
                 .source_clk(c64_clk),.source_resetn(c64_aresetn),.source_ready(c64_ready),
                 .source_ready_control(c64_ready_control),
                 .source_r(c64_video_r),.source_g(c64_video_g),.source_b(c64_video_b),
+                .source_native(gs_video_native),
                 .source_valid(c64_video_valid),.source_x(gs_video_x),.source_y(gs_video_y),.source_pal(gs_video_pal),
                 .control_clk(control_clk),.control_resetn(control_aresetn),
                 .pixel_clk(video_clk),.pixel_resetn(video_aresetn),.shared_pixel_resetn(video_control_resetn),

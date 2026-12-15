@@ -54,7 +54,12 @@ module tb_apple_iigs_video_bridge;
     end
     cdc_bit_sync source_ready_sync(.clk(control_clk),.resetn(resetn),
         .din(source_ready_launch),.dout(source_ready_control));
+    // Even submissions are pure, odd submissions switch only on the
+    // last active line. The opposite mode in blanking must be ignored.
+    wire test_shr=sy>=256 && sy<456 ? pal ^ (sy==455 && sx>=600 && dut.producer[0]) : !pal;
+    wire [15:0] native_rgb=~{source_r[7:3],source_g[7:2],source_b[7:3]};
     multitini_apple_iigs_video_bridge dut(
+        .source_native({test_shr,native_rgb}),
         .source_clk(source_clk),.source_resetn(resetn),.source_ready(source_ready),
         .source_ready_control(source_ready_control),.source_pal(pal),
         .source_valid(source_valid),.source_x(10'(sx)),.source_y(9'(sy)),
@@ -91,6 +96,7 @@ module tb_apple_iigs_video_bridge;
         ticks<=ticks+1;
         if(dut.producer!=previous_producer)begin
             slot=2'(dut.producer-1);
+            if(dut.mixed_slots[slot]!==slot[0])$fatal(1,"Wrong variant in slot %0d",slot);
             if(dut.producer!=previous_producer+1 || slot_words[slot]!=95232)
                 $fatal(1,"Published incomplete/padded frame producer%0d words%0d",dut.producer,slot_words[slot]);
             previous_producer=dut.producer;published_frames=published_frames+1;
@@ -107,7 +113,7 @@ module tb_apple_iigs_video_bridge;
             if(wstrb!=255 || wlast!=(write_beat==15))$fatal(1,"Malformed source write");
             for(lane=0;lane<4;lane=lane+1)begin
                 index=((write_word+write_beat)%131072)*4+lane;x=index%768;y=index/768;
-                if(y>=496 || wdata[lane*16+:16] !== (x<724 ? pattern(x,y) : 16'd0))
+                if(y>=496 || wdata[lane*16+:16] !== (x<724 ? (y[0] ? pattern(x,y) : ~pattern(x,y)) : 16'd0))
                     $fatal(1,"Source DDR pixel/padding mismatch %0d,%0d got%h",x,y,wdata[lane*16+:16]);
                 if(x>=724)padding=padding+1;
             end
@@ -130,7 +136,7 @@ module tb_apple_iigs_video_bridge;
     end
     always @(negedge pixel_clk)if(machine_active && dut.pixel_use && !display_pause)begin
         if(scan_x<32 || scan_x>=756 || scan_y<8 || scan_y>=504 ||
-           machine_rgb565!==pattern(scan_x-32,scan_y-8))
+           machine_rgb565!==(dut.reader_i.value_pixel[0] ? pattern(scan_x-32,scan_y-8) : ~pattern(scan_x-32,scan_y-8)))
             $fatal(1,"Display pixel mismatch %0d,%0d got%h",scan_x,scan_y,machine_rgb565);
         index=(scan_y-8)*724+scan_x-32;
         if(!seen[index])begin seen[index]=1;unique_checked=unique_checked+1;end
@@ -157,7 +163,7 @@ module tb_apple_iigs_video_bridge;
         if(machine_active || reads || shared_pixel_running || dut.active_valid)
             $fatal(1,"Reader started while output was reset");
         @(negedge pixel_clk);pixel_resetn=1;
-        wait(dut.producer>=2 && unique_checked==359104);
+        wait(dut.producer>=3 && unique_checked==359104 && dut.reader_i.value_pixel>=2);
         if(capture_errors || read_errors || underruns)$fatal(1,"Errors during healthy source scanout");
         $display("PASS IIgs DDR complete frame PAL%0d: all359104 image pixels, every44-pixel row padding, full496rows, bounded four-slot storage and scanout",pal);
         wait(wvalid);@(negedge control_clk);stall=1;display_pause=1;

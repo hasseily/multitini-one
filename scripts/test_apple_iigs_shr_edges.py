@@ -23,7 +23,8 @@ def main():
     top='tb_apple_iigs_shr_edges';obj=build/'obj'
     paths=['hdl/sim/'+top+'.sv','hdl/board/multitini_apple_iigs_video_normalizer.sv',
            'hdl/core/apple_iigs/ports/vgc.sv','hdl/core/apple_iigs/ports/runtime_rom.sv',
-           'third_party/apple-iigs/upstream/rtl/video_timing.v']
+           'third_party/apple-iigs/upstream/rtl/video_timing.v',
+           'hdl/core/apple_iigs/multitini_apple_iigs_crt.sv']
     if args.vgc_source:paths[2]=str(args.vgc_source.resolve())
     captured=paths+['third_party/apple-iigs/upstream/rtl/dhr_lut.vh','scripts/port_apple_iigs_core.py',
                     'scripts/test_apple_iigs_shr_edges.py']
@@ -53,7 +54,7 @@ def main():
     (build/'validation.json').write_text(json.dumps({'passed':True,'source_sha256':before,
         'frames':6,'pixels':2285568,'real_pixels':2154624,'active_pixels':1536000,
         'stride_padding_pixels':130944,'checks':['NTSC/PAL320/640/fill','all640imagecolumns',
-        'distinct palette ramp','nativeC034/BORDERCOLOR palette all4bands with perrawline changes',
+        'distinct palette ramp','native C034 in all four bands, changed every 42 raw pixels',
         '42pixels eachside,24source lines top/bottom','NTSC494wrap/PAL232 consecutive topborder',
         'RGB border retained during nativeblanking','44zero stridepadding samples eachrow',
         'native912pixels and262/312lines unchanged','one-pixel synchronous video RAM',

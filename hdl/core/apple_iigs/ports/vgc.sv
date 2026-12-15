@@ -22,6 +22,7 @@
 /* verilator lint_off TIMESCALEMOD */
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
 module vgc (
+    output [6:0] video_left,
 input load_rom_clk,
 input load_rom_we,
 input [11:0] load_rom_addr,
@@ -87,7 +88,10 @@ localparam BRE = BLE + 10'd560;       // IIe active end    (= 644)
 localparam BL  = BLE - 10'd40;        // SHRG active start (= 44)
 localparam BR  = BL + 10'd640;        // SHRG active end   (= 684)
 
-assign video_addr = SHRG ? video_addr_shrg : video_addr_ii;
+// Keep SCB/palette valid even if SHR is enabled after the previous line.
+// The first legacy column is addressed at BLE-4, after these reads.
+wire shr_prefetch = H >= HTOTAL-3 || H < BLE-4;
+assign video_addr = (SHRG || shr_prefetch) ? video_addr_shrg : video_addr_ii;
 // NEWVIDEO[6] controls CPU memory mapping for Double Hi-Res, but per the IIgs Hardware Reference,
 // when NEWVIDEO[7]=1 (SHR mode), bit 6 is overridden and VGC always uses linear addressing.
 // The video buffer is $E1/2000-$9CFF with SCBs at $9D00 and palettes at $9E00.
@@ -198,8 +202,6 @@ wire [3:0] first_pix_r = scb[7] ? r_shrg[first_pix_idx_640] : r_shrg[first_pix_i
 wire [3:0] first_pix_g = scb[7] ? g_shrg[first_pix_idx_640] : g_shrg[first_pix_idx_320];
 wire [3:0] first_pix_b = scb[7] ? b_shrg[first_pix_idx_640] : b_shrg[first_pix_idx_320];
 
-// Latched border color - sampled at start of each scanline for consistent raster effects
-reg [3:0] bordercolor_latched;
 // one cycle before the end of the left border, pull down the scp
 reg [7:0] scb;
 reg [1:0] h_counter;
@@ -208,10 +210,6 @@ reg [3:0] pal_counter;
 always @(posedge clk_vid) if(ce_pix)
 begin
 //$display("video_data = %x video_addr = %x video_addr_shrg %x video_addr_ii %x  H %x V %x NEWVIDEO[6] %x NEWVIDEO[7]",video_data,video_addr,video_addr_shrg,video_addr_ii,H,V,NEWVIDEO[6],NEWVIDEO[7]);
-	// Latch border color at start of each scanline for consistent raster effects
-	// This ensures games that cycle BORDERCOLOR mid-scanline get straight horizontal lines
-	if (H == 0)
-		bordercolor_latched <= BORDERCOLOR;
 	// Pre-fetch SCB during HBLANK for next scanline's display
 	if (H==(HTOTAL-4)) begin
 		video_addr_shrg <= 23'h19D00+{14'b0,  (V[7:0]+1'b1)};
@@ -400,8 +398,8 @@ reg [11:0] palette_rgb_r[0:15] = '{
 };
 
 // Color lookup functions using IIgs palette
-// Use latched border color for consistent horizontal lines during raster effects
-wire [11:0] BORGB = palette_rgb_r[bordercolor_latched];
+// Sample the current C034 register at every border pixel.
+wire [11:0] BORGB = palette_rgb_r[BORDERCOLOR];
 wire [11:0] TRGB = palette_rgb_r[TEXTCOLOR[7:4]];
 wire [11:0] BRGB = palette_rgb_r[TEXTCOLOR[3:0]];
 // Authentic Apple II NTSC Color Artifacting Algorithm
@@ -506,6 +504,7 @@ wire [11:0] dhr_rgb   = dhr_pal(dhr_color);
 // Lores uses a palette index directly and starts at BLE.
 wire [9:0] gfx_lb = lores_mode ? BLE : (dhires_mode && DHRG_MONO ? BLE-10'd1 : BLE+10'd5);
 wire [9:0] gfx_rb = lores_mode ? BRE-10'd1 : (dhires_mode && DHRG_MONO ? BRE-10'd2 : BRE+10'd4);
+assign video_left = SHRG ? BL[6:0] : GR ? gfx_lb[6:0] : BLE[6:0];
 // ---------------------------------------------------------------------------
 
 // Apple II color generation logic
@@ -790,12 +789,7 @@ wire ldps_load;
 // So ldps_load at xpos=10 gives us reload at xpos=11, which is still too early.
 // We need reload to happen AFTER video_data is valid at xpos=13.
 // Solution: change ldps_load to xpos=12 so reload happens at xpos=13 when data is ready.
-assign ldps_load = (SHRG) ?
-                   // SHRG mode timing
-                   ((H >= (BL-4) && H < BL) || (H >= BL && ((EIGHTYCOL && (xpos == 3)) || (!EIGHTYCOL && (xpos == 12))))) :
-                   // Apple II mode timing (line_is_80: text80/lores80/dhires use the
-                   // 80-col cadence; HIRES40+EIGHTYCOL=1 stays on the 40-col cadence)
-                   ((H >= (BLE-4) && H < BLE) || (H >= BLE && ((line_is_80 && (xpos == (lores80_mode ? 4'd5 : 4'd3))) ||
+assign ldps_load = ((H >= (BLE-4) && H < BLE) || (H >= BLE && ((line_is_80 && (xpos == (lores80_mode ? 4'd5 : 4'd3))) ||
                     (!line_is_80 && (xpos == 12)))));
 
 reg [3:0] xpos;
@@ -812,28 +806,10 @@ always @(posedge clk_vid)
 begin
    if (ce_pix)
    begin
-	if ((SHRG && H<BL) || (!SHRG && H<BLE))
+	// Maintain legacy column timing even while SHR is displayed.
+	if (H < BLE)
 	begin
-		// Early character loading during border period
-		// Different timing for SHRG vs Apple II modes
-		if (SHRG) begin
-			// SHRG mode: start loading at H=28
-			if (H == 26) begin
-				if (EIGHTYCOL) begin
-					chram_x <= 0;
-					aux[16] <= 1'b1;
-				end else begin
-					chram_x <= 0;
-					aux <= 0;
-				end
-			end else if (H == BL-4) begin
-				buffer_needs_reload <= 1'b1;
-			end else if (H == BL-2) begin
-				buffer_needs_reload <= 1'b1;
-			end
-		end else begin
-			// Apple II modes: start loading at H=68
-			// Pre-fetch timing: chram_x=0 at H=68, reload at H=71, data ready at H=72
+		begin : legacy_preload
 			if (H == BLE-4) begin
 				if (line_is_80) begin
 					chram_x <= 0;
@@ -1046,16 +1022,8 @@ begin
 
 
 
-// Mode-dependent border generation (704-pixel visible area, H=0-703)
-// Apple II TEXT modes: |Left Border(72px)|Active Display(560px)|Right Border(72px)| = 704 total
-//   Text has minimal pipeline latency, uses original timing
-// Apple II GFX modes:  |Left Border(77px)|Active Display(560px)|Right Border(67px)| = 704 total
-//   Graphics has 5-pixel pipeline latency (apple2_shift_reg), shift border right
-// SHRG modes:          |Left Border(32px)|Active Display(640px)|Right Border(32px)| = 704 total
-// Border generation:
-// Apple II TEXT: active display H=72-631 (560 pixels), V=16-207 (192 lines)
-// Apple II GFX:  active display H=77-636 (560 pixels), V=16-207 (192 lines)
-// SHRG modes:    active display H=32-671 (640 pixels), V=16-215 (200 lines)
+// NEWVIDEO selects the current pixel. Legacy ends at row 192,
+// so disabling SHR exposes the border on rows 192..199 too.
 if ((!SHRG && GR && ((H < gfx_lb || H > gfx_rb) || (V < V_SCAN || V >= BBE))) ||
     (!SHRG && !GR && ((H < BLE || H >= BRE) || (V < V_SCAN || V >= BBE))) ||
     (SHRG && ((H < BL || H >= BR || V < V_SCAN || V >= BB))))  // SHR: all 640 pixels, after the earlier synchronous-RAM prefetch

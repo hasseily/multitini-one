@@ -15,7 +15,8 @@ CASES = ["hgr-white", "hgr-black", "hgr-with-80col-an3", "lores-lower-nibble",
          "lores-upper-nibble", "double-lores", "dhgr-mono-white", "dhgr-mono-black",
          "dhgr-color-white", "dhgr-color-black", "text40-white", "text40-black",
          "text80-white", "text80-black", "mixed-hgr-top", "mixed-text-bottom",
-         "shr320-orange", "shr640-blue"]
+         "shr320-orange", "shr640-blue", "split-text", "split-shr320", "split-hgr",
+         "split-shr640", "split-return-text", "split-legacy-border", "split-shr-below-legacy"]
 
 
 def sha(path):
@@ -53,11 +54,11 @@ def main():
         return result.stdout
 
     receipt = {"schema": 1, "status": "FAIL", "passed": False, "source_sha256": hashes,
-               "commands": commands, "cases": CASES, "checked_pixels": 9198,
-               "checked_edge_pixels": 2282,
+               "commands": commands, "cases": CASES, "checked_pixels": 12775,
+               "checked_edge_pixels": 2282, "checked_live_pixels": 478,
                "limits": ["Out-of-context synthesized VGC functional simulation; no SDF or routed timing.",
                           "Synthetic ROM/video RAM; no CPU, MMU, DDR, disk or physical-hardware acceptance.",
-                          "Checks legacy scanline boundaries and settled legacy/SHR interiors."]}
+                          "Checks legacy boundaries, mode transitions and legacy/SHR interiors."]}
     try:
         run("synthesize", [args.vivado_bin / ("vivado" + suffix), "-mode", "batch", "-source",
                            ROOT / "scripts/synth_apple_iigs_legacy_video.tcl", "-tclargs", out],
@@ -67,9 +68,11 @@ def main():
         run("elaborate", [args.vivado_bin / ("xelab" + suffix), "-L", "unisims_ver",
                           "work.tb_apple_iigs_legacy_video", "work.glbl", "-s", "legacy_video"])
         log = run("simulate", [args.vivado_bin / ("xsim" + suffix), "legacy_video", "-runall",
-                               "-onfinish", "quit"], "PASS LEGACY_VIDEO_COMPLETE cases=18 samples=9198")
+                               "-onfinish", "quit"], "PASS LEGACY_VIDEO_COMPLETE cases=25 samples=12775")
         if "PASS LEGACY_VIDEO_EDGES samples=2282" not in log:
             raise RuntimeError("Missing exact legacy edge checks")
+        if "PASS LEGACY_VIDEO_LIVE samples=478" not in log:
+            raise RuntimeError("Missing intra-line TEXT/SHR/TEXT checks")
         actual = re.findall(r"^PASS LEGACY_VIDEO_CASE (\S+) samples=511$", log, re.MULTILINE)
         if actual != CASES:
             raise RuntimeError(f"Missing or duplicate mode checks: {actual}")
@@ -77,7 +80,7 @@ def main():
             raise RuntimeError("Source inputs changed during verification")
         receipt.update(status="PASS", passed=True, outputs={name: sha(out / name) for name in
                        ["synthesized.v", "synthesized.dcp", "utilization.rpt", "simulate-console.log"]})
-        print("PASS mapped IIgs video: 9198 interior pixels and 2282 edge-pattern pixels")
+        print("PASS mapped IIgs video: 12775 interior, 2282 edge and 478 live-switch pixels")
     except Exception as exc:
         receipt["error"] = str(exc)
         raise

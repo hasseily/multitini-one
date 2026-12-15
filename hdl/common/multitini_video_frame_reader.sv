@@ -22,7 +22,10 @@ module multitini_video_frame_reader #(
     parameter [31:0] BASE = 32'h22400000,
     parameter [31:0] WIDE_BASE = BASE,
     parameter bit SHARED_PIXEL_RESET = 1'b0,
-    parameter bit SHARED_PIXEL_LIVENESS = 1'b0
+    parameter bit SHARED_PIXEL_LIVENESS = 1'b0,
+    // Fixed geometry. Select the even or odd rendering of each doubled
+    // row with the frame's published source_alt bit.
+    parameter bit ROW_VARIANTS = 1'b0
 ) (
     input wire [11:0] display_view_x, display_view_y, display_view_width, display_view_height,
     input wire [3:0] display_scale_num, display_scale_den,
@@ -87,11 +90,11 @@ module multitini_video_frame_reader #(
     wire [3:0] phase_x0,phase_y0,scale_num,scale_den;
     localparam bit HAS_ALT=ALT_WIDTH!=WIDTH || ALT_HEIGHT!=HEIGHT;
     localparam bit HAS_WIDE=WIDE_WIDTH!=WIDTH || WIDE_HEIGHT!=HEIGHT;
-    localparam bit PROFILED=HAS_ALT || HAS_WIDE;
+    localparam bit PROFILED=HAS_ALT || HAS_WIDE || ROW_VARIANTS;
     localparam integer MAX_BASE_WIDTH=ALT_WIDTH>WIDTH ? ALT_WIDTH:WIDTH;
     localparam integer MAX_WIDTH=WIDE_WIDTH>MAX_BASE_WIDTH ? WIDE_WIDTH:MAX_BASE_WIDTH;
     localparam integer WORDS=(WIDTH+3)/4,ALT_WORDS=(ALT_WIDTH+3)/4,WIDE_WORDS=(WIDE_WIDTH+3)/4;
-    wire [1:0] submitted_profile=HAS_WIDE ? source_profile:{1'b0,HAS_ALT && source_alt};
+    wire [1:0] submitted_profile=HAS_WIDE ? source_profile:{1'b0,(HAS_ALT || ROW_VARIANTS) && source_alt};
     reg [1:0] profile_pixel;
     reg alt_pixel;
     wire [8:0] control_words=HAS_WIDE && active_profile==2 ? WIDE_WORDS:HAS_ALT && active_profile==1 ? ALT_WORDS:WORDS;
@@ -362,7 +365,8 @@ module multitini_video_frame_reader #(
                 end else begin
                     first_word_address<=control_base + ({30'd0,active_value[1:0]} << control_slot_shift) +
                                         ({23'd0,request_control[84:76]} << 3);
-                    row_offset<=request_control[11:2]*control_stride;
+                    row_offset<=(ROW_VARIANTS ? {request_control[11:3],active_alt} :
+                                  request_control[11:2])*control_stride;
                     arlen<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit-1'b1 : control_words-request_control[84:76]-1;
                     burst_words<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit : control_words-request_control[84:76];
                     state<=PREPARE_ADDRESS;

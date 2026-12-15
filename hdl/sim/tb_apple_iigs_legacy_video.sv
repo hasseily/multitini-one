@@ -21,6 +21,7 @@ module tb_apple_iigs_legacy_video;
     reg [7:0] video_data=0;
     wire [22:0] address;
     wire [7:0] red,green,blue;
+    wire [6:0] video_left;
     integer cases=0, total=0;
 
     vgc dut(.load_rom_clk(clk),.load_rom_we(load_we),.load_rom_addr(load_addr),
@@ -29,7 +30,7 @@ module tb_apple_iigs_legacy_video;
         .video_data(video_data),.TEXTCOLOR(8'hf0),.BORDERCOLOR(4'd2),
         .HIRES_MODE(hires),.AN3(an3),.STORE80(1'b0),.ALTCHARSET(1'b0),
         .EIGHTYCOL(eighty),.PAGE2(1'b0),.TEXTG(text_mode),.MIXG(mixed),
-        .SHRG(shr),.DHRG_MONO(mono),.scanline_irq(),.vbl_irq(),.shr_bus_byte());
+        .SHRG(shr),.DHRG_MONO(mono),.video_left(video_left),.scanline_irq(),.vbl_irq(),.shr_bus_byte());
 
     function automatic [7:0] edge_byte(input integer column, input bit aux_bank);
         case (edge_case)
@@ -57,13 +58,15 @@ module tb_apple_iigs_legacy_video;
 
     // One CE-qualified synchronous video RAM read, like production slow RAM.
     always @(posedge clk) if(ce) begin
-        if (!shr) video_data <= edge_case != 0 ? edge_byte(int'(address[6:0]),address[16]) :
-                                               (address[16] ? legacy_aux_byte : legacy_byte);
-        else if (address>=23'h19d00 && address<23'h19e00)
-            video_data <= shr640 ? 8'h80 : 8'h00;
+        if (address>=23'h19d00 && address<23'h19e00)
+            video_data <= shr640 ? 8'h85 : 8'h03;
         else if (address>=23'h19e00 && address<23'h1a000)
             // Physical palette words are $0RGB: little-endian GB, then 0R.
-            video_data <= address[0] ? {4'd0,shr_color[11:8]} : shr_color[7:0];
+            // Poison unselected palettes to catch a stale or missed SCB.
+            video_data <= address[8:5] != (shr640 ? 5 : 3) ? 8'haa :
+                          address[0] ? {4'd0,shr_color[11:8]} : shr_color[7:0];
+        else if (!shr) video_data <= edge_case != 0 ? edge_byte(int'(address[6:0]),address[16]) :
+                                                     (address[16] ? legacy_aux_byte : legacy_byte);
         else video_data <= 8'hff;
     end
 
@@ -157,6 +160,33 @@ module tb_apple_iigs_legacy_video;
         end
     endtask
 
+    task check_live_switch;
+        integer hpos, pixels;
+        reg [23:0] expected;
+        begin
+            // First make the SCB and palette available during text. Switch
+            // twice within a row. Skip one fetch cell at either transition.
+            shr=0; text_mode=1; shr640=0; shr_color=12'hd03; legacy_byte=8'hff;
+            scanline(300,0,0,"prime");
+            pixels=0;
+            for(hpos=0;hpos<912;hpos=hpos+1)begin
+                @(negedge clk);ce=1;h=10'(hpos);v=301;
+                shr=hpos>=200 && hpos<400;
+                @(posedge clk);#2;
+                if(video_left!==(shr ? 7'd44 : 7'd84))$fatal(1,"Wrong origin at H=%0d",hpos);
+                if((hpos>=110 && hpos<200) || (hpos>=216 && hpos<400) ||
+                   (hpos>=416 && hpos<620))begin
+                    expected=shr ? 24'hdd0033 : 24'hffffff;
+                    if({red,green,blue}!==expected)$fatal(1,"Live switch at H=%0d got %h",hpos,{red,green,blue});
+                    pixels=pixels+1;
+                end
+                @(negedge clk);ce=0;
+                repeat(2)@(negedge clk);
+            end
+            $display("PASS LEGACY_VIDEO_LIVE samples=%0d",pixels);
+        end
+    endtask
+
     task check_line(input string label_text, input integer row, input [23:0] expected);
         begin
             // Prime previous-line state and SHR SCB/palette fetches naturally.
@@ -218,7 +248,20 @@ module tb_apple_iigs_legacy_video;
         check_line("hgr-edges",256,0);
         if(edge_pixels!=2282) $fatal(1,"LEGACY_VIDEO_EDGE_COUNT %0d",edge_pixels);
         $display("PASS LEGACY_VIDEO_EDGES samples=%0d",edge_pixels);
-        if(cases!=18 || total!=9198) $fatal(1,"LEGACY_VIDEO_TOTAL_COUNT");
+        // No priming between modes. The SCB and palette for the first SHR
+        // line must already be available on return from text or HGR.
+        edge_case=0; text_mode=1; legacy_byte=8'hff; shr_color=12'hd03; shr640=0;
+        scanline(443,1,24'hffffff,"split-text");
+        shr=1; scanline(444,1,24'hdd0033,"split-shr320");
+        shr=0; text_mode=0; legacy_byte=0; shr_color=12'h070; shr640=1;
+        scanline(445,1,24'h000000,"split-hgr");
+        shr=1; scanline(446,1,24'h007700,"split-shr640");
+        shr=0; text_mode=1; legacy_byte=8'hff;
+        scanline(447,1,24'hffffff,"split-return-text");
+        scanline(448,1,24'h000099,"split-legacy-border");
+        shr=1; scanline(449,1,24'h007700,"split-shr-below-legacy");
+        check_live_switch();
+        if(cases!=25 || total!=12775) $fatal(1,"LEGACY_VIDEO_TOTAL_COUNT");
         $display("PASS LEGACY_VIDEO_COMPLETE cases=%0d samples=%0d",cases,total);
         $finish;
     end
