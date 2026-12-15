@@ -249,6 +249,12 @@ module multitini_video_capture #(
     localparam IDLE=0,FILL=1,ADDRESS=2,DATA=3,RESPONSE=4,DRAIN=5;
     reg [2:0] state;
     reg [63:0] staging[0:15];
+    // The unsigned distance is 0..3 only in this group (no borrow)
+    // or the previous group (borrow). Save the prior group on rollover
+    // so the launch enable needs no full-width subtract or carry chain.
+    reg [29:0] previous_group;
+    wire room = producer[1:0] < consumer[1:0] ?
+        previous_group == consumer[31:2] : producer[31:2] == consumer[31:2];
     reg [4:0] staged;
     reg [3:0] beat;
     reg [3:0] drain_empty_count;
@@ -268,7 +274,7 @@ module multitini_video_capture #(
     assign wstrb=8'hff,wlast=beat==15,wvalid=state==DATA,bready=state==RESPONSE;
     always @(posedge clk) begin
         if(!resetn) begin
-            state<=IDLE;producer<=0;drops<=0;errors<=0;awaddr<=BASE;
+            state<=IDLE;previous_group<=30'h3fffffff;producer<=0;drops<=0;errors<=0;awaddr<=BASE;
             arm_launch<=0;staged<=0;beat<=0;completed_bursts<=0;ended<=0;failed<=0;
             skipped_previous<=0;drain_empty_count<=0;
             slot_alt<=0;slot_profile<=0;frame_profile_control<=0;frame_alt_control<=0;frame_weave_control<=0;profile_received<=0;
@@ -295,7 +301,7 @@ module multitini_video_capture #(
                     // Defensive cleanup for a discarded tail. Never start a
                     // new frame while an old FIFO word is still visible.
                     state<=DRAIN;ended<=1;failed<=1;
-                end else if(enable && pixel_running && arm_ready && (producer-consumer)<4 && fifo_empty && !fifo_read_busy)begin
+                end else if(enable && pixel_running && arm_ready && room && fifo_empty && !fifo_read_busy)begin
                     arm_launch<=1;state<=FILL;staged<=0;completed_bursts<=0;ended<=0;failed<=0;
                     awaddr<=BASE+({30'd0,producer[1:0]}<<SLOT_SHIFT);
                     frame_base<=BASE+({30'd0,producer[1:0]}<<SLOT_SHIFT);
@@ -309,6 +315,7 @@ module multitini_video_capture #(
                     else if(ended && completed_bursts==selected_frame_bursts)begin
                         slot_alt[producer[1:0]]<=(PROFILED || ROW_VARIANTS) && frame_alt_control;
                         slot_profile[producer[1:0]*2+:2]<=PROFILED ? frame_profile_control:2'd0;
+                        if (&producer[1:0]) previous_group<=producer[31:2];
                         producer<=producer+1'b1;state<=IDLE;
                     end
                 end

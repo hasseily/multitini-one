@@ -51,6 +51,8 @@ module tb_video_capture;
         if(bdelay>0)begin bdelay=bdelay-1;if(bdelay==0)bvalid=1;end
     end
     always @(posedge clk)if(resetn)begin
+        if(dut.room !== ((producer-consumer)<32'd4))
+            $fatal(1,"Capture room disagrees with unsigned distance producer=%h consumer=%h",producer,consumer);
         if(awvalid && awready)begin
             if(transfer || bvalid || bdelay!=0)$fatal(1,"More than one capture AXI burst outstanding");
             if(awaddr<32'h22000000 || awaddr>=32'h22400000 || awaddr[6:0]!=0 || awlen!=15 || awsize!=3 || awburst!=1)
@@ -122,6 +124,21 @@ module tb_video_capture;
         pixel_resetn=1;repeat(30)@(negedge clk);
         if(producer!=7)$fatal(1,"Packed-beat reset published a partial frame");
         enable=1;wait(producer==8);enable=0;wait_quiet();
+        // Start with an empty ring two publications before counter wrap.
+        // Allow four real frames, then free exactly one slot across zero.
+        @(negedge clk);
+        dut.producer=32'hffff_fffe;
+        dut.previous_group=30'h3fff_fffe;
+        consumer=32'hffff_fffe;enable=1;
+        wait(producer==2);repeat(3000)@(negedge clk);
+        if(producer!=2 || dut.room)$fatal(1,"Full ring at counter wrap");
+        consumer=32'hffff_ffff;wait(producer==3);
+        @(negedge clk);consumer=0;wait(producer==4);enable=0;wait_quiet();
+        // Invalid old and future counters must not alias an empty ring.
+        consumer=32'hffff_fffc;@(negedge clk);
+        if(dut.room)$fatal(1,"Stale consumer aliased empty");
+        consumer=5;@(negedge clk);
+        if(dut.room)$fatal(1,"Future consumer aliased empty");
         $display("PASS video capture: %0d pixel checks, bounded bursts/ring, stalls, overflow/error rejection, quiescence",checks);
         $finish;
     end
