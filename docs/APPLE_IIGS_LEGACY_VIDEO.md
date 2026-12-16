@@ -4,6 +4,11 @@ The IIgs VGC renders text, lores, HGR and DHGR alongside SHR. All modes use
 the same native raster and the 832x496 frame transport. CPU acceleration does
 not select a different renderer.
 
+The fixed text, background, border and lores colors follow
+[Apple IIgs Technical Note 63, Table 1](https://apple2.gs/technotes/tn-iigs-063/).
+The DHGR decoder uses the same 16 colors in its own index order.
+SHR keeps the palettes that software writes to video RAM.
+
 ## Border and mode changes
 
 The VGC samples the current low nibble of `$C034` on every pixel clock,

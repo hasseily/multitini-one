@@ -378,23 +378,23 @@ reg [22:0] flash_cnt;
 always @(posedge clk_vid) if (ce_pix) flash_cnt <= flash_cnt + 1'b1;
 wire flash_state = flash_cnt[21];
 
-// Apple IIgs color palette (16 colors) - matches KEGS g_lores_colors
+// Apple IIgs Technical Note 63, Table 1: text, background and border colors.
 reg [11:0] palette_rgb_r[0:15] = '{
     12'h000, // 0   Black
     12'hd03, // 1   Deep Red
     12'h009, // 2   Dark Blue
-    12'hd0d, // 3   Purple
-    12'h070, // 4   Dark Green
+    12'hd2d, // 3   Purple
+    12'h072, // 4   Dark Green
     12'h555, // 5   Dark Gray
     12'h22f, // 6   Medium Blue
     12'h6af, // 7   Light Blue
-    12'h852, // 8   Brown
+    12'h850, // 8   Brown
     12'hf60, // 9   Orange
     12'haaa, // 10  Light Gray
     12'hf98, // 11  Pink
-    12'h0d0, // 12  Light Green
+    12'h1d0, // 12  Light Green
     12'hff0, // 13  Yellow
-    12'h0f9, // 14  Aquamarine
+    12'h4f9, // 14  Aquamarine
     12'hfff  // 15  White
 };
 

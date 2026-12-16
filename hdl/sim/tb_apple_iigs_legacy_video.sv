@@ -88,16 +88,16 @@ module tb_apple_iigs_legacy_video;
                 case(edge_case)
                     1: case(x/14)
                         0: expected=24'hff6600;
-                        1: expected=24'h00dd00;
+                        1: expected=24'h11dd00;
                         39: expected=24'h2222ff;
                         default: expected=0;
                     endcase
                     2: case(x/7)
                         0: expected=24'hff6600;
-                        1: expected=24'h00dd00;
+                        1: expected=24'h11dd00;
                         2: expected=24'h2222ff;
                         3: expected=24'hffff00;
-                        78: expected=24'h00ff99;
+                        78: expected=24'h44ff99;
                         79: expected=24'hdd0033;
                         default: expected=0;
                     endcase
@@ -210,7 +210,7 @@ module tb_apple_iigs_legacy_video;
         legacy_byte=8'hff; eighty=1;
         check_line("hgr-with-80col-an3",256,24'hffffff);
         eighty=0; hires=0; legacy_byte=8'h9c;
-        check_line("lores-lower-nibble",256,24'h00dd00);
+        check_line("lores-lower-nibble",256,24'h11dd00);
         check_line("lores-upper-nibble",260,24'hff6600);
         eighty=1; an3=0; legacy_byte=8'h99; legacy_aux_byte=8'hcc;
         check_line("double-lores",256,24'hff6600);

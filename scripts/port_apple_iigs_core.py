@@ -655,6 +655,13 @@ def generate_zipgs() -> str:
 
 def generate_vgc() -> str:
     text = upstream("rtl/vgc.v")
+    # Apple IIgs Technical Note 63, Table 1. The separate DHR decoder
+    # already uses the same master colors in its own index order.
+    text = replace(text, "// Apple IIgs color palette (16 colors) - matches KEGS g_lores_colors",
+                   "// Apple IIgs Technical Note 63, Table 1: text, background and border colors.")
+    for index, old, new in ((3, "d0d", "d2d"), (4, "070", "072"), (8, "852", "850"),
+                            (12, "0d0", "1d0"), (14, "0f9", "4f9")):
+        text = replace(text, f"12'h{old}, // {index} ", f"12'h{new}, // {index} ")
     text = replace(text, "module vgc (\n", NOTICE + "module vgc (\n    output [6:0] video_left,\n    output reg [11:0] video_border,\n" + rom_inputs())
     # The GS can draw in the border with multiple C034 writes on one line.
     start = text.index("// Latched border color")

@@ -59,13 +59,12 @@ module tb_apple_iigs_shr_edges;
         previous_h=int'(native_h);previous_v=int'(native_v);
         previous_pal=pal;native_started=1;
     end
-    function automatic [3:0] border_index(input integer raw_row);
-        case(raw_row%3) 0:border_index=2;1:border_index=1;default:border_index=4;endcase
-    endfunction
-    function automatic [11:0] border_rgb(input integer raw_row);
-        // The legacy palette selected by the low nibble of C034.
-        case(raw_row%3) 0:border_rgb=12'h009;1:border_rgb=12'hd03;default:border_rgb=12'h070;endcase
-    endfunction
+    // Apple IIgs Technical Note 63, Table 1. Exercise every C034 index
+    // through the VGC and the production RGB565 conversion on each row.
+    localparam logic [11:0] master_rgb[0:15] = '{
+        12'h000,12'hd03,12'h009,12'hd2d,12'h072,12'h555,12'h22f,12'h6af,
+        12'h850,12'hf60,12'haaa,12'hf98,12'h1d0,12'hff0,12'h4f9,12'hfff
+    };
     function automatic integer raw_row(input integer row);
         raw_row=pal ? row+232 : (row<18 ? row+494 : row+232);
     endfunction
@@ -73,7 +72,7 @@ module tb_apple_iigs_shr_edges;
     // VGC sees a write one dot after the PH0 boundary. The long last
     // cycle ends at H=646. Keep writes on the native 14-dot grid.
     always @(negedge clk)if(ce)
-        bordercolor=border_index(int'(v)+(int'(h)+41-(h>=647 ? 2 : 0))/42);
+        bordercolor=4'(int'(v)+(int'(h)+41-(h>=647 ? 2 : 0))/42);
     function automatic [7:0] pixel_byte(input integer row,index);
         pixel_byte=8'((index*29+row*13+8'h37)^((index>>3)*7));
     endfunction
@@ -131,7 +130,7 @@ module tb_apple_iigs_shr_edges;
         end else if(x<96 || x>=736 || y<48 || y>=448)begin
             // The first active dot is 8 slow cells into this color
             // sequence. Three cells span 48 display dots in both modes.
-            expected=border_rgb(raw_row(int'(y)/2)+(px+8*16)/48+1);
+            expected=master_rgb[(raw_row(int'(y)/2)+(px+8*16)/48+1)%16];
             if(y<48)top_pixels=top_pixels+1;
             else if(y>=448)bottom_pixels=bottom_pixels+1;
             else if(x<96)left_pixels=left_pixels+1;
