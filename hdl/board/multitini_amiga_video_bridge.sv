@@ -115,7 +115,7 @@ module multitini_amiga_video_bridge (
         .display_h_total(display_h_total),.display_v_total(display_v_total),
         .display_source_x0(11'd0),.display_source_y0(10'd0),.display_phase_x0(4'd0),.display_phase_y0(4'd0),
         .clk(control_clk),.resetn(control_resetn),.enable(enabled),
-        .submit(submit),.submit_value(next_value),.submit_ready(submit_ready),
+        .submit(submit),.submit_value(next_value),.submit_flood(17'd0),.active_flood(),.submit_ready(submit_ready),
         .source_alt(slot_alt[next_value[1:0]]),.source_profile(slot_profile[next_value[1:0]*2+:2]),
         .active_value(active_value),.active_valid(active_valid),.active_alt(active_alt),.active_profile(active_profile),.busy(),.quiescent(reader_quiet),
         .error_count(read_errors),.underrun_count(underruns),

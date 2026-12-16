@@ -23,6 +23,7 @@
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
 module vgc (
     output [6:0] video_left,
+    output reg [11:0] video_border,
 input load_rom_clk,
 input load_rom_we,
 input [11:0] load_rom_addr,
@@ -400,6 +401,8 @@ reg [11:0] palette_rgb_r[0:15] = '{
 // Color lookup functions using IIgs palette
 // Sample the current C034 register at every border pixel.
 wire [11:0] BORGB = palette_rgb_r[BORDERCOLOR];
+// Preserve the border stream under active video for the display pipeline.
+always @(posedge clk_vid) if (ce_pix) video_border <= BORGB;
 wire [11:0] TRGB = palette_rgb_r[TEXTCOLOR[7:4]];
 wire [11:0] BRGB = palette_rgb_r[TEXTCOLOR[3:0]];
 // Authentic Apple II NTSC Color Artifacting Algorithm

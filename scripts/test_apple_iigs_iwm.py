@@ -73,13 +73,14 @@ reg [5:0] window_counter;
             ('stream14',['+SCENARIO=0','+POLL_DIV=1']),('stream84',['+SCENARIO=0','+POLL_DIV=6']),
             ('hold-expiry',['+SCENARIO=1']),('mode-disable',['+SCENARIO=2']),
             ('write-underrun',['+SCENARIO=3']),('sony-tach',['+SCENARIO=4']),
-            ('sony-mechanics',['+SCENARIO=5']),('motor-selection',['+SCENARIO=6'])]
+            ('sony-mechanics',['+SCENARIO=5']),('motor-selection',['+SCENARIO=6']),
+            ('head-release',['+SCENARIO=7'])]
         for case,options in cases:
             output=run([executable,*options],name+'-'+case)
             lines=[line for line in output.splitlines() if line.startswith('PASS:')]
             if len(lines)!=1:raise ValueError('IWM case did not report exactly one PASS')
             summaries[name+'/'+case]=lines[0];print(lines[0],flush=True);checks.append(name+'/'+case)
-    for case in ['stream14','stream84','hold-expiry','mode-disable','write-underrun','sony-tach','sony-mechanics','motor-selection']:
+    for case in ['stream14','stream84','hold-expiry','mode-disable','write-underrun','sony-tach','sony-mechanics','motor-selection','head-release']:
         if summaries['tb_apple_iigs_iwm-default/'+case]!=summaries['tb_apple_iigs_iwm-debug/'+case]:
             raise ValueError('IWM default/debug behavior differs: '+case)
     if hashes()!=before:raise ValueError('IWM source changed during test; rerun frozen inputs')

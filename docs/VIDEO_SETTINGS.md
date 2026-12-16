@@ -24,14 +24,23 @@ outside the display are clipped: Vectrex has visible side
 borders while the horizontal borders lie off-screen at 1080p. Padding uses
 physical output pixels, not emulated machine pixels. The C64's own VIC border is
 part of its machine image and remains intact. The IIgs native border is also
-part of its machine image: 42 pixels on each side and 24 source lines above
-and below SHR, with guest-controlled color. The complete IIgs frame is 724x496
-after line doubling; the optional menu border surrounds that frame.
+part of its machine image. It has 96 dots on each side and 24 source lines
+above and below SHR, with guest-controlled color. The complete IIgs frame
+is 832x496 after line doubling. The optional menu border surrounds it.
+
+In the IIgs **F12 > Options** menu, **Default border** starts at **System**,
+which follows the IIgs Control Panel. Choose any of the 16 GS colors to
+override that preference at the next IIgs core startup. Software can still
+change the color with $C034. The override stays separate from the saved
+Control Panel color. **Fill screen** defaults to **Off**. Turn it on to
+extend the last processed border pixel into unused screen space without
+stretching the image. Scanlines and masks continue across the boundary.
+A full-screen PNG includes the fill. A cropped video PNG excludes it.
 
 At the default 1920×1080 resolution, the original centered game windows are
 preserved: C64 PAL is 1528×1080, Game Boy / Color is 960×864, and Vectrex /
 Vectrex32 is 810×1080 when Video size is Auto. Genesis Auto is 1280×960,
-and IIgs Auto is 1448×992.
+and IIgs Auto is 1664×992.
 Video size can select a centered native-pixel integer multiplier; oversized
 images clip at the display edges. The current package
 supplies one C64 variant, PAL; display output remains nominal 60 Hz.

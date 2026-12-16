@@ -66,6 +66,15 @@ unsigned mt_pl_detect_board(void)
     return board_straps;
 }
 
+uint8_t mt_pl_board_model(void)
+{
+    switch (board_straps) {
+    case 3U: return 0x10U; /* ONE */
+    case 0U: return 0x11U; /* ONE+ */
+    default: return 0U;
+    }
+}
+
 #define MT_PL_HEADER_BYTES 256U
 
 static uint32_t pcap_word(const uint8_t *p)

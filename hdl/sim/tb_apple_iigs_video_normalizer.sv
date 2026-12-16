@@ -10,7 +10,7 @@ module tb_apple_iigs_video_normalizer;
     wire [15:0] rgb;
     wire start_frame;
     wire [31:0] malformed;
-    localparam integer WIDTH=724,STRIDE=768,HEIGHT=496,FRAME_SAMPLES=380928;
+    localparam integer WIDTH=832,STRIDE=832,HEIGHT=496,FRAME_SAMPLES=412672;
     integer emitted=0,frames=0,total_checked=0,image_checked=0,padding_checked=0;
     integer active_checked=0,border_checked=0,source_row,source_x,source_y;
     reg checking=0,expected_pal=0;
@@ -19,15 +19,14 @@ module tb_apple_iigs_video_normalizer;
     multitini_apple_iigs_video_normalizer dut(
         .clk(clk),.resetn(resetn),.ready(ready),.pal(pal),
         .pixel_ce(pixel_ce),.pixel_x(x),.pixel_y(y),
-        .native565({r[7:3],g[7:2],b[7:3]}),
         .red(r),.green(g),.blue(b),.scan_x(out_x),.scan_y(out_y),.rgb565(rgb),
         .frame_start(start_frame),.malformed_frames(malformed));
 
     // A different native color on every source line catches copied/padded
     // border rows. The active image is independently address-coded.
     function automatic [23:0] native_color(input integer sx,sy);
-        if(sx>=44 && sx<684 && sy>=256 && sy<456)
-            native_color={8'(sx-44),8'(sy-256),8'((sx-44)^(sy-256)^8'ha5)};
+        if(sx>=98 && sx<738 && sy>=256 && sy<456)
+            native_color={8'(sx-98),8'(sy-256),8'((sx-98)^(sy-256)^8'ha5)};
         else native_color={8'(sy^8'hd5),8'(sy+8'h3b),8'(8'hf0^(sy<<1))};
     endfunction
     always @(negedge clk)begin
@@ -42,7 +41,7 @@ module tb_apple_iigs_video_normalizer;
                 expected_color=native_color(source_x,source_y);
                 expected_rgb={expected_color[23:19],expected_color[15:10],expected_color[7:3]};
                 image_checked=image_checked+1;
-                if(out_x>=42 && out_x<682 && out_y>=48 && out_y<448)active_checked=active_checked+1;
+                if(out_x>=96 && out_x<736 && out_y>=48 && out_y<448)active_checked=active_checked+1;
                 else border_checked=border_checked+1;
             end else begin expected_rgb=0;padding_checked=padding_checked+1;end
             if(rgb!==expected_rgb)
@@ -98,7 +97,7 @@ module tb_apple_iigs_video_normalizer;
     initial begin
         reset_state();
         valid_field(0,0);valid_field(1,0);valid_field(0,0);
-        $display("PASS IIgs border raster: NTSC/PAL 724x496, all640x200 active pixels, 42px/24row native line colors, row duplication, 44 zero stride samples");
+        $display("PASS IIgs border raster: NTSC/PAL 832x496, all640x200 active pixels, 96px/24row native line colors, row duplication, no padding");
 
         // One missing pixel or an entire missing line must invalidate the
         // field rather than shift subsequent rows into a publishable frame.
@@ -126,7 +125,7 @@ module tb_apple_iigs_video_normalizer;
         valid_field(0,2);
         $display("PASS IIgs format changes: NTSC to PAL and PAL to NTSC abort/restart without mixed rows");
         if(frames!=7 || total_checked!=7*FRAME_SAMPLES || active_checked!=7*256000 ||
-           border_checked!=7*103104 || padding_checked!=7*21824 || image_checked!=7*359104)
+           border_checked!=7*156672 || padding_checked!=0 || image_checked!=7*412672)
             $fatal(1,"coverage totals frames%0d samples%0d active%0d border%0d padding%0d",frames,total_checked,active_checked,border_checked,padding_checked);
         $display("PASS IIgs native video: %0d RGB565 samples, %0d active pixels, %0d border pixels, %0d stride padding",total_checked,active_checked,border_checked,padding_checked);
         $finish;

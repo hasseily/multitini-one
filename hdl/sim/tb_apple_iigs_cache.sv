@@ -40,6 +40,10 @@ module tb_apple_iigs_cache;
     integer delay_count=0,beats_left=0,transactions=0,writes=0,reads=0,bursts=0,cycle=0,slow=0;
     always @(posedge clk)phase<=phase+1'b1;
     always @(posedge clk)begin
+        if(!reset && !dut.fault && !dut.wb_empty && dut.newest_word!==dut.wb_addr[dut.wb_young])
+            $fatal(1,"newest posted word disagrees with buffer tail");
+        if(!reset && dut.lookup_match && dut.read_available!==(bypass ? dut.bypass_hit : dut.hit))
+            $fatal(1,"registered and live read eligibility differ for the same word");
         cycle<=cycle+1;memory_rvalid<=0;
         memory_ready<=!active && cycle%3!=0;
         if(memory_valid && memory_ready)begin

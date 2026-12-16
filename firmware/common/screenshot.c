@@ -125,7 +125,8 @@ static bool geometry(const mt_screenshot_scene_t *s,geometry_t *g)
     if(s==NULL || s->pixels==NULL || !mt_video_frame_geometry_valid(s->width,s->height) ||
        s->display_mode>=6U || s->video_multiplier>4U) return false;
     const bool wide=s->core_id==MT_AMIGA_CORE_ID && s->width==1280U && s->height==512U;
-    if(!wide && (s->width>MT_VIDEO_FRAME_LEGACY_MAX_WIDTH ||
+    const bool gs=s->core_id==MT_IIGS_CORE_ID && mt_video_frame_iigs_geometry(s->width,s->height);
+    if(!wide && !gs && (s->width>MT_VIDEO_FRAME_LEGACY_MAX_WIDTH ||
                  s->width>MT_VIDEO_FRAME_LEGACY_MAX_PIXELS/s->height))return false;
     const uint8_t m=s->display_mode;
     g->w=widths[m]; g->h=heights[m]; g->num=g->den=1U;
@@ -224,6 +225,14 @@ bool mt_screenshot_render_row(const mt_screenshot_scene_t *s,uint32_t y,uint16_t
             const uint16_t right=last ? center:source[sx+1U];
             pixel=mt_video_effects_reference_scaled_rgb565(s->effects,left,center,right,
                 first,last,scanline_dim(&g,yy),xx,yy,g.num,g.den);
+        } else if(s->full_output && s->core_id==MT_IIGS_CORE_ID && s->flood_enabled) {
+            /* 4092 preserves the mask triads and scanline phase at negative
+             * coordinates for each GS scale, matching the FPGA compositor. */
+            const int32_t dx=(int32_t)x-g.vx,dy=(int32_t)y-g.vy;
+            const uint32_t xx=(uint32_t)(dx<0 ? dx+4092:dx),yy=(uint32_t)(dy<0 ? dy+4092:dy);
+            const uint16_t c=s->flood_rgb565;
+            pixel=mt_video_effects_reference_scaled_rgb565(s->effects,c,c,c,
+                true,true,scanline_dim(&g,yy),xx,yy,g.num,g.den);
         }
         row[output_x]=pixel;
     }

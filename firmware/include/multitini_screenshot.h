@@ -36,6 +36,8 @@ typedef struct {
     bool full_output, ui_visible; /* Full output also includes letterbox/UI/borders. */
     const mt_ui_frame_t *ui;
     const mt_video_effects_tables_t *effects;
+    bool flood_enabled;
+    uint16_t flood_rgb565; /* Processed IIgs border sample from the displayed slot. */
 } mt_screenshot_scene_t;
 bool mt_screenshot_dimensions(const mt_screenshot_scene_t *scene,
                               uint32_t *width, uint32_t *height);

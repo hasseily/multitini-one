@@ -19,6 +19,7 @@ module tb_apple_iigs_shr_edges;
     wire [22:0] address;
     reg [7:0] data=0;
     wire [7:0] r,g,b;
+    wire [11:0] border_stream;
     reg ready=0;
     reg valid=0;
     reg [9:0] published_h=0;
@@ -69,7 +70,10 @@ module tb_apple_iigs_shr_edges;
         raw_row=pal ? row+232 : (row<18 ? row+494 : row+232);
     endfunction
     // Three slow cycles per C034 write, as in the Xmas menu raster.
-    always @(negedge clk)if(ce)bordercolor=border_index(int'(v)+int'(h)/42);
+    // VGC sees a write one dot after the PH0 boundary. The long last
+    // cycle ends at H=646. Keep writes on the native 14-dot grid.
+    always @(negedge clk)if(ce)
+        bordercolor=border_index(int'(v)+(int'(h)+41-(h>=647 ? 2 : 0))/42);
     function automatic [7:0] pixel_byte(input integer row,index);
         pixel_byte=8'((index*29+row*13+8'h37)^((index>>3)*7));
     endfunction
@@ -92,7 +96,7 @@ module tb_apple_iigs_shr_edges;
     vgc machine(.load_rom_clk(clk),.load_rom_we(1'b0),.load_rom_addr(12'd0),.load_rom_data(8'd0),
         .CLK_28M(clk),.CLK_14M(clk),.clk_vid(clk),.ce_pix(ce),.H(h),.V(v),
         .R(r),.G(g),.B(b),.video_addr(address),.video_data(data),
-        .TEXTCOLOR(8'hf0),.BORDERCOLOR(bordercolor),.HIRES_MODE(1'b0),.AN3(1'b0),
+        .TEXTCOLOR(8'hf0),.BORDERCOLOR(bordercolor),.video_border(border_stream),.HIRES_MODE(1'b0),.AN3(1'b0),
         .STORE80(1'b0),.ALTCHARSET(1'b0),.EIGHTYCOL(1'b0),.PAGE2(1'b0),
         .TEXTG(1'b0),.MIXG(1'b0),.SHRG(1'b1),.DHRG_MONO(1'b0),
         .scanline_irq(),.vbl_irq(),.shr_bus_byte());
@@ -105,32 +109,32 @@ module tb_apple_iigs_shr_edges;
     wire [9:0] corrected_h;
     wire [8:0] corrected_v;
     wire [23:0] corrected_rgb;
-    wire [16:0] native_rgb;
     multitini_apple_iigs_crt crt(.clk(clk),.reset(!ready),.valid(valid),.pal(pal),
         .x(published_h),.y(published_v),.left(7'd44),.de(!hblank && !vblank),.hs(1'b0),.vs(1'b0),
-        .rgb({r[7:4],g[7:4],b[7:4]}),.out_valid(corrected_valid),.out_pal(corrected_pal),
+        .rgb({r[7:4],g[7:4],b[7:4]}),.border_rgb(border_stream),.out_valid(corrected_valid),.out_pal(corrected_pal),
         .out_x(corrected_h),.out_y(corrected_v),.out_rgb(corrected_rgb),
-        .out_de(),.out_hs(),.out_vs(),.out_native(native_rgb));
+        .out_de(),.out_hs(),.out_vs());
     multitini_apple_iigs_video_normalizer normalizer(.clk(clk),.resetn(ready),.ready(ready),
         .pal(corrected_pal),.pixel_ce(corrected_valid),.pixel_x(corrected_h),.pixel_y(corrected_v),
-        .native565(native_rgb[15:0]),
         .red(corrected_rgb[23:16]),.green(corrected_rgb[15:8]),.blue(corrected_rgb[7:0]),
         .scan_x(x),.scan_y(y),.rgb565(rgb),.frame_start(),.malformed_frames(malformed));
-    always @(negedge clk)if(ready && x<768 && y<496)begin:check
+    always @(negedge clk)if(ready && x<832 && y<496)begin:check
         integer px,row,index,last,n;
         reg [7:0] packed_pixels;
         reg [11:0] expected;
         reg [15:0] expected565;
-        if(x!==12'(checked%768) || y!==12'(checked/768))
+        if(x!==12'(checked%832) || y!==12'(checked/832))
             $fatal(1,"border/stride coordinate mismatch pixel%0d at%0d,%0d",checked,x,y);
-        px=int'(x)-42;row=int'(y)/2-24;packed_pixels=0;expected=0;
-        if(x>=724)begin
+        px=int'(x)-96;row=int'(y)/2-24;packed_pixels=0;expected=0;
+        if(x>=832)begin
             padding_pixels=padding_pixels+1;
-        end else if(x<42 || x>=682 || y<48 || y>=448)begin
-            expected=border_rgb(raw_row(int'(y)/2)+(int'(x)+2)/42);
+        end else if(x<96 || x>=736 || y<48 || y>=448)begin
+            // The first active dot is 8 slow cells into this color
+            // sequence. Three cells span 48 display dots in both modes.
+            expected=border_rgb(raw_row(int'(y)/2)+(px+8*16)/48+1);
             if(y<48)top_pixels=top_pixels+1;
             else if(y>=448)bottom_pixels=bottom_pixels+1;
-            else if(x<42)left_pixels=left_pixels+1;
+            else if(x<96)left_pixels=left_pixels+1;
             else right_pixels=right_pixels+1;
         end else begin
         active_pixels=active_pixels+1;packed_pixels=pixel_byte(row,px/4);
@@ -172,14 +176,14 @@ module tb_apple_iigs_shr_edges;
             while(native_wraps==wraps_before)@(negedge clk);
             while(!(phase==3 && h==0 && v==(format_pal ? 232 : 494)))@(negedge clk);
             #1;ready=1;
-            while(checked<768*496)@(negedge clk);
+            while(checked<832*496)@(negedge clk);
             #1;
-            if(checked!=768*496 || malformed!=0 || active_pixels!=256000 ||
-               padding_pixels!=44*496 || top_pixels!=724*48 || bottom_pixels!=724*48 ||
-               left_pixels!=42*400 || right_pixels!=42*400)
+            if(checked!=832*496 || malformed!=0 || active_pixels!=256000 ||
+               padding_pixels!=0 || top_pixels!=832*48 || bottom_pixels!=832*48 ||
+               left_pixels!=96*400 || right_pixels!=96*400)
                 $fatal(1,"SHR border/active/stride counts wrong");
             frames=frames+1;
-            $display("PASS SHR bordered frame PAL=%0d mode640=%0d fill=%0d real724x496 stride768 active640x400",pal,mode640,fill_mode);
+            $display("PASS SHR bordered frame PAL=%0d mode640=%0d fill=%0d real832x496 stride832 active640x400",pal,mode640,fill_mode);
             ready=0;
         end
     endtask

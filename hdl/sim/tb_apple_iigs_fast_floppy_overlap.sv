@@ -39,6 +39,9 @@ module tb_apple_iigs_fast_floppy_overlap;
     wire fast_cache_stall=cache_stall,legacy_tick=1'b1,pixel_ce=NATIVE_EDGE;
     wire cpu_address_ready=1'b1,floppy_iwm_native_pending=iwm_native_pending;
     wire cpu_peek_io=IO;
+    // This fixture uses bank 00 for I/O and internal slot 6.
+    wire cpu_iolc_bank=cpu_logical_addr[23:17]==0;
+    wire [7:0] SLTROMSEL=8'h00;
     wire [23:0] cpu_addr=cpu_logical_addr;
     wire CPU_FLOPPY_PENDING=floppy_iwm_owned;
     wire fast_floppy_stall=floppy_virtual_stall;

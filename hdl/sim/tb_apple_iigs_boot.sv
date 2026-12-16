@@ -24,7 +24,6 @@ module tb_apple_iigs_boot;
     reg media_write_data_ready=0;
     wire media_state_mounted,media_state_dirty,media_state_eject_pending;
     wire [31:0] core_id;wire ready,load_error,rom_loaded;
-    wire [16:0] video_native;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
@@ -66,7 +65,10 @@ module tb_apple_iigs_boot;
     integer rom=3,card=0,trace_zipgs=0;
     integer save_frame=0,dump_memory=0,writable_disk=0,media_writes=0,media_reads=0;
     integer load_pram=0;
-    integer floppy=0,expected_boot_opcode=-1;
+    integer floppy=0,expected_boot_opcode=-1,require_scan=0;
+    reg saw_slot7=0,resumed_scan=0,saw_empty_count=0;
+    integer boot_tick=0;
+    reg [7:0] floppy_slot=2;
     integer ticks=0,accepted=0,ops=0,ring_pos=0,request_count=0;
     reg running=0,have_disk=0;
     reg [23:0] pc_ring[0:63];
@@ -85,10 +87,8 @@ module tb_apple_iigs_boot;
     reg [2:0] zip_unlock_prev=0,zip_speed_prev=0,cpu_speed_prev=0;
     reg [3:0] zip_sp_prev=0;
     integer irq_dispatch_fetches=0,rti_opcode_fetches=0;
-    localparam integer FRAME_WIDTH=724,FRAME_HEIGHT=248,FRAME_PIXELS=FRAME_WIDTH*FRAME_HEIGHT;
+    localparam integer FRAME_WIDTH=832,FRAME_HEIGHT=248,FRAME_PIXELS=FRAME_WIDTH*FRAME_HEIGHT;
     reg [23:0] frame_rgb[0:2*FRAME_PIXELS-1];
-    reg [11:0] frame_raw[0:2*FRAME_PIXELS-1];
-    reg seen_shr,seen_legacy,frame_last_mixed;
     reg frame_collecting=0,frame_bad=0,frame_pal=0,frame_write_bank=0,frame_last_bank=0;
     integer frame_pixels=0,complete_frames=0,frame_last_tick=0;
     // Match the production display crop, retaining native 8-bit RGB and
@@ -97,28 +97,18 @@ module tb_apple_iigs_boot;
         integer row;
         if(video_x==0 && video_y==(video_pal ? 9'd232:9'd494))begin
             frame_collecting=1;frame_bad=0;frame_pal=video_pal;frame_pixels=0;
-            seen_shr=0;seen_legacy=0;
         end else if(frame_collecting)begin
             if(video_pal!=frame_pal)frame_bad=1;
-            if(video_x>=2 && video_x<726 &&
+            if(video_x>=2 && video_x<834 &&
                (frame_pal ? (video_y>=232 && video_y<480):
                             (video_y>=494 || (video_y>=250 && video_y<480))))begin
                 row=frame_pal ? int'(video_y)-232 : video_y>=494 ? int'(video_y)-494:int'(video_y)-232;
                 if(row!=frame_pixels/FRAME_WIDTH || int'(video_x)!=2+frame_pixels%FRAME_WIDTH)frame_bad=1;
-                else begin
-                    frame_rgb[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]={video_r,video_g,video_b};
-                    frame_raw[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]=
-                        {video_native[15:12],video_native[10:7],video_native[4:1]};
-                    if(video_x>=44 && video_x<684 && video_y>=256 && video_y<456)begin
-                        if(video_native[16])seen_shr=1;
-                        else seen_legacy=1;
-                    end
-                end
+                else frame_rgb[(frame_write_bank ? FRAME_PIXELS:0)+frame_pixels]={video_r,video_g,video_b};
                 frame_pixels=frame_pixels+1;
-                if(row==FRAME_HEIGHT-1 && video_x==725)begin
+                if(row==FRAME_HEIGHT-1 && video_x==833)begin
                     if(!frame_bad && frame_pixels==FRAME_PIXELS)begin
                         frame_last_bank=frame_write_bank;frame_write_bank=!frame_write_bank;
-                        frame_last_mixed=seen_shr && seen_legacy;
                         complete_frames=complete_frames+1;frame_last_tick=ticks;
                     end
                     frame_collecting=0;
@@ -141,15 +131,12 @@ module tb_apple_iigs_boot;
     task save_rgb_frame(input string path);
         integer fd;
         reg [23:0] rgb;
-        reg [11:0] raw;
         begin
             if(complete_frames!=0)begin
                 fd=$fopen(path,"wb");if(!fd)$fatal(1,"Cannot save RGB frame %s",path);
-                $fwrite(fd,"P6\n724 248\n255\n");
+                $fwrite(fd,"P6\n832 248\n255\n");
                 for(integer i=0;i<FRAME_PIXELS;i=i+1)begin
                     rgb=frame_rgb[(frame_last_bank ? FRAME_PIXELS:0)+i];
-                    raw=frame_raw[(frame_last_bank ? FRAME_PIXELS:0)+i];
-                    if(!frame_last_mixed)rgb={{2{raw[11:8]}},{2{raw[7:4]}},{2{raw[3:0]}}};
                     $fwrite(fd,"%c%c%c",rgb[23:16],rgb[15:8],rgb[7:0]);
                 end
                 $fclose(fd);
@@ -160,7 +147,7 @@ module tb_apple_iigs_boot;
         integer fd;
         begin
             if(save_frame!=0)save_rgb_frame("final-frame.ppm");
-            if(save_frame!=0)$display("BOOT_FRAME complete_frames=%0d last_complete_tick=%0d width=724 height=248 saved=%b",complete_frames,frame_last_tick,complete_frames!=0);
+            if(save_frame!=0)$display("BOOT_FRAME complete_frames=%0d last_complete_tick=%0d width=832 height=248 saved=%b",complete_frames,frame_last_tick,complete_frames!=0);
             if(dump_memory!=0)begin
                 fd=$fopen("final-fast-00-01.bin","wb");if(!fd)$fatal(1,"Cannot save fast backing RAM");
                 for(integer i=0;i<131072;i=i+1)$fwrite(fd,"%c",memory[i>>3][i[2:0]*8+:8]);
@@ -237,13 +224,25 @@ module tb_apple_iigs_boot;
             if(dut.machine_i.cpu.STATE==0)begin
                 if(dut.cpu_valid && dut.machine_i.cpu_addr==24'he10010)irq_dispatch_fetches<=irq_dispatch_fetches+1;
                 if(dut.cpu_valid && dut.cpu_read_data==8'h40)rti_opcode_fetches<=rti_opcode_fetches+1;
+                if(floppy!=0 && dut.cpu_valid && !bootblock_seen)begin
+                    if(dut.machine_i.cpu_addr==24'h00c700 && !saw_slot7)begin
+                        saw_slot7<=1;
+                        $display("BOOT_MILESTONE slot7 ticks=%0d",ticks);
+                    end
+                    if(saw_slot7 && dut.machine_i.cpu_addr==24'h00faba && !resumed_scan)begin
+                        resumed_scan<=1;
+                        $display("BOOT_MILESTONE resumed_scan ticks=%0d",ticks);
+                    end
+                    if(dut.machine_i.cpu_addr==24'h00c600 || dut.machine_i.cpu_addr==24'h00c500)
+                        $display("BOOT_MILESTONE floppy_entry ticks=%0d pc=%06x",ticks,dut.machine_i.cpu_addr);
+                end
                 pc_ring[ring_pos]<=dut.machine_i.cpu_addr;
                 op_ring[ring_pos]<=dut.cpu_read_data;ring_pos<=(ring_pos+1)&63;ops<=ops+1;
                 if(media_completions!=0 && dut.machine_i.cpu_addr<(rom==3 ? 24'hfc0000:24'hf80000))ram_ops<=ram_ops+1;
                 if(media_completions!=0 && dut.machine_i.cpu_addr==24'h000801 && !bootblock_seen)begin
                     if(dut.cpu_read_data!=(expected_boot_opcode>=0 ? expected_boot_opcode[7:0]:disk_image[media_offset+1]))
                         $fatal(1,"Bootblock opcode differs from exact disk byte");
-                    bootblock_seen<=1;$display("BOOT_MILESTONE exact_disk_bootblock_opcode ticks=%0d pc=%06x opcode=%02x",ticks,dut.machine_i.cpu_addr,dut.cpu_read_data);
+                    boot_tick<=ticks;bootblock_seen<=1;$display("BOOT_MILESTONE exact_disk_bootblock_opcode ticks=%0d pc=%06x opcode=%02x",ticks,dut.machine_i.cpu_addr,dut.cpu_read_data);
                 end
                 if(media_completions!=0 && dut.machine_i.cpu_addr==24'he10010 && !irq_dispatch_seen)begin
                     irq_dispatch_seen<=1;
@@ -263,6 +262,17 @@ module tb_apple_iigs_boot;
             save_rgb_frame("progress-frame.ppm");
             $display("BOOT_PROGRESS_FRAME ticks=%0d last_complete_tick=%0d complete_frames=%0d",ticks,frame_last_tick,complete_frames);
         end
+    end
+    // The MMU excludes external slots from IO. Observe the actual card
+    // strobe so that motherboard aliases cannot satisfy the scan test.
+    always @(posedge dut.clk14)if(running && dut.native_commit_q && !dut.machine_reset &&
+            dut.machine_i.device_select[7] && saw_slot7 && !resumed_scan)begin
+        if(!dut.bus_write && dut.bus_addr[7:0]==8'hff && dut.machine_i.hdd.present_count==0)begin
+            saw_empty_count<=1;
+            $display("BOOT_MILESTONE empty_smartport ticks=%0d",ticks);
+        end
+        if(require_scan!=0 && (dut.bus_write || dut.bus_addr[7:0]==8'hf0))
+            $fatal(1,"Empty SmartPort boot touched HDD command registers");
     end
     always @(posedge dut.clk14)if(running && dut.native_commit_q && !dut.machine_reset && dut.machine_i.IO)begin
         last_io<=dut.bus_addr;last_io_write<=dut.bus_write;last_io_data<=dut.bus_write ? dut.bus_write_data:dut.machine_i.cpu_din;
@@ -292,7 +302,7 @@ module tb_apple_iigs_boot;
             if(media_request_valid)begin
                 request_id=media_request_id;request_generation=media_request_generation;
                 request_lba=media_request_lba;request_blocks=media_request_block_count;request_write=media_request_write;
-                if(request_blocks!=(floppy!=0 ? 16'h0202:16'h0002) || request_generation!=2)
+                if(request_blocks!=(floppy!=0 ? {floppy_slot,8'd2}:16'h0002) || request_generation!=2)
                     $fatal(1,"Unsupported bootstrap media tuple blocks=%04x generation=%08x",request_blocks,request_generation);
                 request_count=request_count+1;
                 $display("MEDIA_REQUEST count=%0d lba=%0d write=%b gen=%x blocks=%x",request_count,media_request_lba,
@@ -353,6 +363,7 @@ module tb_apple_iigs_boot;
         if($value$plusargs("MIN_READS=%d",min_reads))begin end
         if($value$plusargs("REQUIRE_IRQ=%d",require_irq_dispatch))begin end
         if($value$plusargs("FLOPPY=%d",floppy))begin end
+        if($value$plusargs("REQUIRE_SCAN=%d",require_scan))begin end
         if(writable_disk!=0 && floppy!=0)$fatal(1,"Writable fixture support is HDD-only");
         if($value$plusargs("BOOT_OPCODE=%d",expected_boot_opcode))begin end
         if(rom==3)begin
@@ -366,6 +377,11 @@ module tb_apple_iigs_boot;
             fd=$fopen(disk_path,"rb");if(!fd)$fatal(1,"Cannot open exact private media");
             n=$fread(disk_image,fd);$fclose(fd);media_bytes=n;have_disk=1;
             if($value$plusargs("OFFSET=%d",media_offset))begin end
+            if(floppy!=0)begin
+                // WOZ2 INFO disk type: 1 = 5.25-inch, 2 = 3.5-inch.
+                if(disk_image[21]==1)floppy_slot=3;
+                else if(disk_image[21]!=2)$fatal(1,"Unknown WOZ disk type");
+            end
             $display("PRIVATE_MEDIA bytes=%0d offset=%0d",media_bytes,media_offset);
         end
         for(integer i=0;i<256;i=i+1)begin io_reads[i]=0;io_writes[i]=0;end
@@ -380,13 +396,18 @@ module tb_apple_iigs_boot;
         media_slot=4;media_kind=8'h42;media_image_size=1024;media_generation=1;media_mount=1;
         @(negedge core_clk);media_mount=0;
         if(have_disk)begin
-            repeat(40)@(negedge core_clk);media_slot=floppy!=0 ? 2:0;media_kind=floppy!=0 ? 8'h41:8'h43;
+            repeat(40)@(negedge core_clk);media_slot=floppy!=0 ? floppy_slot:0;media_kind=floppy!=0 ? 8'h41:8'h43;
             media_image_size=floppy!=0 ? media_bytes:(media_bytes-media_offset)/512;
             media_generation=2;media_read_only=writable_disk==0;media_mount=1;
             @(negedge core_clk);media_mount=0;
         end
         repeat(40)@(negedge core_clk);core_reset_request=0;running=1;
-        repeat(max_ticks)@(negedge core_clk);
+        repeat(max_ticks)begin
+            @(negedge core_clk);
+            // For the scan test, include 50 ms of guest execution after
+            // the exact boot opcode. Other tests retain their full budget.
+            if(require_scan!=0 && bootblock_seen && ticks-boot_tick>=5000000)break;
+        end
         #1; // Let the final negedge frame sample finish before saving it.
         summary();
         $display("BOOT_RESULT rtc_control_writes=%0d media_requests=%0d media_completions=%0d media_reads=%0d media_writes=%0d bootblock_seen=%b ram_ops=%0d last_brk=%06x brk_repeats=%0d",rtc_control_writes,request_count,media_completions,media_reads,media_writes,bootblock_seen,ram_ops,last_brk,brk_repeats);
@@ -402,6 +423,8 @@ module tb_apple_iigs_boot;
         for(integer i=0;i<256;i=i+1)if(io_reads[i] || io_writes[i])$display("IO_COUNTS C0%02x read=%0d write=%0d",i,io_reads[i],io_writes[i]);
         if(trace_zipgs!=0)for(integer i=0;i<8;i=i+1)
             $display("CPU_SPEED_TIME code=%0d primary_ticks=%0d accepted_cycles=%0d",i,speed_ticks[i],speed_accepted[i]);
+        if(require_scan!=0 && (!resumed_scan || !saw_empty_count || dut.machine_i.hdd.present_count!=0))
+            $fatal(1,"Missing empty SmartPort scan handoff or unexpected HDD command");
         if(rtc_control_writes==0)$fatal(1,"RTC C034 control writes never reached the clock");
         if(!have_disk || media_reads<min_reads || !bootblock_seen || ram_ops==0)
             $fatal(1,"Actual disk boot milestones not reached within primary tick budget");

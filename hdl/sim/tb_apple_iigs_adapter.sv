@@ -24,7 +24,6 @@ module tb_apple_iigs_adapter;
     reg media_write_data_ready=0;
     wire media_state_mounted,media_state_dirty,media_state_eject_pending;
     wire [31:0] core_id;wire ready,load_error,rom_loaded;
-    wire [16:0] video_native;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
@@ -366,6 +365,8 @@ module tb_apple_iigs_adapter;
     initial begin
         if(!$value$plusargs("HDD_ROM=%s",rom_path))$fatal(1,"licensed HDD ROM fixture required");
         $readmemh(rom_path,hdd_rom);
+        smartport_discovery(0,8'h10);
+        smartport_discovery(7,8'h11);
         for(integer speed=0;speed<8;speed=speed+1)begin
             memory[24'h020000>>3]=0;
             start_machine(0,speed);wait_stopped();

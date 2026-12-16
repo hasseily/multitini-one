@@ -36,7 +36,7 @@ def generate_iigs() -> str:
     text = replace(text, "   input              reset,", "   // Runtime auxiliary ROM upload, only while the machine is held in reset.\n" +
                    "   // 0000=CHAR,1000=ADB3,2000=HDD,3000=ADB1; each window is 4KiB.\n" +
                    rom_inputs(16) + "output cpu_valid,\noutput [9:0] video_x,\noutput [8:0] video_y,\noutput video_pal,\noutput [6:0] video_left,\n" +
-                   "   input              reset,")
+                   "output [11:0] video_border,\n   input              reset,")
     # Keep the external raw bus cadence visible to the memory adapter. Every
     # internal bus side effect and CPU CE uses the completed cadence instead.
     text = re.sub(r"(?<!\.)\bphi2\b", "bus_phi2", text)
@@ -50,7 +50,7 @@ def generate_iigs() -> str:
     text = replace(text, "        .wren_a(slowram_we),", "        .wren_a(slowram_we & bus_phi2),")
     text = replace(text, "  wire adb_strobe_mux = adb_read | adb_strobe;", "  wire adb_strobe_mux = (adb_read | adb_strobe) & ~mem_stall;")
     text = replace(text, "`ifdef VERILATOR\n        .ce_a(slowram_ce),\n`else\n        .enable_a(slowram_ce),\n`endif", "        .enable_a(slowram_ce),")
-    text = replace(text, "vgc vgc(\n", "vgc vgc(\n        .video_left(video_left),\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
+    text = replace(text, "vgc vgc(\n", "vgc vgc(\n        .video_left(video_left),\n        .video_border(video_border),\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
     text = replace(text, "  adb adb(\n", "  adb adb(\n          .load_rom_clk(load_rom_clk),\n          .load_rom_we(load_rom_we & ((load_rom_addr[15:12]==4'h1) | (load_rom_addr[15:12]==4'h3))),\n          .load_rom_bank(load_rom_addr[13]),\n          .load_rom_addr(load_rom_addr[11:0]),\n          .load_rom_data(load_rom_data),\n")
     text = replace(text, "    hdd hdd(\n", "    hdd hdd(\n        .load_rom_clk(load_rom_clk),\n        .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h2)),\n        .load_rom_addr(load_rom_addr[11:0]),\n        .load_rom_data(load_rom_data),\n")
     text = smartport_iigs(text)
@@ -655,7 +655,7 @@ def generate_zipgs() -> str:
 
 def generate_vgc() -> str:
     text = upstream("rtl/vgc.v")
-    text = replace(text, "module vgc (\n", NOTICE + "module vgc (\n    output [6:0] video_left,\n" + rom_inputs())
+    text = replace(text, "module vgc (\n", NOTICE + "module vgc (\n    output [6:0] video_left,\n    output reg [11:0] video_border,\n" + rom_inputs())
     # The GS can draw in the border with multiple C034 writes on one line.
     start = text.index("// Latched border color")
     end = text.index("// one cycle before", start)
@@ -666,7 +666,9 @@ def generate_vgc() -> str:
     text = replace(text, "// Use latched border color for consistent horizontal lines during raster effects\n"
                    "wire [11:0] BORGB = palette_rgb_r[bordercolor_latched];",
                    "// Sample the current C034 register at every border pixel.\n"
-                   "wire [11:0] BORGB = palette_rgb_r[BORDERCOLOR];")
+                   "wire [11:0] BORGB = palette_rgb_r[BORDERCOLOR];\n"
+                   "// Preserve the border stream under active video for the display pipeline.\n"
+                   "always @(posedge clk_vid) if (ce_pix) video_border <= BORGB;")
     # Prepare both renderers before their visible windows. Legacy video
     # does not drive the floating bus in the SHR palette fetch interval.
     text = replace(text, "assign video_addr = SHRG ? video_addr_shrg : video_addr_ii;",
@@ -919,7 +921,6 @@ module hdd #(parameter EXTERNAL_BUS=0)(
     wire unit_valid=!reg_command[7] || (reg_unit>=1 && reg_unit<=8);
     wire current_unit_mounted=unit_valid && hdd_mounted[hdd_unit];
     wire current_unit_protect=hdd_protect[hdd_unit];
-    wire any_unit_mounted=|hdd_mounted;
     wire [31:0] block_number=reg_command[7] ? {reg_block_v,reg_block_u,reg_block_h,reg_block_l} : {16'd0,reg_block_h,reg_block_l};
     wire [31:0] current_size=current_unit_mounted ? hdd_size[hdd_unit] : 32'd0;
     wire [15:0] legacy_size=|current_size[31:16] ? 16'hffff : current_size[15:0];
@@ -1055,7 +1056,9 @@ module hdd #(parameter EXTERNAL_BUS=0)(
             14:D_OUT<=current_size[31:24];
             15:D_OUT<={present_count,2'b00,current_unit_mounted && current_unit_protect,current_unit_mounted};
         endcase
-        else if(IO_SELECT && RD)D_OUT<=any_unit_mounted ? rom_dout : 8'hff;
+        // The controller remains visible with no media. Its C7 boot entry
+        // checks the mounted count and resumes the firmware slot search.
+        else if(IO_SELECT && RD)D_OUT<=rom_dout;
     end
     bram #(.widthad_a(9)) sector_ram(
         .clock_a(CLK_14M),.wren_a(ram_we),.address_a(hps_ram_addr),.data_a(ram_di),.q_a(sector_dma_q),
@@ -2007,11 +2010,25 @@ def generate_mcode() -> str:
       always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
    end
 """+text[end:]
-    text=replace(text,"output logic [9:0] LOW_MODE,", "output logic [3:0] BANK_MODE,\n   output logic [9:0] LOW_MODE,")
+    text=replace(text,"output logic [9:0] LOW_MODE,", "output logic [3:0] BANK_MODE, STAGED_BANK,\n   output logic [9:0] LOW_MODE,")
     start=text.index("   always @(posedge CLK or negedge RST_N) begin\n      if (!RST_N) LOW_MODE")
     text=text[:start]+"""   function automatic logic [3:0] bank_mode(input MicroInst_r op);
       return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
    endfunction
+   // Combine the bank and offset selects in the microstore. The live
+   // address mux needs only PBR, DBR, AB or the staged result. Direct
+   // page and bank-zero addresses have no bank source asserted.
+   function automatic logic [3:0] staged_bank(input MicroInst_r op);
+      logic [9:0] mode;
+      logic [3:0] banks;
+      mode=low_mode(op,0);
+      banks=bank_mode(op);
+      return mode[0] || mode[1] || mode[4] ? {1'b0,banks[2:0]} : 4'b1000;
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) STAGED_BANK<=1;
+      else if(EN) STAGED_BANK <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : staged_bank(M_TAB[{IR,state_minus_one[2:0]}]);
+   end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) BANK_MODE<=1;
       else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
@@ -2060,7 +2077,9 @@ def add_cpu_peek_iigs(text: str) -> str:
     text=replace(text,block,block+'\n\n  // The primary CPU read overlay never decodes the HDD DMA bus.\n  wire cpu_peek_io;\n  wire [4:0] cpu_peek_rom;\n  generate if (EXTERNAL_CPU) begin : g_cpu_peek\n'+peek+'\n  end else begin : g_cpu_peek_legacy\n    assign cpu_peek_io=IO;\n    assign cpu_peek_rom=0;\n  end endgenerate')
     text=replace(text,'wire [7:0] zip_rdata;','wire [7:0] zip_rdata;\nwire [7:0] zip_peek_data;')
     text=replace(text,'    .rd_data(zip_rdata),','    .rd_data(zip_rdata),\n    .peek_addr(cpu_addr[2:0]),\n    .peek_data(zip_peek_data),')
-    text=replace(text,"assign cpu_local_read = IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011);", "assign cpu_local_read = EXTERNAL_CPU ? (cpu_peek_io && cpu_we_n && zip_unlocked && (cpu_addr[7:3]==5'b01011)) :\n    (IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011));")
+    text=replace(text,"assign cpu_local_read = IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011);", """// C058-C05F never goes through the external slot I/O selector.
+assign cpu_local_read = EXTERNAL_CPU ? (cpu_iolc_bank && cpu_we_n && zip_unlocked && cpu_addr[15:3]==13'h180b) :
+    (IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011));""")
     return replace(text,'assign cpu_local_data = zip_rdata;','assign cpu_local_data = EXTERNAL_CPU ? zip_peek_data : zip_rdata;')
 
 def add_cpu_peek_zipgs(text: str) -> str:
@@ -2605,7 +2624,11 @@ end
 assign floppy_write_drain=fast_floppy_clock_active || (floppy_fast_history && (|floppy_write_pending));
 assign floppy_engine_ce = EXTERNAL_CPU && (fast_floppy_clock_active ? !fast_floppy_stall : NATIVE_EDGE);
 assign floppy_backend_ce = EXTERNAL_CPU && (floppy_write_drain || NATIVE_EDGE);
-assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && cpu_peek_io && cpu_addr[7:4]==4'hE;
+// C0Ex is always slot 6. Resolve the constant slot and the C0Ex window
+// in parallel with the logical bank, bypassing the variable slot mux.
+assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid &&
+    (EXTERNAL_CPU ? (cpu_iolc_bank && !SLTROMSEL[6] && cpu_addr[15:4]==12'hc0e) :
+                    (cpu_peek_io && cpu_addr[7:4]==4'hE));
 assign cpu_floppy_guard = fast_floppy_active &&
     ((iwm_holdoff!=0 && iwm_selected_media) || floppy_timing_hold);
 assign cpu_floppy_slow = !CYAREG[7] ||
@@ -2983,9 +3006,37 @@ def parallel_flux_position(text: str) -> str:
     text=text.replace("effective_bit_position + 1 >= track_bit_count_17","wrap_next_bit")
     return text.replace("effective_bit_position+1>=track_bit_count_17","wrap_next_bit")
 
+def bounded_floppy_step(flux: str) -> str:
+    """Fold the 5.25-inch release detent into the normal saturating step."""
+    flux=replace(flux, """        integer phase_change;
+        integer new_phase;
+        integer snap_diff;""", """        reg signed [2:0] phase_change;
+        reg signed [9:0] new_phase;""")
+    flux=replace(flux,"                new_phase = {23'd0, head_phase};\n","")
+    start=flux.index("                    new_phase = {23'd0, head_phase} + phase_change;")
+    flux=flux[:start]+flux[flux.index("                    // Remember the last VALIDLY-HELD",start):]
+    start=flux.index("                    if (snap_pole != 4'd15) begin")
+    end=flux.index("            end  // motor_spinning",start)
+    return flux[:start]+"""                    // A signed 3-bit difference wraps to [-4,3], including
+                    // the negative tie at the pole opposite the head.
+                    if (snap_pole != 4'd15)
+                        phase_change = $signed(snap_pole[2:0] - head_phase[2:0]);
+                end
+                if (step_hold_cnt >= PHASE_DEBOUNCE) begin
+                    new_phase = $signed({1'b0,head_phase}) + {{7{phase_change[2]}},phase_change};
+                    if (new_phase[9])
+                        head_phase <= 9'd0;
+                    else if (new_phase[8:0] > MAX_PHASE_525[8:0])
+                        head_phase <= MAX_PHASE_525[8:0];
+                    else
+                        head_phase <= new_phase[8:0];
+                end
+            end
+"""+flux[end:]
+
 def generate_track_length_geometry(ports: dict[str, str]) -> None:
     # Introduce the optional double-sided track geometry path at the adapter interface.
-    flux=ports["flux_drive.sv"]
+    flux=bounded_floppy_step(ports["flux_drive.sv"])
     flux=replace(flux,"module flux_drive (","module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (\n    input wire [65:0] TRACK_LENGTH_SOURCES=66'd0,")
     angular_start=flux.index("    wire [17:0] twice_track")
     angular_end=flux.index("    task automatic load_bit_timers;",angular_start)
@@ -3040,20 +3091,27 @@ def generate_track_length_geometry(ports: dict[str, str]) -> None:
         end
     endfunction
     wire [49:0] geometry;
+    wire track_has_bits;
     generate if (SPLIT_TRACK_LENGTH) begin: g_selected_track_geometry
         wire [49:0] cached_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[31:0]);
         wire [49:0] pending_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[63:32]);
         wire cached=TRACK_LENGTH_SOURCES[65],pending=TRACK_LENGTH_SOURCES[64];
+        // A pending length is selected only when nonzero. Reduce the
+        // cached candidate in parallel with the track ID comparison.
+        assign track_has_bits=pending || (cached && |TRACK_LENGTH_SOURCES[31:0]);
         assign geometry=(cached_geometry & {50{cached}}) | (pending_geometry & {50{pending}}) |
                         ({bit_position,33'b0} & {50{!cached && !pending}});
     end else begin: g_track_geometry
+        assign track_has_bits=|TRACK_BIT_COUNT;
         assign geometry=angular_geometry(bit_position,TRACK_BIT_COUNT);
     end endgenerate
     wire [16:0] effective_bit_position=geometry[49:33];
     wire [15:0] byte_index=geometry[32:17],prefetch_byte_index=geometry[16:1];
     wire wrap_next_bit=geometry[0];
 """
-    ports["flux_drive.sv"]=flux[:angular_start]+geometry+flux[angular_end:byte_start]+flux[byte_end:wrap_start]+flux[wrap_end:lookahead_start]+flux[lookahead_end:]
+    flux=flux[:angular_start]+geometry+flux[angular_end:byte_start]+flux[byte_end:wrap_start]+flux[wrap_end:lookahead_start]+flux[lookahead_end:]
+    flux=re.sub(r"\bTRACK_BIT_COUNT\s*>\s*0\b","track_has_bits",flux)
+    ports["flux_drive.sv"]=flux.replace("TRACK_BIT_COUNT == 0 &&","!track_has_bits &&")
     woz=ports["woz_floppy_controller.sv"]
     woz=replace(woz,"    output wire [31:0] bit_count,","    output wire [65:0] track_length_sources,\n    output wire [31:0] bit_count,")
     woz=replace(woz,"    assign bit_count =", """    // Both candidate lengths feed the double-sided rotational arithmetic.
@@ -3207,27 +3265,25 @@ def outputs() -> dict[str, str]:
 
     cpu=result["P65C816.sv"]
     cpu=replace(cpu,'parameter SPLIT_READ=0','parameter SPLIT_READ=0, STAGE_ADDRESS=0')
+    cpu=replace(cpu,'wire [3:0] bank_mode;', 'wire [3:0] bank_mode,staged_bank;')
+    cpu=replace(cpu,'.BANK_MODE(bank_mode)', '.BANK_MODE(bank_mode),.STAGED_BANK(staged_bank)')
     cpu=replace(cpu,'   input DIN_USE_L0=0,','   input DIN_USE_L0=0,\n   output ADDRESS_READY,')
     cpu=replace(cpu,'   assign A_OUT={bank,word_addr,quick_low};', """   wire [23:0] full_addr={bank,word_addr,quick_low};
    if (STAGE_ADDRESS) begin : g_staged_address
       // Program fetches and unadjusted data addresses feed the bus directly.
       // For an increment, stack or vector cycle, the memory system waits for
       // the complete address register before it begins a transaction.
-      wire direct=low_mode[0] || low_mode[4] || (low_mode[1] && (!bank_mode[2] || !AA[16]));
-      // A carried AB:AA is deliberately unready on its first edge. The
-      // stalled edge samples its bank. A ready first edge always uses AB;
-      // every held edge uses the bank of that same, stable transaction.
-      // The carry never selects the 24-bit address before the L0 lookup.
+      // A carried AB:AA already waits one edge for the full address.
+      // Reuse that bank instead of selecting a second, separately held
+      // AB through the previous cycle's clock-enable feedback.
       reg captured;
-      reg [7:0] held_long_bank;
-      always @(posedge CLK) held_long_bank<=AA[16] ? AB+8'd1 : AB;
-      wire [7:0] selected_ab=captured ? held_long_bank : AB;
-      wire [7:0] direct_bank=({8{bank_mode[0]}} & PBR) |
-          ({8{bank_mode[1]}} & DBR) | ({8{bank_mode[2]}} & selected_ab);
-      wire direct_offset_mode=low_mode[0] || low_mode[1] || low_mode[4];
+      reg [23:0] computed_addr;
+      wire use_computed_bank=staged_bank[3] || (staged_bank[2] && AA[16]);
+      wire [7:0] selected_bank=({8{staged_bank[0]}} & PBR) |
+          ({8{staged_bank[1]}} & DBR) | ({8{staged_bank[2] && !AA[16]}} & AB) |
+          ({8{use_computed_bank}} & computed_addr[23:16]);
       wire [15:0] direct_offset=({16{low_mode[0]}} & PC) |
           ({16{low_mode[1]}} & AA[15:0]) | ({16{low_mode[4]}} & DX);
-      reg [23:0] computed_addr;
       // A raw AB:AA access with idle address-generator controls leaves AA,
       // its bank carry and AB intact. While that byte is on the direct bus,
       // its registered neighbor can serve the following AB:AA+1 cycle.
@@ -3244,8 +3300,8 @@ def outputs() -> dict[str, str]:
       always @(posedge CLK or negedge RST_N)
          if (!RST_N) captured<=0;
          else captured<=!CE;
-      assign ADDRESS_READY=direct || captured || next_long_byte;
-      assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} : computed_addr;
+      assign ADDRESS_READY=!use_computed_bank || captured || next_long_byte;
+      assign A_OUT={selected_bank,staged_bank[3] ? computed_addr[15:0] : direct_offset};
    end else begin
       assign ADDRESS_READY=1;
       assign A_OUT=full_addr;

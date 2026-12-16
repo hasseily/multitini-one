@@ -16,10 +16,7 @@ module multitini_video_capture #(
     parameter bit SHARED_PIXEL_RESET=1'b0,
     // Sparse source streams can end early on a malformed chip field. Never
     // concatenate their partial pixels with the following field.
-    parameter bit ABORT_INCOMPLETE_ON_VBLANK=1'b0,
-    // Fixed geometry only. Each pair of rows contains two versions of
-    // the same line. Sample source_alt on completion to choose the slot's version.
-    parameter bit ROW_VARIANTS=1'b0
+    parameter bit ABORT_INCOMPLETE_ON_VBLANK=1'b0
 ) (
     input wire [11:0] display_view_x, display_view_y, display_view_width, display_view_height,
     input wire [3:0] display_scale_num, display_scale_den,
@@ -151,14 +148,10 @@ module multitini_video_capture #(
         .src_valid(arm_launch),.src_ready(arm_ready),.dst_clk(pixel_clk),.dst_resetn(mailbox_pixel_run),
         .dst_data(unused_arm),.dst_valid(arm_valid_pixel),
         .dst_ready((!pixel_run || (vblank_start && !capturing && finish_ready)) && (!PROFILED || profile_ready)));
-    localparam integer FINISH_BITS=ROW_VARIANTS ? 2 : 1;
-    reg finish_alt;
-    wire [FINISH_BITS-1:0] finish_data;
-    assign finish_bad_control=finish_data[0];
-    multitini_async_mailbox #(.WIDTH(FINISH_BITS),.DRAIN_ON_RESET(1'b1)) finish_mailbox(
-        .src_clk(pixel_clk),.src_resetn(mailbox_pixel_run),.src_data(FINISH_BITS'({finish_alt,finish_bad})),
+    multitini_async_mailbox #(.WIDTH(1),.DRAIN_ON_RESET(1'b1)) finish_mailbox(
+        .src_clk(pixel_clk),.src_resetn(mailbox_pixel_run),.src_data(finish_bad),
         .src_valid(finish_launch),.src_ready(finish_ready),.dst_clk(clk),.dst_resetn(resetn),
-        .dst_data(finish_data),.dst_valid(finish_valid),.dst_ready(1'b1));
+        .dst_data(finish_bad_control),.dst_valid(finish_valid),.dst_ready(1'b1));
 
     // The source ratios are fixed for a core image. Track their small phases
     // instead of putting coordinate subtraction/modulo on the pixel-to-FIFO
@@ -198,7 +191,7 @@ module multitini_video_capture #(
     cdc_bit_sync skip_sync(.clk(clk),.resetn(resetn),.din(skipped_toggle),.dout(skipped_control));
     always @(posedge pixel_clk) begin
         if(!pixel_run) begin
-            capturing<=0;capture_bad<=0;finish_launch<=0;finish_bad<=0;finish_alt<=0;
+            capturing<=0;capture_bad<=0;finish_launch<=0;finish_bad<=0;
             pack_index<=0;pack<=0;sample_count<=0;skipped_toggle<=0;
             active_alt_pixel<=0;active_profile_pixel<=0;active_weave_pixel<=0;profile_launch<=0;
             if(PROFILED && arm_valid_pixel && profile_ready)profile_launch<=1;
@@ -223,7 +216,6 @@ module multitini_video_capture #(
                 sample_count<=sample_count+1'b1;
                 if(pack_index==3 && (fifo_full || fifo_write_busy))capture_bad<=1;
                 if(sample_count==selected_frame_pixels-1)begin
-                    finish_alt<=ROW_VARIANTS && source_alt;
                     capturing<=0;
                     finish_bad<=capture_bad || !machine_ready || !enable_pixel || fifo_full || fifo_write_busy;
                     finish_launch<=1;
@@ -287,7 +279,6 @@ module multitini_video_capture #(
             skipped_previous<=skipped_control;
             if(skipped_control!=skipped_previous)drops<=drops+1'b1;
             if(finish_valid)begin ended<=1;failed<=failed || finish_bad_control;end
-            if(ROW_VARIANTS && finish_valid)frame_alt_control<=finish_data[FINISH_BITS-1];
             if(PROFILED && profile_valid)begin
                 frame_profile_control<=received_profile;frame_alt_control<=received_profile==1;
                 frame_weave_control<=profile_data[0];profile_received<=1;profile_pending<=0;
@@ -313,7 +304,7 @@ module multitini_video_capture #(
                     else if(staged==16 && profile_received)begin state<=ADDRESS;beat<=0;end
                     else if(fifo_read)begin staging[staged]<=fifo_data;staged<=staged+1'b1;end
                     else if(ended && completed_bursts==selected_frame_bursts)begin
-                        slot_alt[producer[1:0]]<=(PROFILED || ROW_VARIANTS) && frame_alt_control;
+                        slot_alt[producer[1:0]]<=PROFILED && frame_alt_control;
                         slot_profile[producer[1:0]*2+:2]<=PROFILED ? frame_profile_control:2'd0;
                         if (&producer[1:0]) previous_group<=producer[31:2];
                         producer<=producer+1'b1;state<=IDLE;

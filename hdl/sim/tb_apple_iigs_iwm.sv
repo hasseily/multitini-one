@@ -33,8 +33,10 @@ module tb_apple_iigs_iwm;
     integer bit_count=0,expected_count=0;
     reg [7:0] expected[0:4095];
     always @(posedge clk)bram_data<=track[bram_addr];
-    flux_drive drive(
-      .IS_35_INCH(1'b1),.DRIVE_ID(2'd2),.CLK_14M(clk),.RESET(reset),.CLOCK_ENABLE(drive_ce),
+    reg [65:0] length_sources;
+    flux_drive #(.SPLIT_TRACK_LENGTH(1)) drive(
+      .TRACK_LENGTH_SOURCES(scenario==7 ? length_sources : {2'b10,32'd0,32'(bit_count)}),
+      .IS_35_INCH(scenario!=7),.DRIVE_ID(2'd2),.CLK_14M(clk),.RESET(reset),.CLOCK_ENABLE(drive_ce),
       .PHASES(sony_phases),.IMMEDIATE_PHASES(sony_phases),.IWM_MODE(mode[4:0]),
       .LATCHED_SENSE_REG(scenario == 4 ? 3'b011 : scenario == 5 ? mechanics_sense : 3'd0),
       .MOTOR_ON(1'b1),.SW_MOTOR_ON(1'b1),.DISKREG_SEL(scenario == 4 || (scenario == 5 && mechanics_sel)),
@@ -184,6 +186,42 @@ module tb_apple_iigs_iwm;
         append_byte(8'hd5,0);append_byte(8'haa,0);append_byte(8'had,0);
       end
       repeat(32)@(negedge clk);reset=0;
+      if (scenario == 7) begin
+        integer pole,diff,target;
+        wait(spinning);
+        // For each legal head position inject a debounced release. Use
+        // the original integer wrap and clamp as an independent oracle.
+        for(integer head=0;head<140;head++)for(integer coil=0;coil<16;coil++)begin
+          @(negedge clk);
+          drive.head_phase=9'(head);
+          drive.prev_phases_525=4'h1;
+          drive.last_valid_phases=4'(coil);
+          drive.step_hold_cnt=drive.PHASE_DEBOUNCE;
+          case(coil)
+            1:pole=2; 2:pole=4; 4:pole=6; 8:pole=0;
+            3:pole=3; 6:pole=5; 12:pole=7; 9:pole=1;
+            default:pole=head%8;
+          endcase
+          diff=pole-head%8;
+          if(diff>3)diff-=8;
+          if(diff< -4)diff+=8;
+          target=head+diff;
+          if(target<0)target=0;
+          if(target>139)target=139;
+          @(negedge clk);
+          if(head_qtrack!==9'(target))$fatal(1,"head %0d coil %h landed %0d expected %0d",head,coil,head_qtrack,target);
+        end
+        for(integer bit_no=0;bit_no<32;bit_no++)begin
+          for(integer sel=0;sel<4;sel++)begin
+            length_sources={sel==1 || sel==3,sel==2,32'b1<<bit_no,sel==1 ? 32'b1<<bit_no : 32'd0};
+            bit_count=sel==1 || sel==2 ? 1<<bit_no : 0;
+            @(negedge clk);
+            if(drive.track_has_bits!==(bit_count!=0))$fatal(1,"track length bit %0d select %0d",bit_no,sel);
+          end
+        end
+        $display("PASS: 2240 floppy head releases and 128 cached, pending and empty lengths");
+        $finish;
+      end
       if (scenario == 5) begin
         track_loaded = 0;
         command_ticks = native_ticks;

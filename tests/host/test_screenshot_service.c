@@ -123,9 +123,9 @@ static uint32_t big32_at(size_t offset)
     (uint32_t)written[offset+2U]<<8|written[offset+3U]; }
 static void iigs_capture(void)
 {
-    for(unsigned geometry=0U;geometry<2U;++geometry)for(unsigned mode=0U;mode<2U;++mode) {
-        const unsigned width=geometry ? 724U:640U,height=geometry ? 496U:400U;
-        const unsigned stride=geometry ? 1536U:1280U;
+    for(unsigned geometry=0U;geometry<3U;++geometry)for(unsigned mode=0U;mode<2U;++mode) {
+        const unsigned width=geometry==2U ? 832U:geometry ? 724U:640U,height=geometry ? 496U:400U;
+        const unsigned stride=geometry==2U ? 1664U:geometry ? 1536U:1280U;
         reset_test();
         registers[MT_REG_ABI_VERSION/4U]=22U;
         registers[MT_REG_CORE_ID/4U]=MT_IIGS_CORE_ID;
@@ -163,7 +163,7 @@ static void amiga_capture(void)
     static const unsigned screen_w[]={1920U,1024U,1200U,1280U,1360U,1680U};
     static const unsigned screen_h[]={1080U,768U,800U,1024U,768U,1050U};
     static const unsigned active_scale[]={2U,1U,1U,2U,1U,2U};
-    for(unsigned geometry=0U;geometry<2U;++geometry)
+    for(unsigned geometry=0U;geometry<3U;++geometry)
     for(unsigned mode=0U;mode<6U;++mode)for(unsigned full=0U;full<2U;++full) {
         const unsigned width=geometry!=0U ? 640U:720U,height=geometry!=0U ? 512U:576U;
         const unsigned stride=geometry!=0U ? 1280U:1536U;

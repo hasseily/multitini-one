@@ -46,13 +46,14 @@ def main():
     after={p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in tracked}
     if after!=hashes:raise RuntimeError('Video inputs changed during verification')
     (build/'validation.json').write_text(json.dumps({'schema':1,'status':'PASS','passed':True,
-        'source_sha256':hashes,'geometry':{'width':724,'height':496,'stride_pixels':768,
-        'border_x':42,'border_source_rows':24,'row_duplication':2},
-        'checked_frames':7,'checked_samples':2666496,'checked_active_pixels':1792000,
-        'checked_border_pixels':721728,'checked_padding_samples':152768,
+        'source_sha256':hashes,'geometry':{'width':832,'height':496,'stride_pixels':832,
+        'border_x':96,'border_source_rows':24,'row_duplication':2},
+        'checked_frames':7,'checked_samples':2888704,'checked_active_pixels':1792000,
+        'checked_border_pixels':1096704,'checked_padding_samples':0,
         'checks':['CRT 80256 pixels, both directions, rapid reversals and PAL restart',
+        'Split C034 raster at stock speed, joins at frame x=288 and x=544, independent border and image taps',
         'native line colors in all four border bands','all 640x200 active pixels',
-        'NTSC 494..511/250..479 and PAL 232..479 row mapping','44 zero stride samples per row',
+        'NTSC 494..511/250..479 and PAL 232..479 row mapping','no row padding',
         'missing pixels/lines reject fields','readiness/reset abort and fresh-field recovery',
         'bidirectional PAL/NTSC changes reject mixed fields']},indent=2)+'\n')
     return 0

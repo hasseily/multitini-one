@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 static uint32_t read32(FILE *file) {
@@ -29,7 +30,8 @@ static std::vector<uint32_t> read_ram(FILE *f,std::vector<uint8_t>&ram,bool load
     return addresses;
 }
 int main(int argc,char **argv) {
-    if(argc!=2)return 2;
+    const bool stalls=argc==3 && std::strcmp(argv[2],"--stall")==0;
+    if(argc!=2 && !stalls)return 2;
     FILE *f=std::fopen(argv[1],"rb");if(!f)return 2;
     VerilatedContext context;
     VP65C816 cpu(&context);auto *r=cpu.rootp;
@@ -65,6 +67,27 @@ int main(int argc,char **argv) {
         bool completed=false;
         const bool move=opcode==0x44 || opcode==0x54;
         for(unsigned cycle=0;cycle<(move?expected_cycles:64);cycle++) {
+            // A preparation edge never touches RAM or counts as a guest
+            // cycle. Exercise held direct and carried addresses as well.
+            if(stalls) {
+                cpu.CE=0;cpu.eval();
+                if(!cpu.ADDRESS_READY) {
+                    cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
+                    if(!cpu.ADDRESS_READY) {
+                        std::fprintf(stderr,"Address still unready op=%02x vector=%u cycle=%u\n",opcode,index,cycle);
+                        return 3;
+                    }
+                }
+                if(((cycle+test)&3)==0) {
+                    const uint32_t held=cpu.A_OUT;
+                    cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
+                    if(!cpu.ADDRESS_READY || held!=cpu.A_OUT) {
+                        std::fprintf(stderr,"Address changed op=%02x vector=%u cycle=%u %06x -> %06x\n",opcode,index,cycle,held,cpu.A_OUT);
+                        return 4;
+                    }
+                }
+                cpu.CE=1;cpu.eval();
+            }
             cpu.D_IN=ram[cpu.A_OUT];
             cpu.DIN_USE_L0=(cycle+test)&1;
             cpu.DIN_L0=cpu.DIN_USE_L0 ? cpu.D_IN : cpu.D_IN ^ 0xff;

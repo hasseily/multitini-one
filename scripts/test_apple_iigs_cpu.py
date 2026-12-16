@@ -41,6 +41,7 @@ def main() -> int:
     parser.add_argument("--build-dir",type=Path,default=ROOT/"build/apple-iigs-cpu-tests")
     parser.add_argument("--opcodes",nargs="+",default=DEFAULT_OPS)
     parser.add_argument("--all-opcodes",action="store_true",help="run all256 opcodes in both modes")
+    parser.add_argument("--staged-address",action="store_true",help="exercise the board address pipeline with memory stalls")
     parser.add_argument("--fetch",action="store_true",help="download missing pinned MIT vectors into the ignored build checkout")
     parser.add_argument("--fetch-only",action="store_true",help="download without running the CPU")
     parser.add_argument("--accept-documented-boundaries",action="store_true",help="separately classify the44 pinned WDC boundary disagreements; keep unexpected failures fatal")
@@ -113,10 +114,10 @@ def main() -> int:
     env=os.environ.copy();env["PATH"]=str(runtime)+os.pathsep+env.get("PATH","")
     env["VERILATOR_ROOT"]=(runtime.parent/"share/verilator").as_posix()
     sources=production_cpu_sources()
-    directory=build/"model";executable=directory/"cpu-tests.exe"
+    directory=build/("model-staged" if args.staged_address else "model");executable=directory/"cpu-tests.exe"
     model_inputs={path.relative_to(ROOT).as_posix():hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in sources+[ROOT/"hdl/sim/apple_iigs_single_step.cpp",policy_path,Path(__file__).resolve()]}
-    stamp=build/"model_inputs.json"
+    stamp=build/("model_staged_inputs.json" if args.staged_address else "model_inputs.json")
     def run(command,stage):
         log=build/(stage+".log")
         with log.open("w") as f:result=subprocess.run([str(value).replace("\\","/") for value in command],cwd=ROOT,env=env,stdout=f,stderr=subprocess.STDOUT)
@@ -124,17 +125,18 @@ def main() -> int:
         if result.returncode:print(text[-12000:]);raise ValueError(f"65816 {stage} failed: {log}")
         return text
     if not executable.is_file() or not stamp.is_file() or json.loads(stamp.read_text())!=model_inputs:
-        run([runtime/"verilator_bin.exe","-GSPLIT_READ=1","--cc","--public-flat-rw","--top-module","P65C816","--Mdir",directory,"-Wno-fatal",*sources],"generate")
+        run([runtime/"verilator_bin.exe","-GSPLIT_READ=1",f"-GSTAGE_ADDRESS={int(args.staged_address)}","--cc","--public-flat-rw","--top-module","P65C816","--Mdir",directory,"-Wno-fatal",*sources],"generate")
         include=runtime.parent/"share/verilator/include"
         run([runtime/"g++.exe","-std=c++20","-O2","-pthread","-DVL_TIME_CONTEXT","-I"+str(include),"-I"+str(include/"vltstd"),"-I"+str(directory),
              *sorted(directory.glob("*.cpp")),ROOT/"hdl/sim/apple_iigs_single_step.cpp",
              include/"verilated.cpp",include/"verilated_dpi.cpp",include/"verilated_threads.cpp","-o",executable],"compile")
         stamp.write_text(json.dumps(model_inputs,indent=2)+"\n")
     command=[executable,vectors]
+    if args.staged_address:command.append("--stall")
     output=run(command,"simulate");print(output.strip())
     (build/"validation.json").write_text(json.dumps({"schema_version":1,"vector_source":"https://github.com/SingleStepTests/65816",
         "commit":PIN,"vector_files":hashes,"files":model_inputs,"tests":count,"checks":["final registers","final relevant RAM"],
-        "documented_boundary_policy":args.accept_documented_boundaries,"result":output.strip(),
+        "staged_address":args.staged_address,"documented_boundary_policy":args.accept_documented_boundaries,"result":output.strip(),
         "documented_boundaries":selected_boundaries,
         "boundary_reference":"https://www.wdc65xx.com/wdc/documentation/w65c816s.pdf page50 sections7.1 and7.2.2",
         "limits":["Single instruction injection; bus-cycle accuracy and interrupts/WAI/STP sequencing require directed tests.",

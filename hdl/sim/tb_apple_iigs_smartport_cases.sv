@@ -119,6 +119,51 @@
             $display("PASS: SmartPort production eight-unit stock/max/bypass speed%0d bypass%b32-bitLBA24-bitDMA bankcross cachecoherence/errors",speed,bypass);
         end
     endtask
+    // Use the real loader and ROM before the bench mounts its first HDD.
+    // Emulate the launcher fingerprint and Total Replay controller query.
+    task smartport_discovery(input integer speed,input [7:0] model);
+        reg [7:0] offsets[0:7];
+        reg [7:0] saved_model;
+        begin
+            @(negedge core_clk);reset=1;core_reset_request=1;
+            repeat(20)@(negedge core_clk);reset=0;
+            build_program(0);program_cursor=122880;
+            emit(8'h78);immediate(8'h80);sta(16'hc036);immediate(8'h3f);sta(16'hc035);
+            immediate(8'h80);sta(16'hc02d);sta(16'hc006);
+            emit(8'ha2);emit(8'hff);emit(8'h9a);
+            offsets='{8'h01,8'h03,8'h05,8'h07,8'h0b,8'h0c,8'hfe,8'hb8};
+            for(integer i=0;i<8;i=i+1)begin
+                lda({8'hc7,offsets[i]});smart_long_store(24'h020170+i);
+            end
+            // STATUS unit 0, selector 3, buffer $0280. Enter with INTC8 set.
+            lda(16'hc300);
+            emit(8'h20);emit(8'h0d);emit(8'hc7);emit(0);emit(0);emit(8'h21);
+            smart_long_store(24'h020178);
+            emit(8'h08);emit(8'h68);smart_long_store(24'h020179);
+            emit(8'h8a);smart_long_store(24'h02017a);
+            emit(8'h98);smart_long_store(24'h02017b);
+            for(integer i=0;i<16;i=i+1)begin
+                lda(16'h0289+i);smart_long_store(24'h020180+i);
+            end
+            emit(8'hdb);
+            memory[24'h002100>>3]=64'h0000000302800003;
+            for(integer i=0;i<4;i=i+1)memory[(24'h020170>>3)+i]=0;
+            saved_model=hdd_rom[8'hb8];hdd_rom[8'hb8]=model;
+            packet(8'h43,16,speed);packet(8'h41,131072,0);packet(8'h42,4096,0);
+            packet(8'h46,4096,0);packet(8'h49,2304,0);
+            hdd_rom[8'hb8]=saved_model;
+            core_reset_request=0;wait_stopped();
+            if(dut.machine_i.hdd.hdd_mounted!==0 || media_request_valid)
+                $fatal(1,"discovery requires an empty controller");
+            if(memory[24'h020170>>3]!=={model,56'hd7c72300030020})
+                $fatal(1,"slot fingerprint/model %x",memory[24'h020170>>3]);
+            if((memory[24'h020178>>3][31:0]&32'hffff01ff)!==32'h001d0000)
+                $fatal(1,"controller GETDIB A/P/X/Y %x",memory[24'h020178>>3]);
+            if(memory[24'h020180>>3]!==64'h6e6974656c707041 || memory[24'h020188>>3]!==64'h2020202050532069)
+                $fatal(1,"controller name %x %x",memory[24'h020180>>3],memory[24'h020188>>3]);
+            $display("PASS: empty SmartPort signature, board %x and GETDIB at speed%0d",model,speed);
+        end
+    endtask
     task smartport_rom_call_checks(input integer speed);
         integer polls;
         reg [7:0] caller[0:63];integer cursor;

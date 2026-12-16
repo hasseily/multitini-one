@@ -24,6 +24,7 @@ def main():
     guard=[sys.executable,str(ROOT/'scripts/run_native_tool.py'),'--'] if os.name=='nt' else []
     sources=['third_party/appletini/hdl/cdc_bit_sync.sv','hdl/common/multitini_async_mailbox.sv',
              'hdl/common/multitini_video_capture.sv','hdl/common/multitini_video_frame_reader.sv',
+             'hdl/core/apple_iigs/multitini_apple_iigs_crt.sv',
              'hdl/board/multitini_apple_iigs_video_normalizer.sv','hdl/board/multitini_apple_iigs_video_bridge.sv',
              'hdl/sim/video_fifo_model.sv','hdl/sim/xilinx_primitives.sv','hdl/sim/tb_apple_iigs_video_bridge.sv']
     tracked=sources+['scripts/test_apple_iigs_video_bridge.py']
@@ -52,10 +53,10 @@ def main():
     if hashes()!=before:raise RuntimeError('IIgs video bridge inputs changed during verification')
     (build/'validation.json').write_text(json.dumps({'schema':1,'status':'PASS','passed':True,
         'source_sha256':before,'checks':['NTSC and PAL native four-enable cadence',
-        '724 image pixels plus44 zero stride samples in every496-row frame',
-        'complete frame publication only after all95232 DDR words',
-        'distinct native and filtered row pairs, pure and late-switch frames',
-        'every359104 real image pixel observed at reader scanout',
+        '832 image pixels without padding in every496-row frame',
+        'complete frame publication only after all103168 DDR words',
+        '640-dot SHR and expanded legacy, two-line blanking lead in both directions, identical doubled rows',
+        'every412672 real image pixel observed at reader scanout',
         'bounded four-slot DDR ring and display ownership','modeled AXI backpressure',
         'pause and stopped pixel-clock drain/restart','source reset abort/drain/recovery']},indent=2)+'\n',encoding='utf-8')
     return 0

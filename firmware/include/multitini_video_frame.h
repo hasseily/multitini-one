@@ -30,6 +30,10 @@
  * separate profile decision; legacy slots and bounds remain unchanged. */
 #define MT_VIDEO_FRAME_MAX_PIXELS 655360U
 
+/* IIgs keeps the legacy DDR slots with thirteen 128-byte bursts per row. */
+static inline bool mt_video_frame_iigs_geometry(uint32_t width,uint32_t height)
+{ return width==832U && height==496U; }
+
 static inline bool mt_video_frame_geometry_valid(uint32_t width, uint32_t height)
 {
     return width != 0U && width <= MT_VIDEO_FRAME_MAX_WIDTH &&

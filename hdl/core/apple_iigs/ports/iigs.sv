@@ -117,6 +117,7 @@ output [9:0] video_x,
 output [8:0] video_y,
 output video_pal,
 output [6:0] video_left,
+output [11:0] video_border,
    input              reset,
    input              cold_reset,  // 1 = cold/power-on reset (CYAREG bit 6 = 1), 0 = warm reset
 
@@ -2036,6 +2037,7 @@ end
 
 vgc vgc(
         .video_left(video_left),
+        .video_border(video_border),
         .load_rom_clk(load_rom_clk),
         .load_rom_we(load_rom_we & (load_rom_addr[15:12]==4'h0)),
         .load_rom_addr(load_rom_addr[11:0]),
@@ -3344,7 +3346,11 @@ end
 assign floppy_write_drain=fast_floppy_clock_active || (floppy_fast_history && (|floppy_write_pending));
 assign floppy_engine_ce = EXTERNAL_CPU && (fast_floppy_clock_active ? !fast_floppy_stall : NATIVE_EDGE);
 assign floppy_backend_ce = EXTERNAL_CPU && (floppy_write_drain || NATIVE_EDGE);
-assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid && cpu_peek_io && cpu_addr[7:4]==4'hE;
+// C0Ex is always slot 6. Resolve the constant slot and the C0Ex window
+// in parallel with the logical bank, bypassing the variable slot mux.
+assign cpu_floppy_access = fast_floppy_active && !hdd_dma && valid &&
+    (EXTERNAL_CPU ? (cpu_iolc_bank && !SLTROMSEL[6] && cpu_addr[15:4]==12'hc0e) :
+                    (cpu_peek_io && cpu_addr[7:4]==4'hE));
 assign cpu_floppy_guard = fast_floppy_active &&
     ((iwm_holdoff!=0 && iwm_selected_media) || floppy_timing_hold);
 assign cpu_floppy_slow = !CYAREG[7] ||
@@ -3452,7 +3458,8 @@ end
 assign cpu_speed = (accel_active || cpu_floppy_guard || cpu_floppy_access) ? eff_speed_code : 3'd0;
 assign cpu_logical_addr = cpu_addr;
 assign cpu_vector_n = cpu_vpb;
-assign cpu_local_read = EXTERNAL_CPU ? (cpu_peek_io && cpu_we_n && zip_unlocked && (cpu_addr[7:3]==5'b01011)) :
+// C058-C05F never goes through the external slot I/O selector.
+assign cpu_local_read = EXTERNAL_CPU ? (cpu_iolc_bank && cpu_we_n && zip_unlocked && cpu_addr[15:3]==13'h180b) :
     (IO && !we && zip_unlocked && (addr_bef[7:3]==5'b01011));
 assign cpu_local_data = EXTERNAL_CPU ? zip_peek_data : zip_rdata;
 // CPU retirement depends on the logical bank and window. The physical MMU

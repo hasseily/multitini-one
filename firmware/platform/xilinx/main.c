@@ -3522,6 +3522,9 @@ static mt_menu_view_t supervisor_menu_view(void)
         state.iigs_config=*iigs_content_service_config();
         state.iigs_accel_caps=iigs_content_service_accel_caps();
         state.iigs_fast_floppy_supported=iigs_content_service_fast_floppy_supported();
+        state.iigs_border_supported=iigs_content_service_border_supported();
+        state.iigs_border=iigs_content_service_border();
+        state.iigs_flood=iigs_content_service_flood();
         state.iigs_mouse_sensitivity=iigs_content_service_mouse_sensitivity();
         state.iigs_slot1=mt_slot1_present();
         state.iigs_ethernet=(iigs_content_service_slot1()&MT_IIGS_ETHERNET)!=0U;
@@ -7419,6 +7422,16 @@ static void handle_menu_action(mt_menu_action_t action)
             (void)apply_amiga_config(&changed);return;
         }
         if(supervisor.has_active && supervisor.active.package.core_id==MT_IIGS_CORE_ID) {
+            if(action.file_index==15U || action.file_index==16U) {
+                const bool color=action.file_index==15U;
+                const uint8_t current=iigs_content_service_border();
+                const bool fill=iigs_content_service_flood();
+                if(iigs_content_service_set_border(color ? (uint8_t)((current+1U)%17U):current,
+                                                   color ? fill:!fill)!=0)
+                    set_supervisor_error(iigs_content_service_error());
+                else set_supervisor_status(color ? "Border saved for next IIgs startup":"Fill screen saved");
+                return;
+            }
             if(action.file_index>=11U && action.file_index<=14U && mt_slot1_present()) {
                 if(action.file_index==14U) {
                     mt_media_browser_t directory;

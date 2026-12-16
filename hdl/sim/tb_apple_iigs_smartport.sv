@@ -11,7 +11,7 @@ module tb_apple_iigs_smartport;
     reg [8:0] hps_ram_addr=0;reg [7:0] ram_di=0;wire [7:0] ram_do;
     reg ram_we=0;reg [7:0] sd_ack=0,sd_error=0;
     reg load_rom_we=0;reg [11:0] load_rom_addr=0;reg [7:0] load_rom_data=0;
-    hdd #(.EXTERNAL_BUS(1)) dut(.load_rom_clk(CLK_14M),.*);
+    hdd #(.EXTERNAL_BUS(1)) dut(.load_rom_clk(CLK_14M),.dma_read_data(D_IN),.*);
     integer dma_bytes=0;reg [23:0] expected_address=0;reg checking_read=0;
     reg [23:0] dma_base=0;
     reg dma_extended=0;
@@ -126,7 +126,15 @@ module tb_apple_iigs_smartport;
         A=16'hc700;idle(3);if(D_OUT!==0)$fatal(1,"Cn ROM map");
         A=16'hc800;idle(3);if(D_OUT!==1)$fatal(1,"C800 ROM map got%x",D_OUT);
         A=16'hcfff;idle(3);if(D_OUT!==((2303*13+8)&255))$fatal(1,"CFFF ROM map");
-        $display("PASS: runtime2304-byte Cn/C800 ROM map");$finish;
+        IO_SELECT=0;
+        for(integer i=0;i<8;i=i+1)mount(i,0,0);
+        read_reg(15,0);
+        IO_SELECT=1;
+        A=16'hc705;idle(3);if(D_OUT!==65)$fatal(1,"Empty controller lost C7 ROM");
+        A=16'hc800;idle(3);if(D_OUT!==1)$fatal(1,"Empty controller lost C800 ROM");
+        IO_SELECT=0;execute();read_reg(1,8'h2f);
+        if(DMA || sd_rd || sd_wr)$fatal(1,"Empty drive launched transfer");
+        $display("PASS: runtime2304-byte Cn/C800 ROM map with mounted and empty drives");$finish;
     end
     initial begin #2000000;$fatal(1,"SmartPort controller timeout");end
 endmodule

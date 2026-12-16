@@ -39,7 +39,6 @@ module multitini_apple_iigs_adapter #(
     output wire media_state_mounted,media_state_dirty,media_state_eject_pending,
     output wire [31:0] core_id,output wire ready,load_error,rom_loaded,
     output wire [7:0] video_r,video_g,video_b,
-    output wire [16:0] video_native,
     output wire video_de,video_hsync,video_vsync,
     output wire video_valid,output wire [9:0] video_x,
     output wire [8:0] video_y,output wire video_pal,
@@ -295,8 +294,11 @@ module multitini_apple_iigs_adapter #(
     // the registered L1 tag and read word. Capture its eligibility on the
     // same lookup edge, before the MMU can change on a native edge.
     reg cpu_fill_eligible;
-    always @(posedge core_clk)
+    reg [23:3] lookup_logical;
+    always @(posedge core_clk)begin
         cpu_fill_eligible<=cpu_ddr_read && !l0_hit && cpu_vector_n;
+        lookup_logical<=cpu_logical_addr[23:3];
+    end
     wire fill_from_held=fast_l1_hit && cache_available && cpu_fill_eligible && !pause_request;
 `ifdef VERILATOR
     always @(posedge core_clk)begin
@@ -304,7 +306,7 @@ module multitini_apple_iigs_adapter #(
            !invalidate && !loader_valid && !config_commit && !cache_disable &&
            !hdd_dma && !(cpu_ce && native_pending) && !bus_write &&
            (!cpu_valid || !cpu_memory_cycle || !cpu_vector_n ||
-            read_word_addr!=physical_addr[23:3] || cache_stall))
+            read_word_addr!=physical_addr[23:3] || lookup_logical!=cpu_logical_addr[23:3] || cache_stall))
             $fatal(1,"L0 refill disagrees with live memory lookup at %h",cpu_logical_addr);
     end
 `endif
@@ -323,7 +325,17 @@ module multitini_apple_iigs_adapter #(
     // A native write's slow-RAM and peripheral side effects land on the
     // phase6 CLK14 edge. Post its DDR copy on that same edge, so a reset or
     // pause before the CPU retires cannot leave the two copies different.
-    wire [23:3] refill_word=ahead_fill ? ahead_logical : cpu_logical_addr[23:3];
+    // Match the registered L1 response to its original logical word. A
+    // concurrent flush only needs to clear validity. Keep that high-fanout
+    // control out of the tag and data write ports.
+    wire [23:3] refill_word=ahead_fill ? ahead_logical : lookup_logical;
+    always @(posedge core_clk)begin
+        if(!bus_write && (fill_from_held || ahead_fill))begin
+            l0_data[refill_word[5:3]]<=ahead_fill ? ahead_data : bus_read_word;
+            l0_tags[refill_word[5:3]]<=refill_word[23:6];
+            l0_rom[refill_word[5:3]]<=ahead_fill ? ahead_rom : read_word_addr[23];
+        end
+    end
     reg native_commit_q;
     wire native_write_commit=pixel_ce && native_commit_q && !hdd_dma && !machine_reset && bus_write;
     wire access_valid=cpu_memory_cycle && !l0_hit &&
@@ -342,9 +354,6 @@ module multitini_apple_iigs_adapter #(
                     l0_valid[line]<=0;
             end
         end else if(fill_from_held || ahead_fill)begin
-            l0_data[refill_word[5:3]]<=ahead_fill ? ahead_data : bus_read_word;
-            l0_tags[refill_word[5:3]]<=refill_word[23:6];
-            l0_rom[refill_word[5:3]]<=ahead_fill ? ahead_rom : read_word_addr[23];
             l0_valid[refill_word[5:3]]<=1;
         end
     end
@@ -370,13 +379,12 @@ module multitini_apple_iigs_adapter #(
     // A valid raw hit cannot overlap a local IO register: every mapping or
     // native IO transaction retires before the CPU can consume another hit.
     // Invalid internal cycles retain L1's floating-bus value via cpu_valid.
-    // Every select ahead of the L0/L1 byte is a register; the slow-RAM data
-    // is a register too, so no MMU decode or BRAM output reaches CPU_DIN.
-    // Priority is native, slow RAM, L0, local, L1. The raw-address L0 hit
-    // arrives last, so it drives the final 2:1 stage of the same priority.
-    wire [7:0] cpu_read_other=floppy_iwm_owned ? floppy_iwm_response_data :
-        native_pending ? native_read_data : cpu_slowram_ready ? cpu_slowram_data :
-        cpu_local_read ? cpu_local_data : bus_read_word[cpu_logical_addr[2:0]*8+:8];
+    // Select the peripheral data in parallel with the L1 BRAM byte.
+    // Keep the raw CPU lane even while DMA owns the physical bus.
+    wire [7:0] peripheral_byte=floppy_iwm_owned ? floppy_iwm_response_data :
+        native_pending ? native_read_data : cpu_slowram_ready ? cpu_slowram_data : cpu_local_data;
+    wire use_peripheral=floppy_iwm_owned || native_pending || cpu_slowram_ready || cpu_local_read;
+    wire [7:0] cpu_read_other=use_peripheral ? peripheral_byte : bus_read_word[cpu_logical_addr[2:0]*8+:8];
     wire cpu_read_l0=l0_hit && !native_pending && !cpu_slowram_ready && !floppy_iwm_owned;
     wire [7:0] cpu_read_data=cpu_read_l0 ? l0_data[l0_index][cpu_logical_addr[2:0]*8+:8] : cpu_read_other;
     wire [7:0] native_memory_data=l0_hit ? l0_data[l0_index][cpu_logical_addr[2:0]*8+:8] : bus_read_data;
@@ -462,6 +470,7 @@ module multitini_apple_iigs_adapter #(
     wire [8:0] raw_y;
     wire hb,vb,hs,vs,raw_pal;
     wire [6:0] raw_left;
+    wire [11:0] raw_border;
     wire [7:0] raw_r,raw_g,raw_b;
     // The VGC registers RGB on pixel_ce. Carry the same pixel's coordinates
     // and mode through that edge even if the guest commits C029 there.
@@ -478,10 +487,10 @@ module multitini_apple_iigs_adapter #(
     multitini_apple_iigs_crt crt(
         .clk(core_clk),.reset(reset),.valid(sample_valid),.x(sample_x),.y(sample_y),
         .left(sample_left),.pal(sample_pal),.de(!hb && !vb),.hs(hs),.vs(vs),
-        .rgb({raw_r[7:4],raw_g[7:4],raw_b[7:4]}),
+        .rgb({raw_r[7:4],raw_g[7:4],raw_b[7:4]}),.border_rgb(raw_border),
         .out_valid(video_valid),.out_x(video_x),.out_y(video_y),.out_pal(video_pal),
         .out_de(video_de),.out_hs(video_hsync),.out_vs(video_vsync),
-        .out_rgb({video_r,video_g,video_b}),.out_native(video_native));
+        .out_rgb({video_r,video_g,video_b}));
     wire [15:0] chip_audio_l,chip_audio_r;
     reg [31:0] audio_phase;
     always @(posedge core_clk)begin
@@ -807,6 +816,7 @@ module multitini_apple_iigs_adapter #(
         .native_read_data(native_read_data),.native_return_toggle(native_return_toggle),
         .load_rom_clk(core_clk),.load_rom_we(aux_write),.load_rom_addr(aux_addr),.load_rom_data(aux_data),
         .cpu_valid(cpu_valid),.video_x(raw_x),.video_y(raw_y),.video_pal(raw_pal),.video_left(raw_left),
+        .video_border(raw_border),
         .reset(machine_reset),.cold_reset(native_cold_q),.CLK_28M(clk28),.CLK_14M(clk14),
         .clk_vid(core_clk),.ce_pix(pixel_ce),.timestamp(timestamp),
         .R(raw_r),.G(raw_g),.B(raw_b),.HBlank(hb),.VBlank(vb),.HS(hs),.VS(vs),

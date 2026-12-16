@@ -399,13 +399,18 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
         end
     endfunction
     wire [49:0] geometry;
+    wire track_has_bits;
     generate if (SPLIT_TRACK_LENGTH) begin: g_selected_track_geometry
         wire [49:0] cached_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[31:0]);
         wire [49:0] pending_geometry=angular_geometry(bit_position,TRACK_LENGTH_SOURCES[63:32]);
         wire cached=TRACK_LENGTH_SOURCES[65],pending=TRACK_LENGTH_SOURCES[64];
+        // A pending length is selected only when nonzero. Reduce the
+        // cached candidate in parallel with the track ID comparison.
+        assign track_has_bits=pending || (cached && |TRACK_LENGTH_SOURCES[31:0]);
         assign geometry=(cached_geometry & {50{cached}}) | (pending_geometry & {50{pending}}) |
                         ({bit_position,33'b0} & {50{!cached && !pending}});
     end else begin: g_track_geometry
+        assign track_has_bits=|TRACK_BIT_COUNT;
         assign geometry=angular_geometry(bit_position,TRACK_BIT_COUNT);
     end endgenerate
     wire [16:0] effective_bit_position=geometry[49:33];
@@ -488,8 +493,8 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
     // This prevents the timer code (which runs later in the always block) from
     // overwriting the position reset (bit_position <= 0) with bit_position + 1.
     // Motor restart: motor_spinning 0→1 while drive_ready already true (common with 3.5" drives)
-    wire        drive_ready_rising = drive_ready && !prev_drive_ready && !sony_warm_relock && (TRACK_BIT_COUNT > 0);
-    wire        motor_restart_ready = motor_spinning && !prev_motor_for_position && drive_ready && (TRACK_BIT_COUNT > 0);
+    wire        drive_ready_rising = drive_ready && !prev_drive_ready && !sony_warm_relock && (track_has_bits);
+    wire        motor_restart_ready = motor_spinning && !prev_motor_for_position && drive_ready && (track_has_bits);
     wire        track_load_reset = TRACK_LOAD_COMPLETE && !motor_spinning;
     wire        track_load_spinning = TRACK_LOAD_COMPLETE && motor_spinning;
     wire        skip_position_advance = track_load_reset || track_load_spinning || drive_ready_rising || motor_restart_ready;
@@ -791,9 +796,8 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
     reg [13:0] step_hold_cnt;
 
     always @(posedge CLK_14M or posedge RESET) begin
-        integer phase_change;
-        integer new_phase;
-        integer snap_diff;
+        reg signed [2:0] phase_change;
+        reg signed [9:0] new_phase;
         reg [3:0] rel_phase;
         reg [3:0] snap_pole;
 
@@ -1019,7 +1023,6 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                 // a microsecond blip; reference emulators (clemens/KEGS) likewise
                 // apply one bounded delta per phase-state change.
                 phase_change = 0;
-                new_phase = {23'd0, head_phase};
                 rel_phase = PHASES;
 
                 case (head_phase[2:1])
@@ -1075,13 +1078,6 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                 prev_phases_525 <= PHASES;
 
                 if (step_hold_cnt >= PHASE_DEBOUNCE) begin
-                    new_phase = {23'd0, head_phase} + phase_change;
-                    if (new_phase < 0)
-                        head_phase <= 9'd0;
-                    else if (new_phase > max_phase)
-                        head_phase <= max_phase[8:0];
-                    else
-                        head_phase <= new_phase[8:0];
                     // Remember the last VALIDLY-HELD (debounced) phase state for
                     // the release snap below. Blips shorter than the debounce
                     // never become a snap target.
@@ -1113,19 +1109,19 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                         4'b1001: snap_pole = 4'd1;   // PH3+0 -> 1
                         default: snap_pole = 4'd15;  // odd combos: leave as-is
                     endcase
-                    if (snap_pole != 4'd15) begin
-                        // move to the nearest qtrack ≡ snap_pole (mod 8)
-                        snap_diff = {28'd0, snap_pole} - {29'd0, head_phase[2:0]};
-                        if (snap_diff > 3)  snap_diff = snap_diff - 8;
-                        if (snap_diff < -4) snap_diff = snap_diff + 8;
-                        new_phase = {23'd0, head_phase} + snap_diff;
-                        if (new_phase < 0)
-                            head_phase <= 9'd0;
-                        else if (new_phase > max_phase)
-                            head_phase <= max_phase[8:0];
-                        else
-                            head_phase <= new_phase[8:0];
-                    end
+                    // A signed 3-bit difference wraps to [-4,3], including
+                    // the negative tie at the pole opposite the head.
+                    if (snap_pole != 4'd15)
+                        phase_change = $signed(snap_pole[2:0] - head_phase[2:0]);
+                end
+                if (step_hold_cnt >= PHASE_DEBOUNCE) begin
+                    new_phase = $signed({1'b0,head_phase}) + {{7{phase_change[2]}},phase_change};
+                    if (new_phase[9])
+                        head_phase <= 9'd0;
+                    else if (new_phase[8:0] > MAX_PHASE_525[8:0])
+                        head_phase <= MAX_PHASE_525[8:0];
+                    else
+                        head_phase <= new_phase[8:0];
                 end
             end
             end  // motor_spinning
@@ -1413,7 +1409,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
             // When motor_spinning goes 0→1 while drive_ready is already true (common with 3.5"
             // drives due to SEL35 toggling), we need to wait for fresh BRAM data. Without this,
             // the first flux check after motor restart uses stale BRAM data from the old address.
-            if (motor_spinning && !prev_motor_for_position && drive_ready && TRACK_BIT_COUNT > 0) begin
+            if (motor_spinning && !prev_motor_for_position && drive_ready && track_has_bits) begin
                 bram_first_read_pending <= 1'b1;
 `ifdef DEBUG_VERBOSE
                 $display("FLUX_DRIVE[%0d]: MOTOR_RESTART while drive_ready - waiting for BRAM (addr=%0d)",
@@ -1429,7 +1425,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
             // We NO LONGER reset bit_position to 0 here - instead, the combinational
             // effective_bit_position logic computes a valid position using modulo.
             // This preserves angular position through rapid side toggles.
-            if (prev_track_bit_count != TRACK_BIT_COUNT && TRACK_BIT_COUNT > 0) begin
+            if (prev_track_bit_count != TRACK_BIT_COUNT && track_has_bits) begin
 `ifdef DEBUG_VERBOSE
                 $display("FLUX_DRIVE[%0d]: *** TRACK_BIT_COUNT CHANGED: %0d -> %0d (bit_pos=%0d, eff_pos=%0d, byte_idx=%0d, head_phase=%0d, track=%0d)",
                          DRIVE_ID, prev_track_bit_count, TRACK_BIT_COUNT, bit_position, effective_bit_position, byte_index, head_phase, head_phase[8:2]);
@@ -1445,7 +1441,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
 
 `ifdef DEBUG_VERBOSE
             // Log first 16 bytes after a side transition to verify data
-            if (motor_spinning && TRACK_LOADED && TRACK_BIT_COUNT > 0 && side_transition_byte_count < 16) begin
+            if (motor_spinning && TRACK_LOADED && track_has_bits && side_transition_byte_count < 16) begin
                 // Log once per byte boundary (when starting a new byte)
                 if (effective_bit_position[2:0] == 3'd0 && bit_timer == bit_cell_cycles) begin
                     $display("FLUX_DRIVE[%0d]: SIDE_DATA[%0d]: byte_idx=%0d BRAM_DATA=0x%02X eff_pos=%0d raw_pos=%0d",
@@ -1627,7 +1623,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                     if (bit_timer == 6'd1 && !skip_position_advance) begin
                         load_bit_timers();
                         // Advance bit position with wraparound
-                        if (TRACK_BIT_COUNT > 0) begin
+                        if (track_has_bits) begin
                             if (wrap_next_bit) begin
                                 bit_position <= 17'd0;
                             end else begin
@@ -1673,9 +1669,9 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                         // for bit 7 of $C0EC. Synthesize noise from the LFSR at a
                         // ~31% transition rate — same knob the weak-bit path uses.
                         if (TRACK_LOADED && drive_ready && !WRITE_MODE &&
-                            ((TRACK_BIT_COUNT > 0 &&
+                            ((track_has_bits &&
                               (current_bit || (weak_bit_active && !current_bit && lfsr[3:0] < 4'd5)))
-                             || (TRACK_BIT_COUNT == 0 && lfsr[3:0] < 4'd5))) begin
+                             || (!track_has_bits && lfsr[3:0] < 4'd5))) begin
                             FLUX_TRANSITION <= 1'b1;
 `ifdef DEBUG_VERBOSE
                             if (flux_count_debug < 50) begin
@@ -1729,7 +1725,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                     // preventing bit_timer from also advancing in the same bit cell.
                     if (WRITE_MODE && accepted_write_strobe && !skip_position_advance) begin
                         // accepted_write_strobe fires: advance position and mark this cell as handled
-                        if (TRACK_BIT_COUNT > 0) begin
+                        if (track_has_bits) begin
                             if (wrap_next_bit)
                                 bit_position <= 17'd0;
                             else
@@ -1782,7 +1778,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
                         if (write_strobe_steal || (WRITE_MODE && accepted_write_strobe)) begin
                             write_strobe_steal <= 1'b0;  // Consumed — next cell is normal
                         end else begin
-                            if (TRACK_BIT_COUNT > 0) begin
+                            if (track_has_bits) begin
                                 if (wrap_next_bit) begin
                                     bit_position <= 17'd0;
                                     head_window <= 4'hF;
@@ -1837,7 +1833,7 @@ module flux_drive #(parameter SPLIT_TRACK_LENGTH=0) (
 `endif
         end else if (WRITE_DRAIN_ENABLE && pending_strobe && motor_spinning &&
                  !IS_FLUX_TRACK && !skip_position_advance) begin
-        if (TRACK_BIT_COUNT>0 && wrap_next_bit)
+        if (track_has_bits && wrap_next_bit)
             bit_position<=0;
         else bit_position<=bit_position+1'b1;
         write_strobe_steal<=1;

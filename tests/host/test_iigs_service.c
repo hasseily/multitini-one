@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "iigs_content_service.h"
 #include "iigs_hdd_journal.h"
+#include "pl_loader.h"
 #include "multitini_core_package.h"
 #include "sd_storage.h"
 #include <assert.h>
@@ -22,6 +23,9 @@ static const struct { const char *name; size_t size; uint8_t kind; } rom_files[R
 };
 static unsigned rom_reads[32],rom_streams[32],rom_read_count,rom_stream_count;
 static int failed_rom;
+static bool marked_slot_rom;
+static uint8_t board_model,streamed_model;
+uint8_t mt_pl_board_model(void) { return board_model; }
 static mt_sd_status_t rom_failure_status;
 typedef struct { char path[256]; uint8_t data[819456]; uint64_t size; bool present,sparse,sparse_written;
     uint64_t sparse_offset;uint8_t sparse_data[512]; } test_file_t;
@@ -31,6 +35,7 @@ static uint32_t regs[1024], generations[MT_IIGS_MEDIA_SLOT_COUNT];
 static uint64_t mount_sizes[MT_IIGS_MEDIA_SLOT_COUNT];
 static uint8_t mount_kinds[MT_IIGS_MEDIA_SLOT_COUNT];
 static bool mount_read_only[MT_IIGS_MEDIA_SLOT_COUNT];
+static uint8_t startup_pram[512];
 static uint8_t stream_kind, stream_data[512]; static unsigned stream_index,reverse_index;
 static const uint8_t *reverse_data;
 static uint8_t config_stream[MT_IIGS_CONFIG_BYTES];
@@ -193,6 +198,7 @@ mt_sd_result_t mt_sd_storage_read_file_exact(const char *p,uint8_t *b,size_t n)
     rom_reads[rom_read_count++]=which;
     if((int)which==failed_rom)return result(rom_failure_status,0U);
     for(size_t i=0U;i<n;++i)b[i]=(uint8_t)(i*7U+1U);
+    if(which==HDD_FILE && marked_slot_rom)memcpy(b+0xb0U,"MTSPID01",8U);
     return result(MT_SD_OK,n);
 }
 mt_sd_result_t mt_sd_file_open(const char *p,const char *mode,mt_sd_file_t **out)
@@ -340,8 +346,11 @@ static void write_reg(void *c,uint32_t o,uint32_t v)
     if(o==MT_REG_STREAM_DATA_BURST) {
         const unsigned total=regs[MT_REG_COMMAND_ARG1/4U];
         for(unsigned i=0U;i<4U && stream_index<total;++i) {
+            if(stream_kind==MT_LOAD_IIGS_PRAM) { assert(stream_index<512U);startup_pram[stream_index]=(uint8_t)(v>>(i*8U)); }
             if(stream_kind==MT_LOAD_IIGS_SECTOR) { assert(stream_index<512U);stream_data[stream_index]=(uint8_t)(v>>(i*8U)); }
             if(stream_kind==MT_LOAD_IIGS_CONFIG) { assert(stream_index<sizeof(config_stream));config_stream[stream_index]=(uint8_t)(v>>(i*8U)); }
+            if(stream_kind==MT_LOAD_IIGS_HDD_ROM && stream_index==0xb8U)
+                streamed_model=(uint8_t)(v>>(i*8U));
             ++stream_index;
         }
         /* The production loader commits a config on its final payload byte,
@@ -595,6 +604,21 @@ static void assert_rom_loads(const unsigned order[4],unsigned read_start,unsigne
 {
     assert(rom_read_count==read_start+4U && rom_stream_count==stream_start+4U);
     for(unsigned i=0U;i<4U;++i)assert(rom_reads[read_start+i]==order[i] && rom_streams[stream_start+i]==order[i]);
+}
+static void test_smartport_model(void)
+{
+    static const uint8_t models[]={0x10U,0x11U,0U};
+    for(size_t i=0U;i<sizeof(models);++i) {
+        reset();
+        marked_slot_rom=true;
+        board_model=models[i];
+        streamed_model=0xffU;
+        assert(iigs_content_service_boot()==0 && streamed_model==board_model);
+    }
+    reset();
+    marked_slot_rom=false;
+    board_model=0x11U;
+    assert(iigs_content_service_boot()==0 && streamed_model==(uint8_t)(0xb8U*7U+1U));
 }
 static void test_rom_paths(void)
 {
@@ -901,6 +925,64 @@ static void test_card_restart_failures(void)
     assert(strstr(iigs_content_service_error(),"rollback failed")!=NULL);
     failed_rom=-1;assert(iigs_content_service_boot()==0 && !core_reset_asserted);
     assert(config_stream[1]==6U && config_stream[2]==0U && iigs_content_service_ready());
+}
+static void checksum_bram(uint8_t *p)
+{
+    uint16_t sum=0U;
+    for(int i=250;i>=0;--i) {
+        const uint16_t carry=(uint16_t)(sum>>15);
+        sum=(uint16_t)(2U*sum+carry+p[i]+256U*p[i+1]);
+    }
+    store32(p+252U,(uint32_t)sum|((uint32_t)(sum^0xaaaaU)<<16U));
+}
+static void test_border_settings(void)
+{
+    reset();
+    assert(!iigs_content_service_border_supported() && iigs_content_service_set_border(2U,true)!=0);
+    const unsigned reg=MT_REG_IIGS_FLOOD/4U;
+    assert(regs[reg]==0U);
+    regs[MT_REG_IIGS_ACCEL_CAPS/4U]|=MT_IIGS_BORDER_SUPPORTED;
+    iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+    assert(iigs_content_service_border_supported() && iigs_content_service_border()==0U && !iigs_content_service_flood());
+    assert(iigs_content_service_set_border(17U,true)!=0);
+    for(uint8_t c=1U;c<=16U;++c) {
+        assert(iigs_content_service_set_border(c,(c&1U)!=0U)==0 && regs[reg]==(c&1U));
+        iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+        assert(iigs_content_service_border()==c && iigs_content_service_flood()==((c&1U)!=0U));
+    }
+    fail_settings_journal=true;
+    assert(iigs_content_service_set_border(2U,true)!=0);
+    assert(iigs_content_service_border()==16U && !iigs_content_service_flood() && regs[reg]==0U);
+    fail_settings_journal=false;
+    assert(iigs_content_service_set_border(2U,true)==0);
+    regs[reg]=0U;
+    assert(iigs_content_service_boot()==0 && regs[reg]==1U);
+    assert(startup_pram[28]==1U && startup_pram[0]==(uint8_t)(0x383c5U*7U+1U) && startup_pram[90]==255U);
+    uint8_t expected[512];memcpy(expected,startup_pram,sizeof(expected));checksum_bram(expected);
+    assert(memcmp(expected,startup_pram,sizeof(expected))==0);
+    /* Changing the menu before a save must not replace the guest's original
+     * choice. Also preserve all other changed data and TWGS EEPROM. */
+    const uint8_t original=(uint8_t)((0x383c5U+28U)*7U+1U);
+    assert(iigs_content_service_set_border(0U,false)==0);
+    startup_pram[12]=5U;startup_pram[271]=0x5aU;checksum_bram(startup_pram);
+    request(MT_IIGS_PRAM_SLOT,0U,true);reverse_data=startup_pram;iigs_content_service_poll();
+    test_file_t *f=file_find(TEST_MEDIA_ROOT "/pram.bin",false);
+    assert(f!=NULL && f->size==1024U && f->data[28]==original && f->data[12]==5U && f->data[271]==0x5aU);
+    memcpy(expected,startup_pram,sizeof(expected));expected[28]=original;checksum_bram(expected);
+    assert(memcmp(f->data,expected,sizeof(expected))==0);
+    iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+    assert(iigs_content_service_set_border(16U,false)==0 && iigs_content_service_boot()==0);
+    assert(startup_pram[28]==15U && startup_pram[12]==5U && startup_pram[271]==0x5aU);
+    startup_pram[28]=3U;checksum_bram(startup_pram);
+    request(MT_IIGS_PRAM_SLOT,0U,true);reverse_data=startup_pram;iigs_content_service_poll();
+    assert(memcmp(f->data,startup_pram,sizeof(startup_pram))==0);
+    iigs_content_service_init(&core,TEST_MEDIA_ROOT,NULL,NULL);
+    assert(iigs_content_service_set_border(0U,false)==0 && iigs_content_service_boot()==0);
+    assert(memcmp(startup_pram,f->data,sizeof(startup_pram))==0);
+    assert(iigs_content_service_set_border(1U,false)==0);
+    mt_iigs_config_t rom1=*iigs_content_service_config();rom1.rom3=0U;
+    assert(iigs_content_service_configure(&rom1)==0);
+    assert(startup_pram[28]==0U && startup_pram[0]==(uint8_t)(0x1898aU*7U+1U) && startup_pram[82]==255U);
 }
 static void test_mouse_settings(void)
 {
@@ -1611,11 +1693,13 @@ int main(void)
     test_raw_floppy_protection();
     test_speed_capability();
     test_irq_default_and_saved_choices();
+    test_border_settings();
     test_mouse_settings();
     test_card_mode_lifecycle();
     test_fast_floppy_lifecycle();
     test_legacy_none_and_card_rollback();
     test_card_restart_failures();
+    test_smartport_model();
     test_rom_paths();
     test_nested_media_paths();
     reset();test_file_t *f=disk("test.2mg");memset(f->data,0,64U);memcpy(f->data,"2IMG",4U);f->data[8]=64U;f->data[10]=1U;

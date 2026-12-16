@@ -31,6 +31,8 @@ typedef struct {
 #define MT_BOARD_COMPAT_MARKER "APPLETINI-A3B1-COMPAT-V1"
 /* Raw straps: 3 = ONE A3, 0 = ONE+ B1, mixed/unstable = unknown. */
 unsigned mt_pl_detect_board(void);
+/* Appletini slot-ROM model byte from the straps sampled at startup. */
+uint8_t mt_pl_board_model(void);
 mt_pl_load_status_t mt_pl_check_selection(
     const char *directory, const mt_core_variant_t *variant);
 mt_pl_load_result_t mt_pl_load_selection(

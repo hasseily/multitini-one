@@ -5,6 +5,7 @@
 #include "multitini_video_frame.h"
 #include "multitini_display.h"
 #include "multitini_amiga_interface.h"
+#include "multitini_iigs_interface.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -132,6 +133,11 @@ static bool snapshot(uint32_t core_id,uint8_t mode,uint32_t border,const mt_ui_f
     const uint32_t selector=MT_REG_VIDEO_FRAME_DISPLAY_ACTIVE;
     const uint32_t sequence=bus.read(selector);
     if((status&MT_VIDEO_FRAME_STATUS_DISPLAY_ACTIVE)==0U)return false;
+    uint32_t flood=0U;
+    if(full && core_id==MT_IIGS_CORE_ID && (abi&0xffffU)>=MT_IIGS_ACCEL_MIN_ABI_MINOR) {
+        const uint32_t required=MT_IIGS_ACCEL_CAPS_VALID|MT_IIGS_BORDER_SUPPORTED;
+        if((bus.read(MT_REG_IIGS_ACCEL_CAPS)&required)==required)flood=bus.read(MT_REG_IIGS_FLOOD);
+    }
     const uint32_t effect_sequence=bus.read(MT_REG_VIDEO_EFFECT_SEQUENCE);
     if(!mt_video_effect_service_snapshot(&captured_effects))return false;
     const uint32_t slot=sequence&3U;
@@ -157,6 +163,8 @@ static bool snapshot(uint32_t core_id,uint8_t mode,uint32_t border,const mt_ui_f
     scene.ui_visible=full && visible && ui!=NULL;
     if(scene.ui_visible) { captured_ui=*ui;scene.ui=&captured_ui; }
     scene.effects=&captured_effects;
+    scene.flood_enabled=(flood&2U)!=0U;
+    scene.flood_rgb565=(uint16_t)(flood>>16U);
     if(!mt_screenshot_dimensions(&scene,&output_width,&output_height)) { fail("unsupported display geometry");return false; }
     return true;
 }

@@ -14,6 +14,7 @@ module multitini_video_framebuffer #(
     parameter integer HISTORY_BYTES=2097152,WIDE_HISTORY_BYTES=HISTORY_BYTES,
     parameter integer SCALE_NUM=4,SCALE_DEN=1,
     parameter bit SHARED_PIXEL_RESET=1'b0,
+    parameter bit IIGS_FLOOD=1'b0,
     parameter bit ENABLE_FRAME_EFFECTS=1'b1
 )(
     input wire source_alt,pixel_source_alt,
@@ -79,6 +80,15 @@ module multitini_video_framebuffer #(
     wire engine_start,engine_history_reset,engine_busy,engine_done,engine_error;
     wire [1:0] engine_input_slot,engine_output_slot;
     wire [7:0] engine_options;
+    wire [15:0] last_pixel;
+    wire [16:0] active_flood;
+    reg [15:0] slot_color[0:3];
+    reg flood_requested;
+    // Keep the color with the output slot even when a second frame finishes
+    // before the reader has switched to the first one at vertical blank.
+    always @(posedge clk)
+        if(IIGS_FLOOD && engine_done && !engine_error)
+            slot_color[engine_output_slot]<=last_pixel;
     always @(posedge clk)
         if(!resetn)output_slot_profile<=0;
         else if(engine_start)output_slot_profile[engine_output_slot*2+:2]<=capture_slot_profile[engine_input_slot*2+:2];
@@ -102,7 +112,7 @@ module multitini_video_framebuffer #(
         .src_pulse(vblank_start),.dst_clk(clk),.dst_resetn(resetn),.dst_pulse(frame_tick));
     always @(posedge clk)begin
         if(!resetn)begin
-            control<=0;options<=0;consumer<=0;submit<=0;submit_value<=0;bad_write<=0;clear_errors<=0;
+            control<=0;options<=0;flood_requested<=0;consumer<=0;submit<=0;submit_value<=0;bad_write<=0;clear_errors<=0;
             autonomous_owned<=0;
             capture_enable<=0;
             capture_error_base<=0;read_error_base<=0;drop_base<=0;underrun_base<=0;
@@ -131,6 +141,7 @@ module multitini_video_framebuffer #(
                         bad_write<=0;capture_error_base<=capture_errors;read_error_base<=read_errors;
                         drop_base<=capture_drops;underrun_base<=underruns;clear_errors<=1;
                     end else bad_write<=1;
+                    12'h1c8:if(IIGS_FLOOD && wr_data[31:1]==0)flood_requested<=wr_data[0];else bad_write<=1;
                     12'h1b0:if(wr_data[31:8]==0)options<=wr_data[7:0];else bad_write<=1;
                     default:bad_write<=1;
                 endcase
@@ -159,6 +170,7 @@ module multitini_video_framebuffer #(
             12'h1bc:rd_data=engine_cycles;
             12'h1c0:rd_data=engine_max_stall;
             12'h1c4:rd_data=engine_errors;
+            12'h1c8:rd_data=IIGS_FLOOD ? {active_flood[15:0],14'd0,active_flood[16],flood_requested}:32'd0;
             default:rd_data=0;
         endcase
     end
@@ -188,7 +200,9 @@ module multitini_video_framebuffer #(
         .SLOT_SHIFT(SLOT_SHIFT),.WIDE_SLOT_SHIFT(WIDE_SLOT_SHIFT),.BASE(OUTPUT_BASE),.WIDE_BASE(WIDE_OUTPUT_BASE),
         .VIEW_X(VIEW_X),.VIEW_Y(VIEW_Y),
         .SCALE_NUM(SCALE_NUM),.SCALE_DEN(SCALE_DEN),.SHARED_PIXEL_RESET(SHARED_PIXEL_RESET),
-        .SHARED_PIXEL_LIVENESS(1'b1)) reader_i(
+        .SHARED_PIXEL_LIVENESS(1'b1),.IIGS_FLOOD(IIGS_FLOOD)) reader_i(
+        .submit_flood(IIGS_FLOOD && automatic_mode && flood_requested ?
+                      {1'b1,slot_color[selected_value[1:0]]}:17'd0),.active_flood(active_flood),
         .source_alt(output_slot_profile[selected_value[1:0]*2+:2]==1),
         .source_profile(output_slot_profile[selected_value[1:0]*2+:2]),.active_alt(),.active_profile(),
         .display_view_x(display_view_x),.display_view_y(display_view_y),
@@ -235,7 +249,7 @@ module multitini_video_framebuffer #(
         .clk(clk),.resetn(resetn),.start(engine_start),.clear_errors(clear_errors),
         .input_slot(engine_input_slot),.output_slot(engine_output_slot),
         .options(engine_options),.history_reset(engine_history_reset),
-        .busy(engine_busy),.done(engine_done),.error(engine_error),.error_count(engine_errors),
+        .last_pixel(last_pixel),.busy(engine_busy),.done(engine_done),.error(engine_error),.error_count(engine_errors),
         .cycles(engine_cycles),.max_stall(engine_max_stall),
         .awaddr(fx_awaddr),.awlen(fx_awlen),.awsize(fx_awsize),.awburst(fx_awburst),
         .awvalid(fx_awvalid),.awready(fx_awready),.wdata(fx_wdata),.wstrb(fx_wstrb),

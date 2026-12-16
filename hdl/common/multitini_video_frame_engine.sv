@@ -35,6 +35,7 @@ module multitini_video_frame_engine #(
     input wire [7:0] options,
     input wire history_reset,
     output reg busy,done,error,
+    output reg [15:0] last_pixel,
     output reg [31:0] error_count,cycles,max_stall,
     output reg [31:0] araddr,
     output wire [3:0] arlen,
@@ -77,9 +78,9 @@ module multitini_video_frame_engine #(
 
     // Static geometry checks are also elaborated by the focused benches.
     initial begin
-        if(WIDTH<1 || WIDTH>724 || HEIGHT<1 || HEIGHT>720 || WIDTH*HEIGHT>460800 || STRIDE<WIDTH*2 ||
+        if(WIDTH<1 || (WIDTH>724 && !(WIDTH==832 && HEIGHT==496)) || HEIGHT<1 || HEIGHT>720 || WIDTH*HEIGHT>460800 || STRIDE<WIDTH*2 ||
            STRIDE%128!=0 || STRIDE*HEIGHT>(1<<SLOT_SHIFT) || WIDTH*HEIGHT*4>HISTORY_BYTES ||
-           ALT_WIDTH<1 || ALT_WIDTH>724 || ALT_HEIGHT<1 || ALT_HEIGHT>720 ||
+           ALT_WIDTH<1 || (ALT_WIDTH>724 && !(ALT_WIDTH==832 && ALT_HEIGHT==496)) || ALT_HEIGHT<1 || ALT_HEIGHT>720 ||
            ALT_WIDTH*ALT_HEIGHT>460800 || ((ALT_WIDTH+63)/64)*128*ALT_HEIGHT>(1<<SLOT_SHIFT) ||
            ALT_WIDTH*ALT_HEIGHT*4>HISTORY_BYTES || SLOT_SHIFT<20 || SLOT_SHIFT>21 ||
            WIDE_SLOT_SHIFT<20 || WIDE_SLOT_SHIFT>21 || WIDE_WIDTH<1 || WIDE_WIDTH>1280 ||
@@ -129,6 +130,20 @@ module multitini_video_frame_engine #(
         .clk(clk),.resetn(resetn),.clear(begin_job),.push(output_push),.pop(output_pop),
         .din(output_input),.dout(output_data),.full(output_full),.empty(output_empty),.count(output_count));
 
+    // In the board layout every row starts on a 16-beat boundary, and
+    // exactly one short burst (at most) consumes the end of its padded
+    // stride. Even that burst advances to the next 128-byte block. A 4 KiB
+    // boundary can never split such a block. Keep the general calculation
+    // for custom bases and extra row padding.
+    localparam bit BLOCK_ROWS=STRIDE==((WIDTH+63)/64)*128 &&
+        (CAPTURE_BASE[6:0]|OUTPUT_BASE[6:0]|WIDE_CAPTURE_BASE[6:0]|WIDE_OUTPUT_BASE[6:0])==0;
+    localparam bit BLOCK_HISTORY=(HISTORY_BASE[6:0]|WIDE_HISTORY_BASE[6:0])==0;
+    function automatic [31:0] next_row_burst(input [31:0] address,input [4:0] beats,
+                                             input [9:0] row_left);
+        if(BLOCK_ROWS)next_row_burst=address+32'd128;
+        else next_row_burst=address+{24'd0,beats,3'd0}+
+            (row_left==beats ? active_stride-ROW_WORDS*8 : 0);
+    endfunction
     // Restrict bursts before accepting an address. Source/output padding is
     // skipped, not copied; partial final words use byte strobes.
     function automatic [4:0] burst_length(input [31:0] address,input [19:0] remaining,
@@ -139,7 +154,7 @@ module multitini_video_frame_engine #(
             n=16;
             if(remaining<n)n=remaining[9:0];
             if(row_remaining<n)n=row_remaining;
-            if(boundary<n)n=boundary;
+            if(!(BLOCK_ROWS && BLOCK_HISTORY) && boundary<n)n=boundary;
             burst_length=n[4:0];
         end
     endfunction
@@ -204,16 +219,11 @@ module multitini_video_frame_engine #(
                 read_prefer_history<=!read_history;
                 if(read_history)begin
                     history_read_left<=history_read_left-read_beats;
-                    history_read_address<=history_read_address+{24'd0,read_beats,3'd0};
+                    history_read_address<=history_read_address+(BLOCK_HISTORY ? 32'd128 : {24'd0,read_beats,3'd0});
                 end else begin
                     source_left<=source_left-read_beats;
-                    if(source_row_left==read_beats)begin
-                        source_row_left<=ROW_WORDS;
-                        source_address<=source_address+{24'd0,read_beats,3'd0}+active_stride-ROW_WORDS*8;
-                    end else begin
-                        source_row_left<=source_row_left-read_beats;
-                        source_address<=source_address+{24'd0,read_beats,3'd0};
-                    end
+                    source_address<=next_row_burst(source_address,read_beats,source_row_left);
+                    source_row_left<=source_row_left==read_beats ? ROW_WORDS : source_row_left-read_beats;
                 end
             end
         end
@@ -231,14 +241,15 @@ module multitini_video_frame_engine #(
     reg [1:0] source_lane;
     wire [15:0] source_pixel=source_data[source_lane*16+:16];
     wire [23:0] old_pixel=use_history ? (input_pixels[0]?old_data[55:32]:old_data[23:0]) :24'd0;
-    wire [7:0] old_max_rg=old_pixel[7:0]>old_pixel[15:8]?old_pixel[7:0]:old_pixel[15:8];
-    wire [7:0] old_max=old_max_rg>old_pixel[23:16]?old_max_rg:old_pixel[23:16];
-    function automatic [5:0] decay_coefficient(input [1:0] strength,input [7:0] maximum);
+    // Both decay thresholds are powers of two. OR the channel high bits
+    // instead of cascading two magnitude comparisons and byte muxes.
+    wire [7:0] old_channels=old_pixel[7:0] | old_pixel[15:8] | old_pixel[23:16];
+    function automatic [5:0] decay_coefficient(input [1:0] strength,input [7:0] channels);
         begin
             case(strength)
-                1:decay_coefficient=maximum>=128?14:maximum>=32?40:58;
-                2:decay_coefficient=maximum>=128?18:maximum>=32?48:60;
-                3:decay_coefficient=maximum>=128?24:maximum>=32?56:61;
+                1:decay_coefficient=channels>=128?14:channels>=32?40:58;
+                2:decay_coefficient=channels>=128?18:channels>=32?48:60;
+                3:decay_coefficient=channels>=128?24:channels>=32?56:61;
                 default:decay_coefficient=0;
             endcase
         end
@@ -305,7 +316,7 @@ module multitini_video_frame_engine #(
                 if(input_accept)begin
                     p0_current<={source_pixel[4:0],source_pixel[4:2],source_pixel[10:5],source_pixel[10:9],
                                  source_pixel[15:11],source_pixel[15:13]};
-                    p0_old<=old_pixel;p0_coefficient<=decay_coefficient(job_options[1:0],old_max);
+                    p0_old<=old_pixel;p0_coefficient<=decay_coefficient(job_options[1:0],old_channels);
                 end
             end
             if(input_accept)begin
@@ -328,6 +339,9 @@ module multitini_video_frame_engine #(
     wire output_accept=filter_out_valid && filter_out_ready;
     assign filter_out_ready=busy && (!output_flush || !output_full);
     assign output_push=output_accept && output_flush;
+    // On done this holds the final processed border sample. No extra DDR
+    // read, and it already includes the frame filter and persistence.
+    always @(posedge clk) if(output_accept) last_pixel<=filter_out_rgb;
     reg [63:0] output_word;
     always @* begin
         output_word={16'd0,output_pack};
@@ -391,16 +405,11 @@ module multitini_video_frame_engine #(
                     write_state<=W_PLAN;write_prefer_history<=!write_history;
                     if(write_history)begin
                         history_write_left<=history_write_left-write_beats;
-                        history_write_address<=history_write_address+{24'd0,write_beats,3'd0};
+                        history_write_address<=history_write_address+(BLOCK_HISTORY ? 32'd128 : {24'd0,write_beats,3'd0});
                     end else begin
                         output_left<=output_left-write_beats;
-                        if(output_row_left==write_beats)begin
-                            output_row_left<=ROW_WORDS;
-                            output_address<=output_address+{24'd0,write_beats,3'd0}+active_stride-ROW_WORDS*8;
-                        end else begin
-                            output_row_left<=output_row_left-write_beats;
-                            output_address<=output_address+{24'd0,write_beats,3'd0};
-                        end
+                        output_address<=next_row_burst(output_address,write_beats,output_row_left);
+                        output_row_left<=output_row_left==write_beats ? ROW_WORDS : output_row_left-write_beats;
                     end
                 end
                 default:write_state<=W_IDLE;

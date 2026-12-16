@@ -55,16 +55,24 @@ Follow the [SmartPort hardware checks](APPLE_IIGS_SMARTPORT.md) as well as
 the existing checks below. The USB SD recovery, screenshot geometry and
 shared USB polling fixes from M0.5.7-M0.5.9 remain included.
 
-After installing M0.6.1, check the native GS border in SHR: 42 pixels on each
+With M0.9.2dev4, check that the native SHR border has 96 pixels on each
 side and 24 source lines above and below the complete 640x200 image. Changing
 the guest border color must affect all four sides. Check both NTSC and PAL,
 and return to text mode to verify its existing placement inside the frame.
 Capture both filtered video and full screen. At Auto size, the video PNG is
-1448x992 in 1920x1080 and 1680x1050 output modes; it is 724x496 in the other
+1664x992 in 1920x1080 and 1680x1050 output modes; it is 832x496 in the other
 four modes. Full-screen PNGs match the selected display resolution. Check the
 first/last active image columns, all four borders, menu overlays and manual
 1x through 4x clipping against the display.
-These screenshot checks still need physical acceptance; the M0.5.7 Finder
+Use F12, Options to set Default border to Deep red. Reload the IIgs core.
+Check the startup color, then turn Fill screen on. With scanlines and a shadow
+mask, inspect all four edges for a break in pattern or brightness. Check the
+full-screen PNG against HDMI. Turn Fill screen off and verify black margins.
+Return to System and reload to check the Control Panel preference.
+Run Xmas Demo at stock speed and select Split. Look for three equal stripes
+with black space at both ends after the first curved rows settle.
+
+These screenshot checks still need physical acceptance. The M0.5.7 Finder
 boot confirmation below remains valid for that installed firmware.
 
 Verify the selected IIgs image on the actual card. Use the size and CRC32

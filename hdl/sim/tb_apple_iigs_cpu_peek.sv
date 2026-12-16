@@ -26,7 +26,6 @@ module tb_apple_iigs_cpu_peek;
     reg media_write_data_ready=0;
     wire media_state_mounted,media_state_dirty,media_state_eject_pending;
     wire [31:0] core_id;wire ready,load_error,rom_loaded;
-    wire [16:0] video_native;
     wire [7:0] video_r,video_g,video_b;wire video_de,video_hsync,video_vsync,video_valid,video_pal;
     wire [9:0] video_x;wire [8:0] video_y;
     wire signed [23:0] audio_l,audio_r;wire audio_valid;
@@ -244,6 +243,20 @@ module tb_apple_iigs_cpu_peek;
             f_rom=mode[1];forced_vpb_n=mode[2];forced_we_n=mode[3];f_unlock=mode[0];f_card=mode[1];check_decode();
           end
         $display("PASS: CPU-only MMU bank/config comparisons=%0d",decode_checks);
+        // Check the shortened C0Ex decoder against the full MMU with
+        // internal and external slot 6 and both neighboring windows.
+        force dut.machine_i.fast_floppy_active=1;
+        for(integer bank=0;bank<256;bank++)for(integer cfg=0;cfg<8;cfg++)begin
+          f_slot={1'b0,cfg[2],6'b0};
+          f_shadow={1'b0,cfg[0],6'h3f};f_cya={3'b100,cfg[1],4'b0};
+          for(integer offset=16'hc0df;offset<=16'hc0f0;offset++)begin
+            forced_addr={bank[7:0],offset[15:0]};#0.001;
+            if(dut.cpu_floppy_access!==(dut.machine_i.IO && forced_addr[7:4]==4'he))
+              $fatal(1,"IWM fast decode differs at %06x cfg=%0d",forced_addr,cfg);
+          end
+        end
+        release dut.machine_i.fast_floppy_active;
+        $display("PASS: CPU floppy window comparisons=36864");
         // CPU and DMA are deliberately in different IO/bank classes. The pure
         // CPU overlay must remain CPU-addressed while original native IO stays
         // selected by the DMA bus. Neither implies permission to advance CPU.

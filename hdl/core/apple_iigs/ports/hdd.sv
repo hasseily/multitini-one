@@ -51,7 +51,6 @@ module hdd #(parameter EXTERNAL_BUS=0, parameter STAGE_DMA_DATA=0)(
     wire unit_valid=!reg_command[7] || (reg_unit>=1 && reg_unit<=8);
     wire current_unit_mounted=unit_valid && hdd_mounted[hdd_unit];
     wire current_unit_protect=hdd_protect[hdd_unit];
-    wire any_unit_mounted=|hdd_mounted;
     wire [31:0] block_number=reg_command[7] ? {reg_block_v,reg_block_u,reg_block_h,reg_block_l} : {16'd0,reg_block_h,reg_block_l};
     wire [31:0] current_size=current_unit_mounted ? hdd_size[hdd_unit] : 32'd0;
     wire [15:0] legacy_size=|current_size[31:16] ? 16'hffff : current_size[15:0];
@@ -187,7 +186,9 @@ module hdd #(parameter EXTERNAL_BUS=0, parameter STAGE_DMA_DATA=0)(
             14:D_OUT<=current_size[31:24];
             15:D_OUT<={present_count,2'b00,current_unit_mounted && current_unit_protect,current_unit_mounted};
         endcase
-        else if(IO_SELECT && RD)D_OUT<=any_unit_mounted ? rom_dout : 8'hff;
+        // The controller remains visible with no media. Its C7 boot entry
+        // checks the mounted count and resumes the firmware slot search.
+        else if(IO_SELECT && RD)D_OUT<=rom_dout;
     end
     bram #(.widthad_a(9)) sector_ram(
         .clock_a(CLK_14M),.wren_a(ram_we),.address_a(hps_ram_addr),.data_a(ram_di),.q_a(sector_dma_q),

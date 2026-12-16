@@ -282,8 +282,8 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
 
 
    wire [9:0] low_mode;
-   wire [3:0] bank_mode;
-   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
+   wire [3:0] bank_mode,staged_bank;
+   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.STAGED_BANK(staged_bank),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
 
 
    AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
@@ -1075,21 +1075,17 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
       // Program fetches and unadjusted data addresses feed the bus directly.
       // For an increment, stack or vector cycle, the memory system waits for
       // the complete address register before it begins a transaction.
-      wire direct=low_mode[0] || low_mode[4] || (low_mode[1] && (!bank_mode[2] || !AA[16]));
-      // A carried AB:AA is deliberately unready on its first edge. The
-      // stalled edge samples its bank. A ready first edge always uses AB;
-      // every held edge uses the bank of that same, stable transaction.
-      // The carry never selects the 24-bit address before the L0 lookup.
+      // A carried AB:AA already waits one edge for the full address.
+      // Reuse that bank instead of selecting a second, separately held
+      // AB through the previous cycle's clock-enable feedback.
       reg captured;
-      reg [7:0] held_long_bank;
-      always @(posedge CLK) held_long_bank<=AA[16] ? AB+8'd1 : AB;
-      wire [7:0] selected_ab=captured ? held_long_bank : AB;
-      wire [7:0] direct_bank=({8{bank_mode[0]}} & PBR) |
-          ({8{bank_mode[1]}} & DBR) | ({8{bank_mode[2]}} & selected_ab);
-      wire direct_offset_mode=low_mode[0] || low_mode[1] || low_mode[4];
+      reg [23:0] computed_addr;
+      wire use_computed_bank=staged_bank[3] || (staged_bank[2] && AA[16]);
+      wire [7:0] selected_bank=({8{staged_bank[0]}} & PBR) |
+          ({8{staged_bank[1]}} & DBR) | ({8{staged_bank[2] && !AA[16]}} & AB) |
+          ({8{use_computed_bank}} & computed_addr[23:16]);
       wire [15:0] direct_offset=({16{low_mode[0]}} & PC) |
           ({16{low_mode[1]}} & AA[15:0]) | ({16{low_mode[4]}} & DX);
-      reg [23:0] computed_addr;
       // A raw AB:AA access with idle address-generator controls leaves AA,
       // its bank carry and AB intact. While that byte is on the direct bus,
       // its registered neighbor can serve the following AB:AA+1 cycle.
@@ -1106,8 +1102,8 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
       always @(posedge CLK or negedge RST_N)
          if (!RST_N) captured<=0;
          else captured<=!CE;
-      assign ADDRESS_READY=direct || captured || next_long_byte;
-      assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} : computed_addr;
+      assign ADDRESS_READY=!use_computed_bank || captured || next_long_byte;
+      assign A_OUT={selected_bank,staged_bank[3] ? computed_addr[15:0] : direct_offset};
    end else begin
       assign ADDRESS_READY=1;
       assign A_OUT=full_addr;

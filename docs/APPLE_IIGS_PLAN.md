@@ -156,19 +156,17 @@ to that clock; native eject returns through a phase-1 register. Reset holds the
 controller long enough to observe native clock edges without discarding media
 on a CPU warm reset.
 
-HP3 holds the canonical 724x496 source ring at `0x23000000`. The adapter
-preserves the 640x200 SHR image with 42 pixels of native border on each side
-and 24 source lines above and below. Pure legacy frames keep the sharp
-560x192 image. The VGC samples the current `$C034` color on each border
-pixel. Each DDR row pair holds the native and mixed-mode renderings.
-The reader displays one version twice according to the
-[completed frame's mode](APPLE_IIGS_LEGACY_VIDEO.md).
+HP3 holds the canonical 832x496 source ring at `0x23000000`. The adapter
+preserves the 640x200 SHR image with 96 pixels of native border on each side
+and 24 source lines above and below. All 560×192 legacy pictures expand
+to 640×192. The VGC samples the current `$C034` color on each border
+pixel. The normalizer doubles each line after
+[width conversion and CRT settling](APPLE_IIGS_LEGACY_VIDEO.md).
 Capture uses the 24 lines immediately preceding SHR in each standard. NTSC wraps
 from 511 to 250, while PAL uses 232 through 255. Guest video timing is unchanged.
-The 724-pixel rows use a 1536-byte DDR stride; the 44 padding pixels are never
-displayed. Auto uses 2x at 1920x1080 and 1680x1050, and 1x at the other modes,
+The 832-pixel rows use a 1664-byte DDR stride with no padding. Auto uses 2x at 1920x1080 and 1680x1050, and 1x at the other modes,
 so all four borders fit. Manual sizes retain centered clipping.
-Each scanout cache keeps three rows. IIgs rows contain 181 DDR words and use
+Each scanout cache keeps three rows. IIgs rows contain 208 DDR words and use
 256-word internal cache slots, making bank selection simple address bits.
 The padding stays inside BRAM; it adds no DDR reads or pixel latency.
 Other core widths retain their existing cache layout.

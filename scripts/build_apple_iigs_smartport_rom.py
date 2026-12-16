@@ -16,7 +16,8 @@ def build(directory,acme):
     subprocess.run([str(acme),str(source)],cwd=directory,check=True)
     output=directory/"hdd.rom";data=output.read_bytes()
     if len(data)!=2304:raise ValueError("SmartPort ROM must contain256slot+2048expansion bytes")
-    if data[1:8:2]!=bytes([0x20,0,3,0]) or data[255]!=10 or data[251]!=0x80:
+    if (data[1:8:2]!=bytes([0x20,0,3,0]) or data[10:14]!=bytes([0x4c,0x23,0xc7,0x4c])
+            or data[0xb0:0xb9]!=b"MTSPID01\0" or data[251]!=0x80 or data[254:256]!=bytes([0xd7,10])):
         raise ValueError("SmartPort signature or legacy entry changed")
     (directory/"smartport_c700.mem").write_text("".join(f"{x:02X}\n" for x in data[:256]),encoding="ascii")
     (directory/"smartport_c800.mem").write_text("".join(f"{x:02X}\n" for x in data[256:]),encoding="ascii")

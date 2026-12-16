@@ -8,14 +8,18 @@ module tb_video_frame_engine;
     parameter integer SLOT_SHIFT=20,WIDE_SLOT_SHIFT=SLOT_SHIFT;
     localparam integer FRAME_PROFILE=SOURCE_PROFILE;
     localparam integer SLOT_BYTES=1<<(FRAME_PROFILE==2 ? WIDE_SLOT_SHIFT:SLOT_SHIFT);
-    localparam [31:0] OUTPUT_BASE=FRAME_PROFILE==2 ? 32'h22800000:32'h22400000;
-    localparam [31:0] HISTORY_BASE=FRAME_PROFILE==2 ? 32'h23000000:32'h22800000;
+    // Exercise custom layouts starting one beat before an AXI page boundary.
+    parameter bit CUSTOM_LAYOUT=0;
+    localparam integer BASE_OFFSET=CUSTOM_LAYOUT ? 4088 : 0;
+    localparam integer EXTRA_PADDING=CUSTOM_LAYOUT ? 128 : 0;
+    localparam [31:0] OUTPUT_BASE=FRAME_PROFILE==2 ? 32'h22800000:32'h22400000+BASE_OFFSET;
+    localparam [31:0] HISTORY_BASE=FRAME_PROFILE==2 ? 32'h23000000:32'h22800000+BASE_OFFSET;
     parameter bit AUTO_PROFILE_RESET=0;
     parameter integer WATCHDOG_NS=100000000;
     localparam integer FRAME_WIDTH=FRAME_PROFILE==2 ? WIDE_WIDTH:FRAME_PROFILE==1 ? ALT_WIDTH:WIDTH;
     localparam integer FRAME_HEIGHT=FRAME_PROFILE==2 ? WIDE_HEIGHT:FRAME_PROFILE==1 ? ALT_HEIGHT:HEIGHT;
     parameter integer SCALE_NUM=3,SCALE_DEN=2;
-    localparam integer STRIDE=((FRAME_WIDTH+63)/64)*128,PIXELS=FRAME_WIDTH*FRAME_HEIGHT;
+    localparam integer STRIDE=((FRAME_WIDTH+63)/64)*128+EXTRA_PADDING,PIXELS=FRAME_WIDTH*FRAME_HEIGHT;
     localparam integer FRAME_WORDS=((FRAME_WIDTH+3)/4)*FRAME_HEIGHT,HISTORY_WORDS=(PIXELS+1)/2;
     reg source_alt=SOURCE_ALT;
     reg [1:0] source_profile=2'(FRAME_PROFILE);
@@ -36,11 +40,13 @@ module tb_video_frame_engine;
     reg rlast=0,rvalid=0,bvalid=0;
     wire [63:0] wdata;
     wire [7:0] wstrb;
-    multitini_video_frame_engine #(.WIDTH(WIDTH),.HEIGHT(HEIGHT),.STRIDE(((WIDTH+63)/64)*128),
+    multitini_video_frame_engine #(.WIDTH(WIDTH),.HEIGHT(HEIGHT),.STRIDE(((WIDTH+63)/64)*128+EXTRA_PADDING),
+        .CAPTURE_BASE(32'h22000000+BASE_OFFSET),.OUTPUT_BASE(32'h22400000+BASE_OFFSET),
+        .HISTORY_BASE(32'h22800000+BASE_OFFSET),
         .ALT_WIDTH(ALT_WIDTH),.ALT_HEIGHT(ALT_HEIGHT),
         .WIDE_WIDTH(WIDE_WIDTH),.WIDE_HEIGHT(WIDE_HEIGHT),.SLOT_SHIFT(SLOT_SHIFT),.WIDE_SLOT_SHIFT(WIDE_SLOT_SHIFT),
         .WIDE_OUTPUT_BASE(32'h22800000),.WIDE_HISTORY_BASE(32'h23000000),.WIDE_HISTORY_BYTES(4194304),
-        .SCALE_NUM(SCALE_NUM),.SCALE_DEN(SCALE_DEN)) dut(.display_scale_num(4'd0),.display_scale_den(4'd0),.*);
+        .SCALE_NUM(SCALE_NUM),.SCALE_DEN(SCALE_DEN)) dut(.last_pixel(),.display_scale_num(4'd0),.display_scale_den(4'd0),.*);
 
     reg [15:0] inputs[0:JOBS*PIXELS-1],expected[0:JOBS*PIXELS-1];
     reg [31:0] old[0:JOBS*PIXELS-1],expected_history[0:JOBS*PIXELS-1];
@@ -56,7 +62,7 @@ module tb_video_frame_engine;
     reg [31:0] read_address=0,write_address=0;
     reg force_read_stall=0,force_write_stall=0,force_response_stall=0;
     reg compare_values=1;
-    wire [31:0] source_base=32'h22000000+owned_input_slot*SLOT_BYTES;
+    wire [31:0] source_base=32'h22000000+BASE_OFFSET+owned_input_slot*SLOT_BYTES;
     wire [31:0] output_base=OUTPUT_BASE+owned_output_slot*SLOT_BYTES;
     // Declared adverse schedule: AR blocked up to8 consecutive clocks,
     // AW up to8, R offers separated by at least one cycle plus periodic

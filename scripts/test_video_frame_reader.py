@@ -41,10 +41,10 @@ def main():
                    "VIEW_X":-117,"VIEW_Y":-13,"H_ACTIVE":511,"V_ACTIVE":55}]
         # Nine 128-line scans plus reset and drain at 7 ns per pixel
         # exceed the default 10 ms watchdog at these output widths.
-        cases += [{"name":"iigs-border-auto-2","SCALE_NUM":2,"SCALE_DEN":1,"WIDTH":724,"HEIGHT":19,"WATCHDOG_NS":30000000,
-                   "VIEW_X":236,"VIEW_Y":4,"H_ACTIVE":1920,"V_ACTIVE":46},
-                  {"name":"iigs-border-crop-2","SCALE_NUM":2,"SCALE_DEN":1,"WIDTH":724,"HEIGHT":19,"WATCHDOG_NS":30000000,
-                   "VIEW_X":-84,"VIEW_Y":-3,"H_ACTIVE":1280,"V_ACTIVE":32}]
+        cases += [{"name":"iigs-border-auto-2","SCALE_NUM":2,"SCALE_DEN":1,"WIDTH":832,"HEIGHT":19,"WATCHDOG_NS":30000000,
+                   "VIEW_X":128,"VIEW_Y":4,"H_ACTIVE":1920,"V_ACTIVE":46},
+                  {"name":"iigs-border-crop-2","SCALE_NUM":2,"SCALE_DEN":1,"WIDTH":832,"HEIGHT":19,"WATCHDOG_NS":30000000,
+                   "VIEW_X":-192,"VIEW_Y":-3,"H_ACTIVE":1280,"V_ACTIVE":32}]
     if args.case:
         known={case["name"] for case in cases}
         if set(args.case)-known:

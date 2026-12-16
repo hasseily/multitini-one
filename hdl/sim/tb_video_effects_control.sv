@@ -40,9 +40,11 @@ module tb_video_effects_control;
     wire vblank;
     wire [15:0] rgb;
     wire de,hs,vs;
+    reg flood=0;
+    integer flood_checks=0;
     wire ui_opaque=(x>=19 && x<24) || y==8;
     wire border_opaque=x==2 || x==61 || y==10;
-    multitini_video_test #(.DYNAMIC_DISPLAY(1),.SIGNED_VIEWPORT(1),.ENABLE_EFFECTS(1),
+    multitini_video_test #(.IIGS_FLOOD(1),.DYNAMIC_DISPLAY(1),.SIGNED_VIEWPORT(1),.ENABLE_EFFECTS(1),
         .SHARED_PIXEL_RESET(1),.SHARED_PIXEL_LIVENESS(1)) video_i(
         .display_h_active(12'd64),.display_h_front(12'd2),.display_h_sync(12'd2),.display_h_total(12'd70),
         .display_v_active(12'd12),.display_v_front(12'd1),.display_v_sync(12'd1),.display_v_total(12'd15),
@@ -56,7 +58,7 @@ module tb_video_effects_control;
         .effect_active_sequence(effect_sequence),
         .viewport_x(12'd3),.viewport_y(12'd1),.viewport_width(12'd58),.viewport_height(12'd9),
         .machine_rgb565(16'hffff),.machine_neighbor_rgb565(16'hffff),.machine_opposite_rgb565(16'hffff),
-        .machine_dot_valid(1'b0),.machine_neighbor_weight(8'd0),
+        .machine_dot_valid(flood),.machine_neighbor_weight(8'd0),
         .ui_opaque(ui_opaque),.ui_rgb565(16'h5b6a),.border_opaque(border_opaque),.border_rgb565(16'he234),
         .scan_x(x),.scan_y(y),.vblank_start(vblank),.dvi_red(rgb[15:11]),.dvi_grn(rgb[10:5]),
         .dvi_blu(rgb[4:0]),.dvi_de(de),.dvi_hsync(hs),.dvi_vsync(vs));
@@ -139,11 +141,21 @@ module tb_video_effects_control;
         else if((px>=19 && px<24) || py==8)expected_pixel=16'h5b6a;
         else if(px==2 || px==61 || py==10)expected_pixel=16'he234;
         else if(px>=3 && px<61 && py>=1 && py<10)expected_pixel=expected_rows[table_id*9+py-1];
+        else if(flood)expected_pixel=expected_rows[table_id*9+(py+3)%4];
         else expected_pixel=16'hffff;
     endfunction
     always @(posedge pixel_clk)begin
         if(checking)begin
             for(q=9;q>0;q=q-1)expected[q]=expected[q-1];
+            if(flood && x<64 && y<12 && !ui_opaque && !border_opaque &&
+               (x<3 || x>=61 || y<1 || y>=10))begin
+                if(!video_i.g_effects.effects_i.pixel_effect_enable ||
+                    video_i.g_effects.effects_i.pixel_dot_valid ||
+                    video_i.g_effects.effects_i.pixel_x%12!=(x+9)%12 ||
+                    video_i.g_effects.effects_i.pixel_y%12!=(y+11)%12)
+                    $fatal(1,"IIgs flood mask/scanline phase at %d,%d",x,y);
+                flood_checks=flood_checks+1;
+            end
             expected[0]={y>=13 && y<14,x>=66 && x<68,x<64 && y<12,expected_pixel(x,y)};
             count=count+1;
             #0.001;
@@ -183,6 +195,7 @@ module tb_video_effects_control;
         $readmemh("effect-control-pixels.mem",expected_rows);
         repeat(8)@(negedge control_clk);resetn=1;
         upload(1);bus_write(MT_REG_VIDEO_EFFECT_COMMIT,32'd101);verify_scene(1,101);
+        flood=1;
         upload(3);bus_write(MT_REG_VIDEO_EFFECT_COMMIT,32'd102);verify_scene(3,102);
         upload(0);bus_write(MT_REG_VIDEO_EFFECT_COMMIT,32'd103);verify_scene(0,103);
         pixel_reset();upload(2);bus_write(MT_REG_VIDEO_EFFECT_COMMIT,32'd104);verify_scene(2,104);
@@ -197,6 +210,8 @@ module tb_video_effects_control;
             if(errors!=0 || uploads!=7 || scenes!=6 || write_pulses!=1883 || commit_pulses!=7)
                 $fatal(1,"incomplete/error register integration coverage");
         end
+        if(flood_checks<1000)$fatal(1,"Missing flood coverage");
+        $display("PASS IIgs CRT flood: %0d mask and scanline phase checks with DVI pixel comparison",flood_checks);
         $display("PASS control-register video effects: 7 firmware tables, 1883 staged data writes, 6 strict sequence acknowledgements, %0d quantized DVI pixels, master bypass, reupload, pixel reset, pending-reset drain",checks);
         $finish;
     end

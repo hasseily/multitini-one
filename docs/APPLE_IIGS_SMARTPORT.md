@@ -10,8 +10,9 @@ The eight disk units have stable numbers 1 through 8. An empty drive remains
 a device with no media; it does not renumber the later drives. Controller
 status reports eight devices. Each drive reports its own capacity, online
 state and write protection through status and the device information block.
-With all eight drives empty, the slot card is hidden so native floppy boot
-retains its existing priority. Mounting any hard disk exposes all eight units.
+The controller stays visible with all eight drives empty whenever the IIgs
+maps slot 7 to the card. Empty drives report zero capacity and return
+`$2F` (offline) for block transfers.
 
 Disk images use 512-byte blocks. Raw HDV and ProDOS-order PO images and
 ProDOS-order 2MG containers are supported. SmartPort addressing does not
@@ -42,6 +43,34 @@ upgraded. The new firmware writes the expanded settings format after saving.
 Keep ROMs in `apple-iigs/roms` and media in `apple-iigs/media` under the core
 directory. The generated `hdd.rom` is part of the matching package.
 
+## Appletini detection and floppy boot
+
+With slot 7 mapped to the card, both detection methods work without an HDD.
+
+- For the read-only probe, compare offsets `$01 $03 $05 $07 $0B $0C $FE`
+  in the `$C700` page against `$20 $00 $03 $00 $23 $C7 $D7`. On a match,
+  read `$C7B8`. ONE returns `$10`, ONE+ returns `$11` and zero means unknown.
+  The ARM loader reads the board ID it sampled at startup and sets this byte
+  in the RAM copy of a slot ROM marked `MTSPID01` at `$C7B0`. The SD file
+  stays unchanged.
+- For the Total Replay probe, use SmartPort STATUS on unit 0 with selector
+  `$03` (GETDIB). The standard and extended calls return 29 bytes. The first
+  eight match controller STATUS, including the eight stable virtual units.
+  Byte 8 gives the name length (12). Bytes 9–24 contain `Appletini SP`
+  padded with spaces. The last four bytes give the controller type, subtype
+  and interface version (`00 00 01 00`). Unit 1–8 names remain `Multitini HDD`.
+
+The boot entry checks the mounted count in bits 7–4 of `$C0FF` before
+starting a block read. With no HDD, it skips the C800 call and disk DMA.
+During a slot scan, the pointer at `$00/$01` still holds `$C700`. A jump
+to SLOOP at `$FABA` lets the IIgs decrement the slot and continue the scan.
+A failed drive 1 read takes the same path. If the pointer does not identify
+a scan of slot 7, the ROM returns to BASIC at `$E000`.
+
+Install the matching IIgs FPGA image, ARM firmware and `roms/hdd.rom`
+together. The FPGA exposes the empty controller, the ARM supplies the board
+ID and the slot ROM handles detection and boot.
+
 ## Implementation
 
 The card occupies C700-C7FF and claims its C800-CFFF expansion ROM through
@@ -63,7 +92,7 @@ The slot ROM records `$C7` in `MSLOT` (`$0007F8`) before entering C800. It
 keeps IRQs masked throughout C800 execution and restores the caller's I flag
 in the C7 slot page. Boot setup and its continuation also execute in C7.
 The ROM remains 2,304 bytes; C70A, C70D and C757 retain their published entries.
-No FPGA or ARM rebuild is needed for this slot-ROM update.
+The earlier IRQ fix changed only the slot ROM.
 
 The previous ROM could lose C800 ownership if an IRQ restored another slot
 during its entry or return. A GS/OS-style call reproducer loses the mapping
@@ -226,6 +255,27 @@ to compare with GS921J's measured 1.39 ms per journal sync call on Hard disk
 2. The original 1.41 ms per guest block also includes checkpoint-header syncs.
 
 ## Validation and hardware test
+
+Use `scripts/test_apple_iigs_boot.py` with `--require-scan`, a private
+`--rom-source` directory containing the rebuilt `hdd.rom`, and a matching
+`--raw-floppy` and `--floppy-woz` pair. Run both `--rom 1` and `--rom 3`
+with each disk size. The runner maps 140 KiB to the 5.25-inch drive and
+800 KiB to the 3.5-inch drive. Use `--max-primary-ticks 440000000` to
+allow for motor startup and seeks. Each run needs its own `--build-dir`.
+
+The test checks the empty controller read, scan handoff, native floppy
+entry, IWM activity and execution of the disk's first opcode at `$0801`.
+It runs five million more primary clocks after that fetch within the
+given budget. The adapter test runs the discovery calls at stock and
+maximum speed. These tests do not establish physical board behavior.
+
+With fresh PRAM and ZipGS speed 7, both ROM 01 and ROM 03 reached
+`$0801` from a 5.25-inch ProDOS 2.4.3 disk and a 3.5-inch Xmas Demo 1990
+disk. Each run mounted just one floppy and left all eight HDD units empty.
+Both 3.5-inch runs matched all 512 boot block bytes in RAM. Both 5.25-inch
+runs matched the first sector except for `$0800`, where the boot code at
+`$0823` stores `$03`. Both ROMs also reached `$0801` from a mounted HDD
+in separate runs.
 
 The M0.6.0 source passes 93 host tests, 171 production-CPU ROM cases,
 six controller groups, 19 full-adapter groups, and cache/loader/DDR tests.

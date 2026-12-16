@@ -52,11 +52,11 @@ def main():
     if 'PASS IIgs SHR edges:' not in output:raise RuntimeError('No SHR PASS marker')
     if hashes()!=before:raise RuntimeError('SHR inputs changed during verification')
     (build/'validation.json').write_text(json.dumps({'passed':True,'source_sha256':before,
-        'frames':6,'pixels':2285568,'real_pixels':2154624,'active_pixels':1536000,
-        'stride_padding_pixels':130944,'checks':['NTSC/PAL320/640/fill','all640imagecolumns',
-        'distinct palette ramp','native C034 in all four bands, changed every 42 raw pixels',
+        'frames':6,'pixels':2476032,'real_pixels':2476032,'active_pixels':1536000,
+        'stride_padding_pixels':0,'checks':['NTSC/PAL320/640/fill','all640imagecolumns',
+        'distinct palette ramp','C034 in all four bands, three slow cycles per color, 48 display dots',
         '42pixels eachside,24source lines top/bottom','NTSC494wrap/PAL232 consecutive topborder',
-        'RGB border retained during nativeblanking','44zero stridepadding samples eachrow',
+        'RGB border retained during nativeblanking','832 real dots per row with no padding',
         'native912pixels and262/312lines unchanged','one-pixel synchronous video RAM',
         'production normalizer RGB565 and coordinates'],
         'limits':['BORDERCOLOR is driven at the nativeVGC port; CPU C034 decoding is a separate integration path. No hardware acceptance implied.']},indent=2)+'\n')

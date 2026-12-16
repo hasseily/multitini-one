@@ -54,6 +54,8 @@ typedef struct {
     mt_iigs_config_t iigs_config;
     uint32_t iigs_accel_caps;
     bool iigs_fast_floppy_supported;
+    bool iigs_border_supported, iigs_flood;
+    uint8_t iigs_border; /* System, then GS color 0..15. */
     bool iigs_slot1, iigs_ethernet, iigs_printer;
     const char *iigs_print_status;
     uint16_t iigs_mouse_sensitivity;

@@ -47,16 +47,20 @@ def main():
              for width, height in ((13, 9), (1, 1), (2, 3))]
     cases += [(13, 9, 260, 0, 1, 1), (13, 9, 260, 0, 5, 2)]
     if args.iigs_only:
-        cases = [(724, 496, 1, 0, 2, 1)]
+        cases = [(832, 496, 1, 0, 2, 1)]
     elif not args.small_only:
         cases += [(160, 144, 1, 0, 6, 1), (382, 270, 1, 0, 4, 1), (404, 250, 1, 0, 4, 1),
-                  (540, 720, 1, 0, 3, 2), (640, 720, 1, 0, 3, 2), (724, 496, 1, 0, 2, 1)]
-    for width, height, jobs, faults, num, den in cases:
-        directory = build / f"{width}x{height}-s{num}-{den}"
+                  (540, 720, 1, 0, 3, 2), (640, 720, 1, 0, 3, 2), (832, 496, 1, 0, 2, 1)]
+    layouts = [(case, False) for case in cases]
+    if not args.iigs_only:
+        layouts.append(((69, 5, 260, 0, 3, 2), True))
+    for (width, height, jobs, faults, num, den), custom in layouts:
+        directory = build / (f"{width}x{height}-s{num}-{den}" + ("-custom" if custom else ""))
         directory.mkdir(exist_ok=True)
         run([str(oracle), str(width), str(height), str(directory), str(int(jobs > 1)), str(num), str(den)])
         simulation = directory / "engine.vvp"
         run([tool("iverilog"), "-g2012", "-Wall", "-Wimplicit", "-s", "tb_video_frame_engine",
+             "-P", f"tb_video_frame_engine.CUSTOM_LAYOUT={int(custom)}",
              "-P", f"tb_video_frame_engine.WIDTH={width}", "-P", f"tb_video_frame_engine.HEIGHT={height}",
              "-P", f"tb_video_frame_engine.JOBS={jobs}", "-P", f"tb_video_frame_engine.FAULT_TESTS={faults}",
              "-P", f"tb_video_frame_engine.SCALE_NUM={num}", "-P", f"tb_video_frame_engine.SCALE_DEN={den}",
@@ -68,7 +72,7 @@ def main():
     if before != after:
         raise RuntimeError("Engine validation inputs changed during the run")
     (build / "validation.json").write_text(json.dumps({"passed": True, "source_sha256": before,
-        "source_sha256_after": after, "cases": cases, "axi_schedule":
+        "source_sha256_after": after, "cases": cases, "custom_layout_cases": [case for case, custom in layouts if custom], "axi_schedule":
         "AR/AW blocked up to 8 clocks; R <= one beat per 2 clocks plus periodic stalls; W 3/4 clocks; B delay 10 clocks",
         "frame_cycle_bound_at_133MHz": 2216666, "logs": logs}, indent=2) + "\n", encoding="utf-8")
     return 0

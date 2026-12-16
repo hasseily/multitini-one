@@ -70,7 +70,7 @@ static void full_screen_ui(void)
 static void manual_geometry(void)
 {
     static const uint32_t cores[]={MT_C64_CORE_ID,MT_GBC_CORE_ID,MT_VECTREX_CORE_ID,MT_GENESIS_CORE_ID,MT_IIGS_CORE_ID,MT_IIGS_CORE_ID,MT_AMIGA_CORE_ID,MT_AMIGA_CORE_ID,MT_SPECTRUM_CORE_ID};
-    static const unsigned widths[]={382U,160U,540U,320U,640U,724U,720U,640U,344U},heights[]={270U,144U,720U,240U,400U,496U,576U,512U,280U};
+    static const unsigned widths[]={382U,160U,540U,320U,640U,832U,720U,640U,344U},heights[]={270U,144U,720U,240U,400U,496U,576U,512U,280U};
     static const unsigned screen_w[]={1920U,1024U,1200U,1280U,1360U,1680U};
     static const unsigned screen_h[]={1080U,768U,800U,1024U,768U,1050U};
     mt_screenshot_scene_t scene={0};scene.pixels=source;
@@ -259,13 +259,13 @@ static void iigs_border_geometry(void)
 {
     const unsigned sw[]={1920U,1024U,1200U,1280U,1360U,1680U};
     const unsigned sh[]={1080U,768U,800U,1024U,768U,1050U};
-    const unsigned vw[]={1448U,724U,724U,724U,724U,1448U};
+    const unsigned vw[]={1664U,832U,832U,832U,832U,1664U};
     const unsigned vh[]={992U,496U,496U,496U,496U,992U};
-    const unsigned left[]={236U,150U,238U,278U,318U,116U};
+    const unsigned left[]={128U,96U,184U,224U,264U,8U};
     const unsigned top[]={44U,136U,152U,264U,136U,29U};
     mt_screenshot_scene_t scene={0};scene.pixels=source;
-    scene.width=724U;scene.height=496U;scene.core_id=MT_IIGS_CORE_ID;
-    for(unsigned i=0U;i<724U*496U;++i)source[i]=(uint16_t)(i*113U+37U);
+    scene.width=832U;scene.height=496U;scene.core_id=MT_IIGS_CORE_ID;
+    for(unsigned i=0U;i<832U*496U;++i)source[i]=(uint16_t)(i*113U+37U);
     for(unsigned mode=0U;mode<6U;++mode) {
         uint32_t w,h;scene.display_mode=(uint8_t)mode;scene.full_output=false;
         assert(mt_screenshot_dimensions(&scene,&w,&h) && w==vw[mode] && h==vh[mode]);
@@ -279,10 +279,30 @@ static void iigs_border_geometry(void)
             assert(memcmp(cropped_row,row+left[mode],vw[mode]*sizeof(uint16_t))==0);
             for(unsigned x=0U;x<sw[mode];++x) {
                 const uint16_t expected=x>=left[mode] && x<left[mode]+vw[mode] ?
-                    source[(y*496U/vh[mode])*724U+(x-left[mode])*724U/vw[mode]]:0U;
+                    source[(y*496U/vh[mode])*832U+(x-left[mode])*832U/vw[mode]]:0U;
                 assert(row[x]==expected);
             }
         }
+    }
+    /* A uniform source must be seamless even at negative offsets.
+     * Compare every mask phase and both scanline parities at all four edges. */
+    scene.display_mode=0U;scene.full_output=true;
+    scene.flood_enabled=true;scene.flood_rgb565=0xdedbU;
+    for(unsigned i=0;i<832U*496U;++i)source[i]=scene.flood_rgb565;
+    mt_video_effects_settings_t settings;mt_video_effects_tables_t tables;
+    mt_video_effects_defaults(&settings);settings.enabled=1U;
+    settings.mask=MT_VIDEO_MASK_SHADOW;settings.scanlines=2U;
+    assert(mt_video_effects_build(&settings,&tables));scene.effects=&tables;
+    const unsigned samples[]={0U,43U,44U,45U,1035U,1036U,1079U};
+    for(unsigned i=0U;i<sizeof(samples)/sizeof(samples[0]);++i) {
+        const unsigned y=samples[i];
+        assert(mt_screenshot_render_row(&scene,y,row));
+        for(unsigned x=0U;x<1920U;++x) {
+            const unsigned xx=(x+4092U-128U)%12U,yy=(y+4092U-44U)%12U;
+            assert(row[x]==mt_video_effects_reference_scaled_rgb565(&tables,0xdedbU,0xdedbU,0xdedbU,
+                true,true,(yy&1U)!=0U,xx,yy,2U,1U));
+        }
+        assert(row[0]!=row[1] && row[0]!=0xdedbU);
     }
     scene.display_mode=0U;scene.height=637U;
     uint32_t w,h;assert(!mt_screenshot_dimensions(&scene,&w,&h));

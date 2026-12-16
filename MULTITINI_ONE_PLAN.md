@@ -87,8 +87,8 @@ acceptance is tracked separately from implementation and simulation.
 Video uses the shared FPGA frame/output path and CPU1-prepared effect controls. Output stays at
 nominal 60 Hz across the six selectable display modes; 1080p is the reset
 default. Fit, centering and border rules preserve the complete machine image.
-The IIgs frame includes 42 native border pixels on each side and 24 source
-lines above and below SHR, giving 724x496 after line doubling. Auto scaling
+The IIgs frame includes 96 native border pixels on each side and 24 source
+lines above and below SHR, giving 832x496 after line doubling. Auto scaling
 keeps the full border visible. Machine frame rates remain independent. Audio feeds the shared I2S/SPDIF
 output with controlled mute/reset behavior. USB input is translated to stable
 machine events. Axis-bearing HID devices share controller bindings while

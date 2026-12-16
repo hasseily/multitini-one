@@ -667,6 +667,13 @@
       "reset": "0x00000000"
     },
     {
+      "name": "IIGS_FLOOD",
+      "description": "IIgs border capability only. Write bit 0 to request outside fill. Read bit 0 requested, bit 1 displayed, bits 31:16 displayed RGB565.",
+      "offset": "0x1C8",
+      "access": "rw",
+      "reset": "0x00000000"
+    },
+    {
       "name": "DISPLAY_REQUEST",
       "description": "Mode in bits 3:0; ABI 0.21 multiplier in bits 6:4 (0 Auto, 1..4 native scale). Full-word transaction; reserved bits zero.",
       "offset": "0x1D0",
@@ -948,6 +955,7 @@
     "IIGS_ACCEL_MIN_ABI_MINOR": 22,
     "IIGS_ACCEL_CAPS_VALID": "0x80000000",
     "IIGS_MEDIA_TARGET_DRAIN_SUPPORTED": "0x00000100",
+    "IIGS_BORDER_SUPPORTED": "0x00001000",
     "IIGS_FAST_FLOPPY_SUPPORTED": "0x00000200",
     "IIGS_ACCEL_100_MHZ": "0x00000400",
     "IIGS_ACCEL_71_MHZ": "0x00000800",

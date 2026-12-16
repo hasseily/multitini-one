@@ -21,6 +21,7 @@ struct Case {
     uint32_t params=0x3400,buffer=0x9000,lba=0x345678,capacity=0x12345678;
     unsigned stack=0x1f0,caller=0x2000,i=0;
     bool mounted=true,readonly=false,pointer_bad=false,buffer_bad=false,control_bad=false,legacy=false,boot=false;
+    bool direct=false,other_mounted=false;
 };
 static uint8_t pattern(uint32_t lba,unsigned unit,unsigned i) {return uint8_t((lba^(unit*37))+i*13);}
 
@@ -130,6 +131,10 @@ int main(int argc,char**argv) {
         std::ifstream input(argv[1],std::ios::binary);
         std::vector<uint8_t> rom((std::istreambuf_iterator<char>(input)),{});
         require(rom.size()==2304,"assembled ROM size");
+        // The demo launcher probes the seven bytes without executing card code.
+        require(rom[1]==0x20 && rom[3]==0 && rom[5]==3 && rom[7]==0 &&
+                rom[11]==0x23 && rom[12]==0xc7 && rom[254]==0xd7,"Appletini slot fingerprint");
+        require(rom[255]+3==0x0d && rom[0xb8]==0,"SmartPort entry and unpatched model");
         const bool protected_handoff=rom[0x11]==0x78;
         std::vector<Case> cases;
         auto add=[&](std::string n,unsigned cmd,unsigned bytes=0,unsigned error=0){Case c;c.name=n;c.cmd=cmd;c.bytes=bytes;c.error=error;cases.push_back(c);};
@@ -141,6 +146,12 @@ int main(int argc,char**argv) {
         }
         for(unsigned ext:{0U,0x40U}) {
             add("host-status",ext,8);cases.back().unit=0;
+            for(bool mounted:{false,true}) {
+                add(mounted?"controller-dib":"empty-controller-dib",ext,29);
+                auto& c=cases.back();c.unit=0;c.selector=3;c.mounted=mounted;
+                c.buffer=ext?0x11fff8:0x0280; // Total Replay uses $0280 and compares at $0289
+            }
+            add("controller-unsupported",ext,0,0x21);cases.back().unit=0;cases.back().selector=1;
             add("empty-drive-status",ext,ext?5:4);cases.back().mounted=false;
             add("empty-drive-dib",ext,ext?26:25);cases.back().mounted=false;cases.back().selector=3;
             add("readonly-dib",ext,ext?26:25);cases.back().readonly=true;cases.back().selector=3;
@@ -173,6 +184,10 @@ int main(int argc,char**argv) {
             uint32_t end=ext?0xffffff:0xffff;
             add("status-address-overflow",ext,0,0x22);cases.back().buffer=end;
             add("dib-address-overflow",ext,0,0x22);cases.back().buffer=end-(ext?24:23);cases.back().selector=3;
+            add("controller-dib-address-overflow",ext,0,0x22);
+            cases.back().unit=0;cases.back().selector=3;cases.back().buffer=end-27;
+            add("controller-dib-exact-end",ext,29);
+            cases.back().unit=0;cases.back().selector=3;cases.back().buffer=end-28;
             add("host-address-overflow",ext,0,0x22);cases.back().buffer=end-6;cases.back().unit=0;
             add("control-address-overflow",ext|4,0,0x22);cases.back().buffer=end;
             add("status-exact-end",ext,ext?5:4);cases.back().buffer=end-(ext?4:3);
@@ -201,13 +216,15 @@ int main(int argc,char**argv) {
         add("legacy-offline",1,0,0x2f);cases.back().legacy=true;cases.back().unit=0x70;cases.back().mounted=false;
         add("boot-disk",1);cases.back().boot=true;
         add("boot-fallback",1);cases.back().boot=true;cases.back().mounted=false;
+        add("boot-direct-empty",1);cases.back().boot=true;cases.back().mounted=false;cases.back().direct=true;
+        add("boot-drive1-empty",1);cases.back().boot=true;cases.back().mounted=false;cases.back().other_mounted=true;
         unsigned passed=0,total_dma=0,total_peak_stack=0;
         VerilatedContext context;VP65C816 cpu(&context);auto*r=cpu.rootp;
         for(const auto&c:cases) {
             std::vector<uint8_t> ram(1<<24,0x5a);std::copy(rom.begin(),rom.end(),ram.begin()+0xc700);
             std::array<uint8_t,16> regs{};unsigned busy=0,dma=0,hold=0,writes=0,rom_fetch=0,control_reads=0,reg_writes=0;
             uint32_t observed_buffer=0,observed_lba=0;unsigned observed_unit=0;
-            auto flags=[&](){return uint8_t((c.mounted?1:0)|(c.readonly?2:0)|0x10);}; // only one mounted, host still enumerates all8
+            auto flags=[&](){return uint8_t((c.mounted?1:0)|(c.readonly?2:0)|((c.mounted||c.other_mounted)?0x10:0));};
             auto put16=[&](uint32_t a,unsigned v){ram[a&0xffffff]=v;ram[(a+1)&0xffffff]=v>>8;};
             auto put32=[&](uint32_t a,uint32_t v){for(unsigned i=0;i<4;i++)ram[(a+i)&0xffffff]=v>>(8*i);};
             uint32_t p=c.params,b=c.buffer;
@@ -225,6 +242,7 @@ int main(int argc,char**argv) {
             ram[pc]=0x20;put16(pc+1,c.legacy?0xc70a:0xc70d);
             if(!c.legacy){ram[(pc+3)&65535]=c.cmd;put16((pc+4)&65535,p);if(c.cmd&0x40){ram[(pc+6)&65535]=p>>16;ram[(pc+7)&65535]=c.pointer_bad?1:0;}}
             ram[end]=0xdb;
+            if(c.boot && !c.direct){put16(0,0xc700);ram[0x7f8]=0xc7;}
             std::array<uint8_t,32> wrapped{};std::copy_n(ram.begin(),32,wrapped.begin());
             cpu.CLK=0;cpu.RST_N=0;cpu.CE=1;cpu.RDY_IN=1;cpu.IRQ_N=1;cpu.NMI_N=1;cpu.ABORT_N=1;cpu.eval();cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();cpu.RST_N=1;
             r->P65C816__DOT__a_store=0xa53c;r->P65C816__DOT__x_store=0x35;r->P65C816__DOT__y_store=0x47;
@@ -244,7 +262,7 @@ int main(int argc,char**argv) {
                 const uint32_t a=cpu.A_OUT&0xffffff;uint8_t data=ram[a];
                 if(cpu.WE&&(cpu.VPA||cpu.VDA)) {
                     if(op==4&&cpu.VDA&&!cpu.VPA&&(a==b||a==((b+1)&0xffffff)))control_reads++;
-                    if(cpu.VPA&&cpu.VDA&&((!c.boot&&a==end)||(c.boot&&a==(c.mounted?0x801:0xc600)))){done=true;break;}
+                    if(cpu.VPA&&cpu.VDA&&((!c.boot&&a==end)||(c.boot&&a==(c.mounted?0x801:c.direct?0xe000:0xfaba)))){done=true;break;}
                     if(cpu.VPA&&cpu.VDA&&a==(c.boot?(protected_handoff?0xc70a:0xc757):c.legacy?0xc70a:0xc70d)&&!entry_seen) {
                         entry_state=caller_state();entry_seen=true;
                     }
@@ -290,6 +308,12 @@ int main(int argc,char**argv) {
                 cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
             }
             require(done,c.name+" timeout PC="+std::to_string(r->P65C816__DOT__AddrGen__DOT__PCr));
+            if(c.boot && !c.mounted && !c.other_mounted) {
+                require(!dma && !reg_writes && !rom_fetch && !cfff_reads,c.name+" touched disk or C800");
+                require(ram[0]==wrapped[0] && ram[1]==wrapped[1],c.name+" changed scan pointer");
+                require(r->P65C816__DOT__SP==c.stack,c.name+" changed stack");
+                ++passed;std::printf("PASS %s (no DMA or C800)\n",c.name.c_str());continue;
+            }
             require(rom_fetch>0,c.name+" never executed expansion ROM");
             require(cfff_reads>0,c.name+" did not release prelatched internal C800");
             if(!c.boot) {
@@ -310,7 +334,16 @@ int main(int argc,char**argv) {
                 for(unsigned i=0;i<32;i++)require(ram[0x60+i]==saved[i],c.name+" scratch not restored");
                 if(!c.error&&op==1){require(dma==1,c.name+" DMA count");require(observed_buffer==b&&observed_lba==c.lba,c.name+" truncated DMA address");for(unsigned i=0;i<512;i++)require(ram[(b+i)&0xffffff]==pattern(c.lba,c.legacy?1+(c.unit>>7):c.unit,i),c.name+" read byte");}
                 if(!c.error&&!c.legacy&&op==0) {
-                    if(c.unit==0){require(ram[b]==8,c.name+" host must enumerate8 includingholes");for(unsigned i=1;i<8;i++)require(ram[b+i]==0,c.name+" reserved host byte");}
+                    if(c.unit==0) {
+                        require(ram[b]==8,c.name+" host must enumerate eight including holes");
+                        for(unsigned i=1;i<8;i++)require(ram[b+i]==0,c.name+" reserved host byte");
+                        if(c.selector==3) {
+                            require(ram[b+8]==12,c.name+" controller ID length");
+                            for(unsigned i=0;i<16;i++)require(ram[b+9+i]==uint8_t("Appletini SP    "[i]),c.name+" controller ID");
+                            require(!ram[b+25] && !ram[b+26] && ram[b+27]==1 && !ram[b+28],c.name+" controller type/version");
+                            if(b==0x280)require(ram[b-1]==0x5a && ram[b+29]==0x5a,c.name+" buffer overrun");
+                        }
+                    }
                     else {uint8_t general=c.readonly?0xa4:0xe8;if(c.mounted)general|=0x10;require(ram[b]==general,c.name+" general status");uint32_t capacity=c.mounted?c.capacity:0;if(!(c.cmd&0x40))capacity=std::min(capacity,0xffffffU);for(unsigned i=0;i<((c.cmd&0x40)?4:3);i++)require(ram[(b+1+i)&0xffffff]==uint8_t(capacity>>(i*8)),c.name+" geometry");if(c.selector==3){unsigned off=(c.cmd&0x40)?5:4;require(ram[(b+off)&0xffffff]==13,c.name+" DIB ID length");for(unsigned i=0;i<16;i++)require(ram[(b+off+1+i)&0xffffff]==uint8_t("Multitini HDD   "[i]),c.name+" DIB name");require(ram[(b+off+17)&0xffffff]==2&&ram[(b+off+18)&0xffffff]==0x80&&ram[(b+off+19)&0xffffff]==0&&ram[(b+off+20)&0xffffff]==1,c.name+" DIB type/extended subtype/version");}}
                 }
             }

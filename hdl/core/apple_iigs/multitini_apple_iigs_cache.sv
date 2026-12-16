@@ -103,6 +103,10 @@ module multitini_apple_iigs_cache #(
     (* ram_style="registers" *) reg [7:0] wb_strb[0:WB_DEPTH-1];
     reg [WB_BITS-1:0] wb_head,wb_tail;
     reg [WB_BITS:0] wb_count;
+    // A merge leaves the newest word unchanged. A push replaces it and
+    // a pop can only remove it when the buffer becomes empty. Keep its
+    // address beside the retire slot to avoid selecting a tag by tail-1.
+    reg [23:3] newest_word;
     localparam IDLE=0,SEND=1,WAIT=2,SETTLE=3;
     // A newly retired store is already in rs_valid. A new DDR request is
     // already in SEND. The tail preserves the busy cycle after a drain.
@@ -169,10 +173,12 @@ module multitini_apple_iigs_cache #(
     // (never CPU-writable) and needs no ordering against it.
     wire drained=state==IDLE && initialized && !fault && wb_empty && !rs_valid && !enq_staged;
     wire launch_loader=drained && loader_valid;
-    wire read_request=request_tick && lookup_match && lookup_tag_ok && lookup_data_ok && bus_valid && !bus_write &&
-        !(bypass ? bypass_hit : hit);
+    // Once lookup_match holds, the registered lookup and live bus have
+    // identical word addresses. Share the registered bypass comparison.
+    wire read_request=request_tick && lookup_match && lookup_tag_ok && lookup_data_ok &&
+        bus_valid && !bus_write && !read_available;
     wire launch_read=drained && !loader_valid && read_request;
-    wire merge=rs_valid && !wb_empty && wb_addr[wb_young]==rs_addr[23:3] && !(launch_write && wb_count==1);
+    wire merge=rs_valid && !wb_empty && newest_word==rs_addr[23:3] && !(launch_write && wb_count==1);
     wire push=rs_valid && !merge;
     assign memory_valid=state==SEND;
     assign loader_ready=drained;
@@ -258,6 +264,7 @@ module multitini_apple_iigs_cache #(
             if(stall && bus_valid)wait_cycles<=wait_cycles+1'b1;
             // Write buffer: pop on launch; the retire slot merges into the
             // youngest unlaunched entry for the same word, otherwise appends.
+            if(rs_valid)newest_word<=rs_addr[23:3];
             if(merge)begin
                 for(integer lane=0;lane<8;lane=lane+1)if(rs_addr[2:0]==lane)
                     wb_data[wb_young][lane*8+:8]<=rs_byte;

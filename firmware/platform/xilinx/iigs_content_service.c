@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "iigs_content_service.h"
 #include "iigs_hdd_journal.h"
+#include "pl_loader.h"
 #include "sd_storage.h"
 #include "multitini_iigs_hid_input.h"
 #include <ctype.h>
@@ -46,6 +47,9 @@ static char remembered[MT_IIGS_DRIVE_COUNT][GS_NAME];
 static mt_iigs_config_t config;
 static uint16_t mouse_sensitivity;
 static uint8_t slot1_options;
+static uint8_t border_color; /* 0 follows PRAM, 1..16 select GS colors 0..15. */
+static bool flood, border_supported;
+static uint8_t rom_defaults[0x5a], applied_border, system_border;
 static uint32_t accel_caps;
 static uint32_t next_generation, pram_generation, seen_id, seen_generation;
 static uint32_t completion_id, completion_status, completion_blocks, completion_generation;
@@ -161,6 +165,7 @@ static int settings_save(void)
     /* ARM-only setting in a formerly zero byte. Legacy zero means 100%. */
     settings_wire[17]=(uint8_t)(mouse_sensitivity/25U);
     settings_wire[18]=slot1_options;
+    settings_wire[19]=(uint8_t)(border_color|(flood ? 0x20U:0U));
     for(unsigned i=0U;i<MT_IIGS_DRIVE_COUNT;++i)
         memcpy(settings_wire+24U+i*GS_NAME,remembered[i],GS_NAME);
     /* Reserved config bytes12..15 carry the enclosing record checksum. */
@@ -199,7 +204,13 @@ static void settings_load(void)
     normalize_config(&candidate);
     config=candidate;
     mouse_sensitivity=candidate_mouse;
-    if(current)slot1_options=settings_wire[18]&3U;
+    if(current) {
+        slot1_options=settings_wire[18]&3U;
+        if((settings_wire[19]&0xdfU)<=16U) {
+            border_color=settings_wire[19]&31U;
+            flood=(settings_wire[19]&0x20U)!=0U;
+        }
+    }
     for(unsigned i=0U;i<saved_drives;++i)memcpy(remembered[i],settings_wire+24U+i*GS_NAME,GS_NAME);
 }
 /* Legacy single-sector redo, still used by WOZ, raw floppy and 2MG images. */
@@ -350,6 +361,45 @@ static int raw_sector(gs_drive_t *d,uint32_t lba,bool writing)
     if(d->raw_received==((UINT32_C(1)<<t.block_count)-1U))return raw_commit(d);
     return 0;
 }
+/* The ROM programs C034 from battery RAM at startup. Override only the
+ * transferred copy so later guest writes (including raster effects) are real.
+ * The ROM checksum rotates and adds overlapping words from FA down to 00. */
+static uint32_t pram_checksum(const uint8_t *p)
+{
+    uint32_t sum=0U;
+    for(int i=0xfa;i>=0;--i) {
+        const uint32_t word=(uint32_t)p[i]|((uint32_t)p[i+1]<<8U);
+        sum=(((sum<<1U)|(sum>>15U))+word)&0xffffU;
+    }
+    return sum|((sum^0xaaaaU)<<16U);
+}
+static void prepare_pram(const uint8_t *saved)
+{
+    memcpy(sector,saved,sizeof(sector));
+    applied_border=0U;
+    if(!border_supported || border_color==0U)return;
+    if(pram_checksum(saved)!=le32(saved+0xfc)) {
+        /* On first boot use the selected ROM's own defaults. Never bless
+         * damaged settings by giving them a fresh checksum. */
+        memset(sector,0xff,256U);
+        memcpy(sector,rom_defaults,sizeof(rom_defaults));
+    }
+    system_border=sector[0x1c];
+    applied_border=border_color;
+    sector[0x1c]=(uint8_t)(border_color-1U);
+    store32(sector+0xfc,pram_checksum(sector));
+}
+static void accept_pram(uint8_t *saved)
+{
+    memcpy(saved,sector,sizeof(sector));
+    /* Respect an explicit Control Panel change. A different menu selection
+     * may already be queued for next startup, so compare the running value. */
+    if(applied_border!=0U && saved[0x1c]==applied_border-1U &&
+       pram_checksum(saved)==le32(saved+0xfc)) {
+        saved[0x1c]=system_border;
+        store32(saved+0xfc,pram_checksum(saved));
+    } else applied_border=0U;
+}
 static int pram_save(void)
 {
     char target[GS_PATH], journal[GS_PATH];
@@ -459,7 +509,7 @@ void iigs_content_service_poll(void)
     }
     if(status==MT_RESPONSE_OK && !writing) {
         memset(sector,0,sizeof(sector));
-        if(d==NULL)memcpy(sector,pram+offset,512U);
+        if(d==NULL)prepare_pram(pram+offset);
         else if(d->info.raw_format!=MT_IIGS_RAW_NONE) {
             if(raw_sector(d,lba,false)!=0)status=io_error;
         } else {
@@ -489,7 +539,7 @@ void iigs_content_service_poll(void)
         staged_write=true; staged_id=id; staged_generation=gen; memcpy(staged_sector,sector,sizeof(sector));
     }
     if(status==MT_RESPONSE_OK && writing) {
-        if(d==NULL) { memcpy(pram+offset,sector,512U); if(pram_save()!=0)status=io_error; }
+        if(d==NULL) { accept_pram(pram+offset); if(pram_save()!=0)status=io_error; }
         else if(d->info.raw_format!=MT_IIGS_RAW_NONE) {
             if(raw_sector(d,lba,true)!=0)status=io_error;
         }
@@ -863,6 +913,7 @@ void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_lin
     config=(mt_iigs_config_t){1U,0U,0U,UINT8_C(0x10),0U,0U};
     mouse_sensitivity=100U;
     slot1_options=0U;
+    border_supported=false; flood=false; border_color=0U; applied_border=0U;
     accel_caps=MT_IIGS_ACCEL_LEGACY_SPEED_MASK;
     if(link!=NULL && link->read32!=NULL) {
         const uint32_t abi=link->read32(link->context,MT_REG_ABI_VERSION);
@@ -872,6 +923,7 @@ void iigs_content_service_init(mt_core_link_t *l,const char *content_root,mt_lin
                 accel_caps=caps|UINT32_C(1);
                 media_target_drain_supported=(caps&MT_IIGS_MEDIA_TARGET_DRAIN_SUPPORTED)!=0U;
                 fast_floppy_supported=(caps&MT_IIGS_FAST_FLOPPY_SUPPORTED)!=0U;
+                border_supported=(caps&MT_IIGS_BORDER_SUPPORTED)!=0U;
             }
         }
     }
@@ -906,6 +958,18 @@ static int load_rom(const char *name,uint8_t kind,size_t bytes)
     uint8_t difference=0U;
     for(size_t i=1U;i<bytes;++i)difference|=(uint8_t)(rom_buffer[i]^rom_buffer[0]);
     if(difference==0U)return fail("System ROM is blank");
+    /* ROM 01 copies $52 bytes at FF/898A. ROM 03 copies $5A at FF/83C5.
+     * The rest of the initial battery RAM is FF before checksumming. */
+    if(kind==MT_LOAD_IIGS_ROM1 || kind==MT_LOAD_IIGS_ROM3) {
+        memset(rom_defaults,0xff,sizeof(rom_defaults));
+        if(kind==MT_LOAD_IIGS_ROM3)memcpy(rom_defaults,rom_buffer+0x383c5U,0x5aU);
+        else memcpy(rom_defaults,rom_buffer+0x1898aU,0x52U);
+    }
+    /* Patch only our marked C7 page, in RAM. Older slot ROMs can have
+     * executable code here. Never write the model back to the SD card. */
+    if(kind==MT_LOAD_IIGS_HDD_ROM && bytes==MT_SIZE_IIGS_HDD_ROM &&
+       memcmp(rom_buffer+0xb0U,"MTSPID01",8U)==0)
+        rom_buffer[0xb8U]=mt_pl_board_model();
     mt_link_result_t r=mt_core_link_stream(link,kind,rom_buffer,bytes,GS_POLLS,progress,progress_context);
     if(r==MT_LINK_REMOTE_ERROR && kind==MT_LOAD_IIGS_HDD_ROM)
         return fail("Update IIgs core/ROM for SmartPort disks");
@@ -934,8 +998,14 @@ int iigs_content_service_boot(void)
     if(sd.status==MT_SD_OK)sd=mt_sd_storage_read_file_optional_exact(target,pram,sizeof(pram),&found);
     if(sd.status!=MT_SD_OK)return sd_fail(sd);
     pram_exists=found;
-    if(found && mt_core_link_stream(link,MT_LOAD_IIGS_PRAM,pram+(config.rom3 ? 0U:512U),512U,GS_POLLS,progress,progress_context)!=MT_LINK_OK)
-        return fail("PRAM restore transfer failed");
+    if(border_supported)link->write32(link->context,MT_REG_IIGS_FLOOD,flood ? 1U:0U);
+    applied_border=0U;
+    if(!found)memset(pram,0,sizeof(pram));
+    if(found || (border_supported && border_color!=0U)) {
+        prepare_pram(pram+(config.rom3 ? 0U:512U));
+        if(mt_core_link_stream(link,MT_LOAD_IIGS_PRAM,sector,sizeof(sector),GS_POLLS,progress,progress_context)!=MT_LINK_OK)
+            return fail("PRAM restore transfer failed");
+    }
     reset_pending=true;
     if(iigs_content_service_resume_after_reset()!=0)return -1;
     if(command(MT_COMMAND_CORE_RESET,0U,0U,0U,0U)!=MT_LINK_OK)return fail("Apple IIgs reset release failed");
@@ -991,6 +1061,19 @@ int iigs_content_service_configure(const mt_iigs_config_t *candidate)
     return 0;
 }
 const mt_iigs_config_t *iigs_content_service_config(void) { return &config; }
+bool iigs_content_service_border_supported(void) { return border_supported; }
+uint8_t iigs_content_service_border(void) { return border_color; }
+bool iigs_content_service_flood(void) { return flood; }
+int iigs_content_service_set_border(uint8_t color,bool fill)
+{
+    if(!border_supported || color>16U)return fail("Invalid IIgs border option");
+    const uint8_t previous=border_color;
+    const bool old_fill=flood;
+    border_color=color; flood=fill;
+    if(settings_save()!=0) { border_color=previous; flood=old_fill; return -1; }
+    if(fill!=old_fill)link->write32(link->context,MT_REG_IIGS_FLOOD,fill ? 1U:0U);
+    return 0;
+}
 uint8_t iigs_content_service_slot1(void) { return slot1_options; }
 int iigs_content_service_set_slot1(uint8_t options)
 {

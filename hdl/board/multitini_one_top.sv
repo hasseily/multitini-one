@@ -233,7 +233,7 @@ module multitini_one_top #(
     wire amiga_block_rd_select=ACTIVE_MACHINE==7 && reg_rd_addr>=16'hd100 && reg_rd_addr<16'hd400;
     wire amiga_block_wr_select=ACTIVE_MACHINE==7 && reg_wr_addr>=16'hd100 && reg_wr_addr<16'hd400;
     wire [31:0] amiga_block_rdata;
-    localparam integer NATIVE_FRAME_WIDTH=ACTIVE_MACHINE==1 ? 160 : ACTIVE_MACHINE==3 ? 540 : ACTIVE_MACHINE==4 ? 320 : ACTIVE_MACHINE==7 ? 640 : ACTIVE_MACHINE==5 ? 724 : ACTIVE_MACHINE==6 ? 256 : ACTIVE_MACHINE==8 ? 344 : ACTIVE_MACHINE==9 ? 384 : C64_NTSC_MODE ? 404 : 382;
+    localparam integer NATIVE_FRAME_WIDTH=ACTIVE_MACHINE==1 ? 160 : ACTIVE_MACHINE==3 ? 540 : ACTIVE_MACHINE==4 ? 320 : ACTIVE_MACHINE==7 ? 640 : ACTIVE_MACHINE==5 ? 832 : ACTIVE_MACHINE==6 ? 256 : ACTIVE_MACHINE==8 ? 344 : ACTIVE_MACHINE==9 ? 384 : C64_NTSC_MODE ? 404 : 382;
     localparam integer NATIVE_FRAME_HEIGHT=ACTIVE_MACHINE==1 ? 144 : ACTIVE_MACHINE==3 ? 720 : ACTIVE_MACHINE==4 ? 240 : ACTIVE_MACHINE==7 ? 512 : ACTIVE_MACHINE==5 ? 496 : ACTIVE_MACHINE==6 ? 240 : ACTIVE_MACHINE==8 ? 280 : ACTIVE_MACHINE==9 ? 240 : C64_NTSC_MODE ? 250 : 270;
     localparam bit NATIVE_SOURCE_DDR=ACTIVE_MACHINE>=4 && ACTIVE_MACHINE<=9;
     wire [1:0] amiga_capture_mode;
@@ -270,8 +270,8 @@ module multitini_one_top #(
     wire [5:0] c64_sid_index;
     wire [7:0] c64_sid_sequence;
     wire c64_sid_write,c64_sid_commit;
-    wire framebuffer_wr_select=reg_wr_addr>=16'h0180 && reg_wr_addr<16'h01c8;
-    wire framebuffer_rd_select=reg_rd_addr>=16'h0180 && reg_rd_addr<16'h01c8;
+    wire framebuffer_wr_select=reg_wr_addr>=16'h0180 && reg_wr_addr<(ACTIVE_MACHINE==5 ? 16'h01cc : 16'h01c8);
+    wire framebuffer_rd_select=reg_rd_addr>=16'h0180 && reg_rd_addr<(ACTIVE_MACHINE==5 ? 16'h01cc : 16'h01c8);
     logic [31:0] control_rd_data;
     logic        control_wr_en;
     logic        control_rd_en;
@@ -816,7 +816,7 @@ module multitini_one_top #(
     );
 
     multitini_control_regs #(.SHELL_BUILD_ID(SHELL_BUILD_ID),
-        .IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32'h800007ff : 32'd0),
+        .IIGS_ACCEL_CAPS(ACTIVE_MACHINE==5 ? 32'h800017ff : 32'd0),
         .C64_EXPANSION_CAPS(ACTIVE_MACHINE==0 ? 32'h807FFF7F : 32'd0),
         .NET_CAPS(ACTIVE_MACHINE==0 ? MT_NET_CAPS_W5100S : ACTIVE_MACHINE==5 ? 32'h80015331 : 32'd0),
         .C64_CPU_CAPS(ACTIVE_MACHINE==0 ? MT_C64_CPU_CAPS_RELEASE : 32'd0),
@@ -920,7 +920,7 @@ module multitini_one_top #(
             amiga_block_read_bank <= ACTIVE_MACHINE==7 && reg_rd_early_addr>=16'hd100 && reg_rd_early_addr<16'hd400;
             uci_buffer_read_bank <= ACTIVE_MACHINE==0 && reg_rd_early_addr>=16'hc000 && reg_rd_early_addr<16'hc800;
             display_read_bank <= reg_rd_early_addr>=16'h01d0 && reg_rd_early_addr<16'h01dc;
-            framebuffer_read_bank <= reg_rd_early_addr>=16'h0180 && reg_rd_early_addr<16'h01c8;
+            framebuffer_read_bank <= reg_rd_early_addr>=16'h0180 && reg_rd_early_addr<(ACTIVE_MACHINE==5 ? 16'h01cc : 16'h01c8);
             atari_sio_read_bank <= reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_STATUS} || reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_RX} || reg_rd_early_addr=={4'd0,MT_REG_ATARI_SIO_TX};
             spectrum_tape_read_bank <= ACTIVE_MACHINE == 8 && reg_rd_early_addr == {4'd0, MT_REG_SPECTRUM_TAPE_CONFIG};
             control_read_bank <= reg_rd_early_addr < 16'h1000;
@@ -1970,7 +1970,6 @@ module multitini_one_top #(
             wire [9:0] gs_video_x;
             wire [8:0] gs_video_y;
             wire gs_video_pal;
-            wire [16:0] gs_video_native;
             assign c64_rom_loaded={2'd0,gs_rom_loaded};
             assign c64_prg_loaded=0,c64_cart_loaded=0,c64_cart_hardware_type=0,c64_prg_run_busy=0;
             assign gbc_cart_size=0,gbc_cart_loaded=0;
@@ -2033,7 +2032,6 @@ module multitini_one_top #(
                 .video_b(c64_video_b), .video_de(c64_video_de),
                 .video_hsync(c64_video_hsync),
                 .video_vsync(c64_video_vsync),
-                .video_native(gs_video_native),
                 .video_x(gs_video_x),.video_y(gs_video_y),.video_pal(gs_video_pal),.video_valid(c64_video_valid), .audio_l(c64_audio_l),
                 .audio_r(c64_audio_r), .audio_valid(c64_audio_valid)
             );
@@ -2042,7 +2040,6 @@ module multitini_one_top #(
                 .source_clk(c64_clk),.source_resetn(c64_aresetn),.source_ready(c64_ready),
                 .source_ready_control(c64_ready_control),
                 .source_r(c64_video_r),.source_g(c64_video_g),.source_b(c64_video_b),
-                .source_native(gs_video_native),
                 .source_valid(c64_video_valid),.source_x(gs_video_x),.source_y(gs_video_y),.source_pal(gs_video_pal),
                 .control_clk(control_clk),.control_resetn(control_aresetn),
                 .pixel_clk(video_clk),.pixel_resetn(video_aresetn),.shared_pixel_resetn(video_control_resetn),
@@ -2656,14 +2653,14 @@ module multitini_one_top #(
     multitini_video_framebuffer #(
         .DYNAMIC_DISPLAY(1'b1),
         .SHARED_PIXEL_RESET(1'b1),
-        .ENABLE_FRAME_EFFECTS(!AMIGA_AP68040),
+        .ENABLE_FRAME_EFFECTS(!AMIGA_AP68040),.IIGS_FLOOD(ACTIVE_MACHINE==5),
         .ALT_WIDTH(ACTIVE_MACHINE==7 ? 724 : NATIVE_FRAME_WIDTH),.ALT_HEIGHT(ACTIVE_MACHINE==7 ? 566 : NATIVE_FRAME_HEIGHT),
         .WIDE_WIDTH(ACTIVE_MACHINE==7 ? 1280 : NATIVE_FRAME_WIDTH),.WIDE_HEIGHT(ACTIVE_MACHINE==7 ? 512 : NATIVE_FRAME_HEIGHT),
         .WIDE_SLOT_SHIFT(ACTIVE_MACHINE==7 ? 21 : 20),
         .WIDE_CAPTURE_BASE(32'h22000000),.WIDE_OUTPUT_BASE(ACTIVE_MACHINE==7 ? 32'h22800000:32'h22400000),
         .WIDE_HISTORY_BASE(ACTIVE_MACHINE==7 ? 32'h23000000:32'h22800000),.WIDE_HISTORY_BYTES(ACTIVE_MACHINE==7 ? 4194304:2097152),
         .WIDTH(NATIVE_FRAME_WIDTH),.HEIGHT(NATIVE_FRAME_HEIGHT),
-        .VIEW_X(ACTIVE_MACHINE==1 ? 480 : ACTIVE_MACHINE==3 ? 555 : ACTIVE_MACHINE==4 ? 320 : ACTIVE_MACHINE==7 ? 320 : ACTIVE_MACHINE==5 ? 236 : ACTIVE_MACHINE==6 ? 448 : ACTIVE_MACHINE==9 ? 192 : C64_NTSC_MODE ? 152 : 196),
+        .VIEW_X(ACTIVE_MACHINE==1 ? 480 : ACTIVE_MACHINE==3 ? 555 : ACTIVE_MACHINE==4 ? 320 : ACTIVE_MACHINE==7 ? 320 : ACTIVE_MACHINE==5 ? 128 : ACTIVE_MACHINE==6 ? 448 : ACTIVE_MACHINE==9 ? 192 : C64_NTSC_MODE ? 152 : 196),
         .VIEW_Y(ACTIVE_MACHINE==1 ? 108 : ACTIVE_MACHINE==3 ? 0 : ACTIVE_MACHINE==4 ? 60 : ACTIVE_MACHINE==7 ? 28 : ACTIVE_MACHINE==5 ? 44 : (ACTIVE_MACHINE==6 || ACTIVE_MACHINE==9) ? 60 : C64_NTSC_MODE ? 40 : 0),
         .SCALE_NUM(ACTIVE_MACHINE==1 ? 6 : ACTIVE_MACHINE==3 ? 3 : ACTIVE_MACHINE==7 ? 2 : ACTIVE_MACHINE==5 ? 2 : 4),
         .SCALE_DEN(ACTIVE_MACHINE==3 ? 2 : 1)) video_framebuffer (
@@ -2742,6 +2739,7 @@ module multitini_one_top #(
     );
 
     multitini_video_test #(.DYNAMIC_DISPLAY(1'b1),.SIGNED_VIEWPORT(1'b1),.ENABLE_EFFECTS(1'b1),.SHARED_PIXEL_RESET(1'b1),.SHARED_PIXEL_LIVENESS(1'b1),
+        .IIGS_FLOOD(ACTIVE_MACHINE==5),
         .SOURCE_SCALE_NUM(ACTIVE_MACHINE == 1 ? 6 : ACTIVE_MACHINE == 3 ? 3 : ACTIVE_MACHINE==7 ? 2 : ACTIVE_MACHINE==5 ? 2 : 4),
         .SOURCE_SCALE_DEN(ACTIVE_MACHINE == 3 ? 2 : 1),
         // Only the boot image carries the logo bitmap. Machine images are

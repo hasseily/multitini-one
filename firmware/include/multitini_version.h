@@ -6,7 +6,7 @@
 
 /* Multitini releases use M<major>.<minor>.<patch>, with an optional dev suffix.
  * Development builds can use a separate numeric identity. */
-#define MT_FIRMWARE_VERSION "M0.9.2dev1"
-#define MT_FIRMWARE_BUILD_ID UINT32_C(0x4D009201)
+#define MT_FIRMWARE_VERSION "M0.9.2dev4"
+#define MT_FIRMWARE_BUILD_ID UINT32_C(0x4D009204)
 
 #endif

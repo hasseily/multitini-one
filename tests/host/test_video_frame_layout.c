@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "multitini_video_frame.h"
 #include "multitini_amiga_interface.h"
+#include "multitini_iigs_interface.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -10,6 +11,11 @@ _Static_assert(offsetof(mt_video_frame_job_t,options)==40U,"Legacy job fields mu
 int main(void)
 {
     mt_video_frame_layout_t layout;
+    assert(mt_video_frame_select_layout(MT_IIGS_CORE_ID,0,832,496,1664,&layout));
+    assert(layout.slot_bytes==1048576U && layout.history_base==0x22800000U);
+    assert(!mt_video_frame_select_layout(MT_IIGS_CORE_ID,0,832,497,1664,&layout));
+    assert(!mt_video_frame_select_layout(MT_IIGS_CORE_ID,0,832,496,1536,&layout));
+    assert(!mt_video_frame_select_layout(MT_AMIGA_CORE_ID,0,832,496,1664,&layout));
     const uint32_t sizes[][2]={{640,512},{724,566},{724,636},{640,720}};
     for(unsigned i=0U;i<sizeof(sizes)/sizeof(sizes[0]);++i) {
         uint32_t width=sizes[i][0],height=sizes[i][1],stride=(width*2U+127U)&~127U;

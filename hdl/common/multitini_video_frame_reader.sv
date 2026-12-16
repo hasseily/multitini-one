@@ -22,10 +22,8 @@ module multitini_video_frame_reader #(
     parameter [31:0] BASE = 32'h22400000,
     parameter [31:0] WIDE_BASE = BASE,
     parameter bit SHARED_PIXEL_RESET = 1'b0,
-    parameter bit SHARED_PIXEL_LIVENESS = 1'b0,
-    // Fixed geometry. Select the even or odd rendering of each doubled
-    // row with the frame's published source_alt bit.
-    parameter bit ROW_VARIANTS = 1'b0
+    parameter bit IIGS_FLOOD = 1'b0,
+    parameter bit SHARED_PIXEL_LIVENESS = 1'b0
 ) (
     input wire [11:0] display_view_x, display_view_y, display_view_width, display_view_height,
     input wire [3:0] display_scale_num, display_scale_den,
@@ -40,6 +38,8 @@ module multitini_video_frame_reader #(
     input wire source_alt,
     input wire [1:0] source_profile, // control domain, latched with submit; ignored without WIDE
     input wire [31:0] submit_value,
+    input wire [16:0] submit_flood,
+    output reg [16:0] active_flood,
     output wire submit_ready,
     output reg [31:0] active_value,
     output reg active_valid,
@@ -90,11 +90,11 @@ module multitini_video_frame_reader #(
     wire [3:0] phase_x0,phase_y0,scale_num,scale_den;
     localparam bit HAS_ALT=ALT_WIDTH!=WIDTH || ALT_HEIGHT!=HEIGHT;
     localparam bit HAS_WIDE=WIDE_WIDTH!=WIDTH || WIDE_HEIGHT!=HEIGHT;
-    localparam bit PROFILED=HAS_ALT || HAS_WIDE || ROW_VARIANTS;
+    localparam bit PROFILED=HAS_ALT || HAS_WIDE;
     localparam integer MAX_BASE_WIDTH=ALT_WIDTH>WIDTH ? ALT_WIDTH:WIDTH;
     localparam integer MAX_WIDTH=WIDE_WIDTH>MAX_BASE_WIDTH ? WIDE_WIDTH:MAX_BASE_WIDTH;
     localparam integer WORDS=(WIDTH+3)/4,ALT_WORDS=(ALT_WIDTH+3)/4,WIDE_WORDS=(WIDE_WIDTH+3)/4;
-    wire [1:0] submitted_profile=HAS_WIDE ? source_profile:{1'b0,(HAS_ALT || ROW_VARIANTS) && source_alt};
+    wire [1:0] submitted_profile=HAS_WIDE ? source_profile:{1'b0,HAS_ALT && source_alt};
     reg [1:0] profile_pixel;
     reg alt_pixel;
     wire [8:0] control_words=HAS_WIDE && active_profile==2 ? WIDE_WORDS:HAS_ALT && active_profile==1 ? ALT_WORDS:WORDS;
@@ -112,7 +112,7 @@ module multitini_video_frame_reader #(
     // Keeping the bank and word bits separate removes address carry logic.
     localparam bit C64_PADDED_BANKS=MAX_WIDTH==382 || MAX_WIDTH==404;
     localparam integer CACHE_WORDS=C64_PADDED_BANKS ? 128:HAS_WIDE ? (MAX_WIDTH>1024 ? 512:MAX_WIDTH>512 ? 256:(MAX_WIDTH+3)/4):
-        MAX_WIDTH==724 ? 256:(MAX_WIDTH+3)/4;
+        (MAX_WIDTH==724 || MAX_WIDTH==832) ? 256:(MAX_WIDTH+3)/4;
     localparam integer CACHE_BANK_BITS=$clog2(CACHE_WORDS);
     localparam bit CACHE_POW2=(CACHE_WORDS&(CACHE_WORDS-1))==0;
     localparam integer STRIDE = ((WIDTH + 63) / 64) * 128;
@@ -234,8 +234,11 @@ module multitini_video_frame_reader #(
     // Bundled ownership publication. Old-frame prefetch continues until
     // vertical blank; queuing a frame mid-scan must not starve that scanout.
     reg pending, publish_launched, publish_pulse;
-    localparam integer PUBLICATION_WIDTH=HAS_WIDE ? 35:PROFILED ? 34:33;
-    localparam integer PROFILE_BITS=HAS_WIDE ? 2:1;
+    // Flood and variable geometry are mutually exclusive. Cross the
+    // border color in the same held mailbox as its frame sequence.
+    localparam integer PUBLICATION_WIDTH=IIGS_FLOOD ? 50:HAS_WIDE ? 35:PROFILED ? 34:33;
+    initial if(IIGS_FLOOD && PROFILED)$error("IIgs flood requires fixed geometry");
+    reg [16:0] pixel_flood;
     reg [PUBLICATION_WIDTH-1:0] publish_data;
     wire publish_ready, publish_valid_pixel;
     wire [PUBLICATION_WIDTH-1:0] publish_pixel;
@@ -318,7 +321,7 @@ module multitini_video_frame_reader #(
     always @(posedge clk) begin
         if (!control_run) begin
             pending<=0; publish_launched<=0; publish_pulse<=0; publish_data<=0;
-            active_value<=0; active_valid<=0; state<=IDLE;
+            active_value<=0; active_valid<=0; active_flood<=0; state<=IDLE;
             active_alt<=0;active_profile<=0;
             araddr<=0; arlen<=0; fill_bank<=0; fill_row<=0; fill_epoch<=0;
             fill_word<=0; beat_index<=0; burst_words<=0; row_failed<=0;
@@ -335,8 +338,11 @@ module multitini_video_frame_reader #(
                 error_count<=error_count+1'b1;
             if (accepted_submit || begin_disable) begin
                 pending<=1; publish_launched<=0;
-                publish_data<={PROFILE_BITS'(accepted_submit ? submitted_profile:active_profile),
-                               accepted_submit,accepted_submit ? submit_value : active_value};
+                // Fixed IIgs geometry leaves the profile field free for the
+                // processed border sample. Publish it atomically with the slot.
+                publish_data<=PUBLICATION_WIDTH'({IIGS_FLOOD ? (accepted_submit ? submit_flood:17'd0) :
+                               {15'd0,accepted_submit ? submitted_profile:active_profile},
+                               accepted_submit,accepted_submit ? submit_value : active_value});
             end
             if (pending && !publish_launched && publish_ready) begin
                 // A disable before launch supersedes a queued frame. Once a
@@ -346,6 +352,7 @@ module multitini_video_frame_reader #(
                 publish_launched<=1;
             end else if (complete_publication) begin
                 active_value<=publish_data[31:0];
+                active_flood<=IIGS_FLOOD && publish_data[32] ? 17'(publish_data>>33):17'd0;
                 active_valid<=publish_data[32];
                 active_profile<=returned_profile;active_alt<=returned_profile==1;
                 pending<=0; publish_launched<=0;
@@ -365,8 +372,7 @@ module multitini_video_frame_reader #(
                 end else begin
                     first_word_address<=control_base + ({30'd0,active_value[1:0]} << control_slot_shift) +
                                         ({23'd0,request_control[84:76]} << 3);
-                    row_offset<=(ROW_VARIANTS ? {request_control[11:3],active_alt} :
-                                  request_control[11:2])*control_stride;
+                    row_offset<=request_control[11:2]*control_stride;
                     arlen<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit-1'b1 : control_words-request_control[84:76]-1;
                     burst_words<=control_words-request_control[84:76] >= first_burst_limit ? first_burst_limit : control_words-request_control[84:76];
                     state<=PREPARE_ADDRESS;
@@ -408,7 +414,7 @@ module multitini_video_frame_reader #(
             // transaction. Invalidate ownership only after the current burst
             // has drained. Mailboxes reset independently while the bus drains.
             if (!pixel_live && state==IDLE) begin
-                active_valid<=0;pending<=0;publish_launched<=0;publish_pulse<=0;
+                active_valid<=0;active_flood<=0;pending<=0;publish_launched<=0;publish_pulse<=0;
             end
         end
     end
@@ -445,8 +451,9 @@ module multitini_video_frame_reader #(
     wire visible = scan_x>=visible_x0 && scan_x<visible_x1 && row_visible;
     wire cache_hit = line_valid[read_bank] && line_row[read_bank] == source_y &&
                      line_epoch[read_bank] == epoch;
-    assign pixel_use = enabled_pixel && !frame_failed && visible && pixel_cached;
-    assign pixel_rgb565 = pixel_center;
+    wire outside_fill=IIGS_FLOOD && pixel_flood[16] && !visible;
+    assign pixel_use = enabled_pixel && !frame_failed && ((visible && pixel_cached) || outside_fill);
+    assign pixel_rgb565 = outside_fill ? pixel_flood[15:0] : pixel_center;
     // One synchronous BRAM read port supplies a previous/current/next word
     // window. Prefetching the next packed word costs no additional DDR reads.
     // Centered Auto keeps its existing x=0 bank advance and two-word warmup.
@@ -510,7 +517,7 @@ module multitini_video_frame_reader #(
         if (preload_left || preload || start_line || (prefetch && source_x < pixel_width))
             cache_word<=cache[read_cache_address];
         if (!pixel_run) begin
-            enabled_pixel<=0; frame_failed<=0; value_pixel<=0;
+            enabled_pixel<=0; frame_failed<=0; value_pixel<=0; pixel_flood<=0;
             alt_pixel<=0;profile_pixel<=0;
             next_row<=0; current_row<=0; line_valid<=0; row_outstanding<=0;
             outstanding_token<=0;
@@ -583,6 +590,7 @@ module multitini_video_frame_reader #(
                 frame_failed<=0; pixel_cached<=0;pixel_neighbor_weight<=0;
                 if (publish_valid_pixel) begin
                     value_pixel<=publish_pixel[31:0];
+                    pixel_flood<=IIGS_FLOOD ? 17'(publish_pixel>>33):17'd0;
                     enabled_pixel<=publish_pixel[32];
                     profile_pixel<=returned_pixel_profile;alt_pixel<=returned_pixel_profile==1;
                 end

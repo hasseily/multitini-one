@@ -7,6 +7,7 @@
 module multitini_video_test #(
     parameter bit DYNAMIC_DISPLAY=1'b0,
     parameter bit SIGNED_VIEWPORT=1'b0,
+    parameter bit IIGS_FLOOD=1'b0,
     parameter int H_ACTIVE = 1920,
     parameter int H_FRONT  = 88,
     parameter int H_SYNC   = 44,
@@ -139,8 +140,13 @@ module multitini_video_test #(
             relative_y<$signed({2'b0,viewport_height}) : in_unsigned_viewport;
         // Inside the full image these offsets are nonnegative and below 4096.
         // Cropping therefore retains the original scanline, mask and dot phase.
-        wire [11:0] effect_x=SIGNED_VIEWPORT ? relative_x[11:0] : scan_x-viewport_x;
-        wire [11:0] effect_y=SIGNED_VIEWPORT ? relative_y[11:0] : scan_y-viewport_y;
+        // Continue the GS mask and scanline phase above and left of the
+        // image. 4092 is divisible by 2, 3 and 4 (4096 breaks RGB triads).
+        wire [11:0] effect_x=IIGS_FLOOD && relative_x[13] ? relative_x[11:0]-12'd4 :
+                             SIGNED_VIEWPORT ? relative_x[11:0] : scan_x-viewport_x;
+        wire [11:0] effect_y=IIGS_FLOOD && relative_y[13] ? relative_y[11:0]-12'd4 :
+                             SIGNED_VIEWPORT ? relative_y[11:0] : scan_y-viewport_y;
+        wire fill_pixel=IIGS_FLOOD && !in_viewport && machine_dot_valid;
         multitini_video_effects #(.DYNAMIC_DISPLAY(DYNAMIC_DISPLAY),.SOURCE_SCALE_NUM(SOURCE_SCALE_NUM),
             .SOURCE_SCALE_DEN(SOURCE_SCALE_DEN),.SHARED_PIXEL_RESET(SHARED_PIXEL_RESET),
             .SHARED_PIXEL_LIVENESS(SHARED_PIXEL_LIVENESS)) effects_i (
@@ -154,8 +160,8 @@ module multitini_video_test #(
             .shared_pixel_running(shared_pixel_running),.vblank_start(vblank_start),
             .pixel_rgb565(selected_rgb565),
             .pixel_neighbor_rgb565(machine_neighbor_rgb565),
-            .pixel_opposite_rgb565(machine_opposite_rgb565),.pixel_dot_valid(machine_dot_valid),.pixel_neighbor_weight(machine_neighbor_weight),
-            .pixel_effect_enable(active && use_machine && !ui_opaque && !border_opaque && in_viewport),
+            .pixel_opposite_rgb565(machine_opposite_rgb565),.pixel_dot_valid(machine_dot_valid && !fill_pixel),.pixel_neighbor_weight(machine_neighbor_weight),
+            .pixel_effect_enable(active && use_machine && !ui_opaque && !border_opaque && (in_viewport || fill_pixel)),
             .pixel_x(effect_x),.pixel_y(effect_y),
             .pixel_de(active),
             .pixel_hsync((x >= h_active+h_front && x < h_active+h_front+h_sync) ^ !h_positive),

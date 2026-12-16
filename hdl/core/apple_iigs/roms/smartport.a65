@@ -87,15 +87,6 @@ smartport_entry:
 ; Save P exactly once and mask IRQ before the C800 handoff. Original A is
 ; restored before entering C800; its temporary stack byte is already gone.
 ; Keep the published ProDOS/SmartPort entries at C70A/C70D and boot at C757.
-prodos_select:
-    php
-    sei
-    pha
-    lda #$c7
-    sta $07f8
-    pla
-    bit $cfff
-    jmp prodos
 smartport_select:
     php
     sei
@@ -106,6 +97,17 @@ smartport_select:
     bit $cfff
     jmp smartport
 
+; Appletini callers also match the target of the JMP at $C70A.
+    !fill $c723-*, $ea
+prodos_select:
+    php
+    sei
+    pha
+    lda #$c7
+    sta $07f8
+    pla
+    bit $cfff
+    jmp prodos
 ; An IRQ may change C800 ownership as soon as PLP restores the caller's I.
 ; Finish entirely in C7 so even that first pending interrupt is safe.
 card_return:
@@ -116,7 +118,14 @@ card_return:
 
 ; Boot setup and the continuation also remain in C7. Only the protected
 ; ProDOS call executes C800 code, with the same stack bound as a normal call.
+    !fill $c757-*, $ea
+    jmp boot
 boot:
+    ; The firmware slot scan and PR#7 both enter here. Never issue a
+    ; block transfer, select C800 or disturb ProDOS scratch when empty.
+    lda drive_flags
+    and #$f0
+    beq .next
     lda #1
     sta $42
     lda #$70
@@ -127,17 +136,27 @@ boot:
     stz $46
     stz $47
     jsr prodos_entry
-    bcs .floppy
+    bcs .next
     ldx #$70
     jmp $0801
-.floppy jmp $c600
+.next
+    ; SLOOP decrements the current slot itself. Do not enter it with
+    ; arbitrary zero page contents on a direct PR#7.
+    lda $00
+    bne .direct
+    lda $01
+    cmp #$c7
+    bne .direct
+    jmp $faba
+.direct jmp $e000
 
-    !fill $c757-*, $ea
-    jmp boot
+    !fill $c7b0-*, $ea
+    !text "MTSPID01"            ; identifies the patchable field to ARM
+    !byte 0                      ; $C7B8: unknown until the board ID is set
     !fill $c7fb-*, $ea
     !byte $80                   ; generic extended-call interface, not a SCSI card
     !word 0                     ; obtain legacy capacity with STATUS
-    !byte $9f                   ; removable, two legacy units, format/read/write/status
+    !byte $d7                   ; Appletini SmartPort signature at $C7FE
     !byte $0a
 
 *=$c800
@@ -379,10 +398,10 @@ status:
 .status_code sta scratch
     lda unit
     bne .device_length
+    ldx #7                      ; host status is eight bytes
     lda scratch
-    beq .host_length
-    jmp bad_control
-.host_length ldx #7             ; host status is eight bytes
+    beq .check_buffer
+    ldx #28                     ; controller GETDIB is 29 bytes
     bra .check_buffer
 .device_length ldx #3           ; device status is four/five bytes
     lda extended
@@ -400,8 +419,6 @@ status:
 .valid_status_buffer
     lda unit
     bne .device
-    lda scratch
-    bne bad_control             ; controller exposes the standard host status
     ldy #0
     lda #8                      ; eight stable virtual units, including empty drives
     sta [buffer],y
@@ -410,8 +427,17 @@ status:
     sta [buffer],y
     cpy #7
     bne .controller
-    lda #8
-    sta count_lo
+    lda scratch
+    beq .host_done
+    ldx #0
+.host_name iny
+    lda controller_dib,x
+    sta [buffer],y
+    inx
+    cpx #21
+    bne .host_name
+.host_done iny
+    sty count_lo
     jmp success
 .device lda drive_flags
     sta flags
@@ -618,6 +644,10 @@ standard_parameter_ends:
     !byte 4,6,6,1,4,1
 extended_parameter_ends:
     !byte 6,9,9,1,6,1
+controller_dib:
+    !byte 12
+    !text "Appletini SP    "
+    !byte 0,0,1,0               ; controller type, subtype, interface 1.0
 disk_name:
     !text "Multitini HDD   "
     !fill $d000-*, $00

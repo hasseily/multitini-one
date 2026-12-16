@@ -598,6 +598,20 @@ static void build_iigs(mt_core_frontend_t *frontend,
             "Fast uses 4x floppy timing with ZipGS at 14 MHz or higher. Changing saves media and restarts the IIgs.":
             "Update the Apple IIgs FPGA core to enable Fast floppy.",
         MT_MENU_ACTION_TOGGLE_CORE_OPTION,10U,state->iigs_fast_floppy_supported,MT_UI_COLOR_BLUE);
+    if(state->iigs_border_supported) {
+        static const char *const colors[]={
+            "System","Black","Deep red","Dark blue","Purple","Dark green","Dark gray",
+            "Medium blue","Light blue","Brown","Orange","Light gray","Pink","Light green",
+            "Yellow","Aquamarine","White"
+        };
+        frontend->core_options[view->core_option_count++]=item("Default border",
+            colors[state->iigs_border<=16U ? state->iigs_border:0U],
+            "Sets the color at next IIgs startup. System uses the IIgs Control Panel. Software can change it.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,15U,true,MT_UI_COLOR_BLUE);
+        frontend->core_options[view->core_option_count++]=item("Fill screen",state->iigs_flood ? "On":"Off",
+            "Extend the last border color with CRT effects into the unused screen area. Keeps the same image size.",
+            MT_MENU_ACTION_TOGGLE_CORE_OPTION,16U,true,MT_UI_COLOR_BLUE);
+    }
     if(state->iigs_slot1) {
         frontend->core_options[view->core_option_count++]=item("Uthernet II",state->iigs_ethernet ? "On":"Off",
             "Slot 1 Ethernet. Configure networking in the IIgs software.",

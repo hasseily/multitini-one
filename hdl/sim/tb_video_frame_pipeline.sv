@@ -14,7 +14,7 @@ module tb_video_frame_pipeline;
     // PHO2 sums normalized Blur taps before rounding, without scale retuning.
     initial begin
         #1;
-        if(dut.engine_i.filter.blur_vertical_tent(8'd7,8'd11,8'd19)!==8'd12)
+        if(dut.engine_i.spatial_effects.filter.blur_vertical_tent(8'd7,8'd11,8'd19)!==8'd12)
             $fatal(1,"Blur vertical tent did not round the normalized sum");
     end
     localparam integer WIDTH=PROFILE_TEST && SOURCE_ALT ? 19:13;
@@ -38,9 +38,9 @@ module tb_video_frame_pipeline;
     localparam integer BLANK_Y=MANUAL_CROP_TEST && DISPLAY_Y1>VIEW_Y+OUT_HEIGHT ? DISPLAY_Y1:VIEW_Y+OUT_HEIGHT;
     reg clk=0,pixel_clk=0,resetn=0;
     reg [7:0] accepted_options;
-    always @(posedge clk)if(resetn && dut.engine_i.filter.start && !dut.engine_i.filter.busy)begin
+    always @(posedge clk)if(resetn && dut.engine_i.spatial_effects.filter.start && !dut.engine_i.spatial_effects.filter.busy)begin
         accepted_options=dut.engine_options;
-        if(dut.engine_i.filter.options!==accepted_options)
+        if(dut.engine_i.spatial_effects.filter.options!==accepted_options)
             $fatal(1,"Native filter lost horizontal option bits");
         #0.001;
         if(dut.engine_i.job_options!==accepted_options)
@@ -87,10 +87,11 @@ module tb_video_frame_pipeline;
     wire [7:0] wstrb[0:1];
     reg [63:0] rdata[0:1];
     reg [1:0] bvalid=0,rvalid=0,rlast=0;
-    multitini_video_framebuffer #(.DYNAMIC_DISPLAY(DYNAMIC_DISPLAY),.WIDTH(13),.HEIGHT(8),
+    multitini_video_framebuffer #(.IIGS_FLOOD(!PROFILE_TEST),.DYNAMIC_DISPLAY(DYNAMIC_DISPLAY),.WIDTH(13),.HEIGHT(8),
         .ALT_WIDTH(PROFILE_TEST ? 19:13),.ALT_HEIGHT(PROFILE_TEST ? 10:8),.VIEW_X(VIEW_X),.VIEW_Y(VIEW_Y),
         .SCALE_NUM(SCALE_NUM),.SCALE_DEN(SCALE_DEN),.SHARED_PIXEL_RESET(1)) dut(
         .source_alt(SOURCE_ALT),.pixel_source_alt(SOURCE_ALT),
+        .source_profile({1'b0,SOURCE_ALT}),.pixel_source_profile({1'b0,SOURCE_ALT}),
         .display_filter_scale_num(4'(SCALE_NUM)),.display_filter_scale_den(4'(SCALE_DEN)),
         .display_pause(display_pause),.display_quiescent(display_quiescent),
         .display_view_x(12'(READER_X)),.display_view_y(12'(READER_Y)),
@@ -366,6 +367,7 @@ module tb_video_frame_pipeline;
     reg check_running=0,display_started=0;
     integer displayed=0,segment_displayed=0,checked_pixels=0,last_display_frame=-1,last_sequence=0,latency=-1;
     integer pipeline_latency=-1;
+    integer flood_samples=0;
     integer frame_sequence=0,frame_pixels=0;
     integer expected_native_index;
     reg [15:0] displayed_expected_pixel;
@@ -396,8 +398,17 @@ module tb_video_frame_pipeline;
                 if(scan_x==DISPLAY_X1-1 && scan_y==DISPLAY_Y1-1 && frame_pixels!=DISPLAY_PIXELS)
                     $fatal(1,"Incomplete displayed frame");
             end
-            if(pixel_use && !(scan_x>=DISPLAY_X0 && scan_x<DISPLAY_X1 && scan_y>=DISPLAY_Y0 && scan_y<DISPLAY_Y1))
-                $fatal(1,"Processed pixel escaped viewport");
+            if(!(scan_x>=DISPLAY_X0 && scan_x<DISPLAY_X1 && scan_y>=DISPLAY_Y0 && scan_y<DISPLAY_Y1))begin
+                if(!PROFILE_TEST && !epoch)begin
+                    if(dut.reader_i.enabled_pixel && scan_y<BLANK_Y)begin
+                        if(!pixel_use || pixel_rgb565!==(MANUAL_CROP_TEST ?
+                            expected_native[dut.reader_i.value_pixel[31:2]][PIXELS-1] :
+                            expected_pixel[dut.reader_i.value_pixel[31:2]]))
+                            $fatal(1,"Wrong processed flood pixel, sequence %h",dut.reader_i.value_pixel);
+                        flood_samples=flood_samples+1;
+                    end
+                end else if(pixel_use)$fatal(1,"Processed pixel escaped viewport");
+            end
         end
     end
     task write_reg(input [11:0] address,input [31:0] data);
@@ -458,6 +469,7 @@ module tb_video_frame_pipeline;
         repeat(20)@(negedge clk);resetn=1;
         repeat(100)@(negedge clk);
         startup_disable_at_capture_completion();
+        if(!PROFILE_TEST)write_reg(12'h1c8,1);
         write_reg(12'h1b0,0);write_reg(12'h180,7);check_running=1;
         wait(segment_displayed>=3);assert_clean();
         if(SOURCE_PAUSE_TEST)begin
@@ -509,6 +521,10 @@ module tb_video_frame_pipeline;
         rd_addr=12'h184;#1;if(rd_data[4])$fatal(1,"Public error status survived disabled ERROR_CLEAR");
         // Restart at a much darker source level; retaining old persistence
         // would visibly contaminate the first restarted output.
+        if(!PROFILE_TEST)begin
+            if(flood_samples==0)$fatal(1,"No flood pixels");
+            write_reg(12'h1c8,0);
+        end
         epoch=1;epoch_start_frame=frame_number;oracle_valid=0;segment_jobs=0;
         display_started=0;segment_displayed=0;latency=-1;
         write_reg(12'h1b0,8'b11_11_11_11);
@@ -516,6 +532,7 @@ module tb_video_frame_pipeline;
         else write_reg(12'h180,7);
         check_running=1;
         wait(segment_displayed>=6);wait(frame_pixels==DISPLAY_PIXELS);#1;assert_clean();
+        if(!PROFILE_TEST)$display("PASS IIgs flood: %0d processed samples, same slot, disabled on restart",flood_samples);
         $display("PASS autonomous frame pipeline: scale%0d/%0d jobs%0d displayed%0d pixels%0d latency%0d paused-source%0d; ordered/live options/drain/restart/history",
             SCALE_NUM,SCALE_DEN,jobs,displayed,checked_pixels,latency,source_pause_frames);
         if(MANUAL_CROP_TEST)$display("PASS manual crop pipeline: Auto capture%0d/%0d full native%0dx%0d, reader3/1 origin-4,-5 source1,1 phase1,2; all hidden output/history and first/last visible pixels",

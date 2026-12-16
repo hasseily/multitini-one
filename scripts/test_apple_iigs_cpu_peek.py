@@ -76,6 +76,7 @@ def main() -> int:
         run([tool("make"), "-C", directory, "-f", "V" + top + ".mk", "-j8"], "compile")
     expected = {
         "CPU-only MMU bank/config comparisons": 589824,
+        "CPU floppy window comparisons": 36864,
         "independent CPU/DMA IO class comparisons": 24576,
         "CPU/native independent Zip selector comparisons": 16384,
         "CPU/native fallback lanes cached+bypass valid+invalid comparisons": 256,

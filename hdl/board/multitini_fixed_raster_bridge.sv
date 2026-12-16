@@ -104,7 +104,7 @@ module multitini_fixed_raster_bridge #(
         .display_h_total(display_h_total),.display_v_total(display_v_total),
         .display_source_x0(10'd0),.display_source_y0(10'd0),.display_phase_x0(4'd0),.display_phase_y0(4'd0),
         .clk(control_clk),.resetn(control_resetn),.enable(enabled),
-        .submit(submit),.submit_value(next_value),.submit_ready(submit_ready),
+        .submit(submit),.submit_value(next_value),.submit_flood(17'd0),.active_flood(),.submit_ready(submit_ready),
         .active_value(active_value),.active_valid(active_valid),.busy(),.quiescent(reader_quiet),
         .error_count(read_errors),.underrun_count(underruns),
         .pixel_clk(pixel_clk),.pixel_resetn(pixel_resetn),.shared_pixel_resetn(shared_pixel_resetn),.shared_pixel_running(shared_pixel_running),

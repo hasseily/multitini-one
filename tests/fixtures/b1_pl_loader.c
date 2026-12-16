@@ -100,6 +100,8 @@ static void check(unsigned first, unsigned second, mt_pl_load_status_t expected)
     straps=first; second_sample=second; strap_samples=0;
     quiesces=reads=config_access=fabric_writes=transfers=0;
     assert(mt_pl_detect_board()==(first==second ? first : 2U));
+    assert(mt_pl_board_model()==(first!=second ? 0U : first==3U ? 0x10U : first==0U ? 0x11U : 0U));
+    assert(strap_samples==2U);
     assert(mio[0]==0x1001 && mio[1]==0x1001);
     const mt_supervisor_ops_t ops={quiesce,load,probe,activate,NULL,prepare};
     mt_supervisor_t supervisor;

@@ -35,7 +35,7 @@ module mcode #(parameter FETCH_LANES=0)
    input [7:0] OP_L0=0, OP_OTHER=0,
    input [7:0] IR,
    input [3:0] STATE,
-   output logic [3:0] BANK_MODE,
+   output logic [3:0] BANK_MODE, STAGED_BANK,
    output logic [9:0] LOW_MODE,
    output MCode_r   M
    );
@@ -2392,6 +2392,20 @@ module mcode #(parameter FETCH_LANES=0)
    function automatic logic [3:0] bank_mode(input MicroInst_r op);
       return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
    endfunction
+   // Combine the bank and offset selects in the microstore. The live
+   // address mux needs only PBR, DBR, AB or the staged result. Direct
+   // page and bank-zero addresses have no bank source asserted.
+   function automatic logic [3:0] staged_bank(input MicroInst_r op);
+      logic [9:0] mode;
+      logic [3:0] banks;
+      mode=low_mode(op,0);
+      banks=bank_mode(op);
+      return mode[0] || mode[1] || mode[4] ? {1'b0,banks[2:0]} : 4'b1000;
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) STAGED_BANK<=1;
+      else if(EN) STAGED_BANK <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : staged_bank(M_TAB[{IR,state_minus_one[2:0]}]);
+   end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) BANK_MODE<=1;
       else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);

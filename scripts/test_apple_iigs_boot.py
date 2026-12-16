@@ -28,8 +28,8 @@ def sha(data: bytes) -> str:
 
 def disk_payload(path: Path) -> tuple[bytes,dict]:
     raw=path.read_bytes()
-    if path.suffix.lower() not in (".po",".hdv",".2mg"):
-        raise ValueError("use a ProDOS-order .po/.hdv or .2mg HDD fixture")
+    if path.suffix.lower() not in (".po",".hdv",".2mg",".do",".dsk"):
+        raise ValueError("use a .po/.hdv/.2mg disk or .do/.dsk floppy fixture")
     if path.suffix.lower()==".2mg" and raw[:4]!=b"2IMG":
         raise ValueError("2MG fixture has no 2IMG header")
     offset=0
@@ -60,8 +60,9 @@ def main() -> int:
     parser.add_argument("--pram-source",type=Path,help="optional private 1024-byte PRAM backup; use ROM3 half0 or ROM1 half512 instead of fresh defaults")
     media_args=parser.add_mutually_exclusive_group(required=True)
     media_args.add_argument("--disk",type=Path,help="private bootable ProDOS-order HDD fixture (.2mg, .po or .hdv)")
-    media_args.add_argument("--floppy-woz",type=Path,help="private virtual WOZ2 generated from the exact raw 800K floppy fixture")
-    parser.add_argument("--raw-floppy",type=Path,help="original private .po/.2mg 800K image, required with --floppy-woz for provenance and boot opcode")
+    media_args.add_argument("--floppy-woz",type=Path,help="private WOZ2 generated from the exact 140K or 800K floppy")
+    parser.add_argument("--raw-floppy",type=Path,help="original raw or ProDOS-order 2MG image for provenance and boot opcode")
+    parser.add_argument("--require-scan",action="store_true",help="check empty slot 7 and SLOOP before floppy boot, then run 5M more clocks")
     parser.add_argument("--floppy-provenance",type=Path,help="optional JSON evidence recording the production raw-to-WOZ conversion")
     parser.add_argument("--build-dir",type=Path,default=ROOT/"build/apple-iigs-boot-tests")
     parser.add_argument("--max-primary-ticks",type=int,default=120000000,help="primary clock budget, 1..2000000000 (about 35 simulated seconds maximum)")
@@ -72,11 +73,15 @@ def main() -> int:
     parser.add_argument("--trace-start",type=int,default=0)
     parser.add_argument("--trace-end",type=int,default=0)
     parser.add_argument("--trace-zipgs",action="store_true",help="trace completed C058-C05F accesses, ZipGS state and effective CPU speed; count primary ticks at each speed")
-    parser.add_argument("--save-frame",action="store_true",help="save the last complete 724x248 native RGB frame as final-frame.ppm, plus progress-frame.ppm every 100M ticks")
+    parser.add_argument("--save-frame",action="store_true",help="save the last complete 832x248 native RGB frame as final-frame.ppm, plus progress-frame.ppm every 100M ticks")
     parser.add_argument("--dump-memory",action="store_true",help="save final raw 128 KiB backing RAM (00/01) and 128 KiB slow RAM (E0/E1); pending writes are not drained")
     parser.add_argument("--writable-disk",action="store_true",help="allow HDD writes to the private in-memory image copy; input files stay unchanged")
     parser.add_argument("--require-irq-dispatch",action="store_true",help="also require execution of the native E1:0010 interrupt handler")
     args=parser.parse_args()
+    if args.require_scan and (not args.floppy_woz or args.require_irq_dispatch):
+        parser.error("--require-scan requires a floppy and a separate run from --require-irq-dispatch")
+    if args.disk and args.disk.suffix.lower() in (".do",".dsk"):
+        parser.error("use a ProDOS-order HDD image")
     if args.card=="none" and args.speed!=0:
         parser.error("--card none requires --speed 0")
     if args.writable_disk and args.floppy_woz:
@@ -118,17 +123,20 @@ def main() -> int:
         if not args.raw_floppy:
             raise ValueError("--floppy-woz requires the original --raw-floppy image")
         raw_floppy,original=disk_payload(args.raw_floppy)
-        if len(raw_floppy)!=819200:
-            raise ValueError("the native 3.5-inch case requires an exact 800K raw floppy")
+        if len(raw_floppy) not in (143360,819200):
+            raise ValueError("expected an exact 140K or 800K raw floppy")
+        is_525=len(raw_floppy)==143360
         payload=args.floppy_woz.read_bytes()
         if len(payload)<80 or len(payload)>33554432 or payload[:8]!=b"WOZ2\xff\x0a\x0d\x0a":
             raise ValueError("floppy fixture must be a bounded WOZ2 image")
+        if payload[12:16]!=b"INFO" or payload[21]!=(1 if is_525 else 2):
+            raise ValueError("WOZ2 disk type does not match the raw floppy size")
         crc=int.from_bytes(payload[8:12],"little")
         if crc and crc!=(zlib.crc32(payload[12:])&0xffffffff):
             raise ValueError("WOZ2 CRC does not match its exact bytes")
         media={"path":str(args.floppy_woz.resolve()),"bytes":len(payload),"sha256":sha(payload),
                "payload_offset":0,"payload_bytes":len(payload),"payload_sha256":sha(payload),
-               "mount_slot":2,"transport":"native IWM/WOZ2","original_raw":original}
+               "mount_slot":3 if is_525 else 2,"transport":"native IWM/WOZ2","original_raw":original}
         expected_boot_opcode=raw_floppy[1]
         if args.floppy_provenance:
             provenance=args.floppy_provenance.read_bytes()
@@ -181,7 +189,7 @@ def main() -> int:
                              "pram":"supplied backup half" if pram else "fresh defaults","read_only_disk":not args.writable_disk,
                              "disk_writes":"private volatile in-memory copy" if args.writable_disk else "disabled",
                              "max_primary_ticks":args.max_primary_ticks,"minimum_disk_reads":args.min_reads,
-                             "require_native_irq_dispatch":args.require_irq_dispatch},
+                             "require_native_irq_dispatch":args.require_irq_dispatch,"require_scan":args.require_scan},
             "limits":["Bounded RTC and actual disk-bootstrap progress; no GS/OS desktop or game compatibility assertion.",
                       "ARM file transport is replaced by a host sector service; optional writes remain in a private volatile memory copy. DDR uses a variable-latency simulation model.",
                       "Optional RAM dumps are raw snapshots; posted/staged writes are reported but not drained.",
@@ -206,11 +214,16 @@ def main() -> int:
                   "+LOAD_PRAM="+str(int(pram is not None)),
                   "+COMPAT_FLAGS="+str(args.compatibility_flags),
                   "+REQUIRE_IRQ="+str(int(args.require_irq_dispatch)),
+                  "+REQUIRE_SCAN="+str(int(args.require_scan)),
                   "+FLOPPY="+str(int(args.floppy_woz is not None)),"+BOOT_OPCODE="+str(expected_boot_opcode),
                   "+TRACE_START="+str(args.trace_start),"+TRACE_END="+str(args.trace_end)],"simulate")
         if "PASS: actual IIgs ROM RTC and disk bootstrap milestones" not in text:
             raise ValueError("actual-ROM bootstrap PASS marker is absent")
         record["milestones"]=[line for line in text.splitlines() if line.startswith(("BOOT_MILESTONE","BOOT_RESULT","BOOT_IRQ","BOOT_FRAME","BOOT_MEMORY"))]
+        if args.require_scan:
+            steps=[line.split()[1] for line in record["milestones"] if line.startswith("BOOT_MILESTONE ")]
+            if steps[:4]!=["slot7","empty_smartport","resumed_scan","floppy_entry"] or "exact_disk_bootblock_opcode" not in steps:
+                raise ValueError(f"missing slot 7 to floppy handoff: {steps}")
         if args.save_frame and not (build/"final-frame.ppm").exists():
             raise ValueError("no complete native frame was saved")
         if hashes()!=before:

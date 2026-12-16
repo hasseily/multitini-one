@@ -92,7 +92,7 @@ module tb_video_frame_reader;
         .VIEW_X(VIEW_X),.VIEW_Y(VIEW_Y),.SCALE_NUM(SCALE_NUM),.SCALE_DEN(SCALE_DEN),
         .H_ACTIVE(H_ACTIVE),.V_ACTIVE(V_ACTIVE),.H_TOTAL(H_TOTAL),.V_TOTAL(V_TOTAL),
         .SHARED_PIXEL_RESET(SHARED_PIXEL_RESET),.SHARED_PIXEL_LIVENESS(SHARED_PIXEL_RESET)) dut(
-        .source_alt(SOURCE_ALT),.source_profile(2'(SOURCE_PROFILE)),.active_alt(),.active_profile(active_profile),
+        .submit_flood(17'd0),.active_flood(),.source_alt(SOURCE_ALT),.source_profile(2'(SOURCE_PROFILE)),.active_alt(),.active_profile(active_profile),
         .display_view_x(12'((SOURCE_PROFILE==2 ? VISIBLE_X0:VIEW_X)+(geometry_glitch ? 3:0))),.display_view_y(12'((SOURCE_PROFILE==2 ? VISIBLE_Y0:VIEW_Y)+(geometry_glitch ? 2:0))),
         .display_view_width(12'(SOURCE_PROFILE==2 ? VISIBLE_X1-VISIBLE_X0:OUT_WIDTH)),.display_view_height(12'(SOURCE_PROFILE==2 ? VISIBLE_Y1-VISIBLE_Y0:OUT_HEIGHT)),
         .display_scale_num(4'(SCALE_NUM)),.display_scale_den(4'(SCALE_DEN)),

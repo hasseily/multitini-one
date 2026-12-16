@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "multitini_video_frame.h"
 #include "multitini_amiga_interface.h"
+#include "multitini_iigs_interface.h"
 #include <stddef.h>
 
 static bool legacy_layout(uint32_t width,uint32_t height,uint32_t stride,
                           mt_video_frame_layout_t *layout)
 {
-    if(layout==NULL || width==0U || width>MT_VIDEO_FRAME_LEGACY_MAX_WIDTH ||
+    if(layout==NULL || width==0U ||
+       (width>MT_VIDEO_FRAME_LEGACY_MAX_WIDTH && !mt_video_frame_iigs_geometry(width,height)) ||
        height==0U || height>MT_VIDEO_FRAME_MAX_HEIGHT ||
        width>MT_VIDEO_FRAME_LEGACY_MAX_PIXELS/height ||
        stride!=((width*2U+127U)&~UINT32_C(127)) ||
@@ -30,6 +32,7 @@ bool mt_video_frame_select_layout(uint32_t core_id,uint32_t host_caps,
 {
     if(core_id==MT_AMIGA_CORE_ID && (host_caps&MT_AMIGA_HOST_SHRES)!=0U &&
        wide_layout(width,height,stride,layout))return true;
+    if(width>MT_VIDEO_FRAME_LEGACY_MAX_WIDTH && core_id!=MT_IIGS_CORE_ID)return false;
     return legacy_layout(width,height,stride,layout);
 }
 bool mt_video_frame_job_layout(const mt_video_frame_job_t *job,mt_video_frame_layout_t *layout)
