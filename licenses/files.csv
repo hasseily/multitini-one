@@ -108,13 +108,13 @@ firmware/platform/xilinx/video_worker.c,Appletini One and Multitini One,1fd4f371
 firmware/platform/xilinx/video_worker.h,Multitini One,,GPL-3.0-only,host-tested,Original CPU0 asynchronous video worker API
 firmware/include/multitini_video_worker.h,Multitini One,,GPL-3.0-only,host-tested,Original pointer-free memory-only AMP protocol and fixed DDR regions
 firmware/cpu1/main.c,Multitini One,,GPL-3.0-only,host-tested,Original memory-only worker with bounded immutable input and private scratch; no PL or driver accesses
-firmware/common/video_frame.c,Appletini One and Multitini One,886ea50e7c5a98c28c7e37b5eff7548a8ea416ce,GPL-3.0-only,source-and-host-reviewed,Appletini spatial footprints; PHO2 normalized rounded Blur mixed at 1/8 1/4 1/2; fixed-radius Glow unchanged; board acceptance pending
+firmware/common/video_frame.c,Appletini One and Multitini One,886ea50e7c5a98c28c7e37b5eff7548a8ea416ce,GPL-3.0-only,source-and-host-reviewed,Per-pixel decay from Appletini 27c9eadee08975a38a787af4c9b271903778ab08. Appletini spatial footprints; PHO2 normalized rounded Blur mixed at 1/8 1/4 1/2; fixed-radius Glow unchanged; board acceptance pending
 firmware/common/video_effects.c,Appletini One and Multitini One,886ea50e7c5a98c28c7e37b5eff7548a8ea416ce,GPL-3.0-only,source-and-host-reviewed,video_mono.h spot weights applied per RGB channel; PHO1 adaptation; board acceptance pending
 hdl/common/multitini_video_effects.sv,Appletini One and Multitini One,886ea50e7c5a98c28c7e37b5eff7548a8ea416ce,GPL-3.0-only,source-and-host-reviewed,"Hardware translation of Dot bleed, two cached neighboring source samples; PHO1 adaptation; board acceptance pending"
 hdl/common/multitini_video_capture.sv,Multitini One,,GPL-3.0-only,sim-tested,Original bounded native RGB565 capture ring and AXI3 write transport
 hdl/common/multitini_video_frame_reader.sv,Multitini One,,GPL-3.0-only,sim-tested,Original native-row scanout cache and AXI3 read transport; PHO3 signed crop offsets and blanking prefetch; source frame and vblank publication preserved
 hdl/common/multitini_video_frame_filter.sv,Appletini One and Multitini One,886ea50e7c5a98c28c7e37b5eff7548a8ea416ce,GPL-3.0-only,source-and-host-reviewed,Hardware translation of PHO2 calibrated Blur and unchanged Glow; board acceptance pending
-hdl/common/multitini_video_frame_engine.sv,Multitini One,,GPL-3.0-only,sim-tested,Original bounded AXI3 native frame DMA and pipelined RGB888 persistence engine
+hdl/common/multitini_video_frame_engine.sv,Multitini One and Appletini One,27c9eadee08975a38a787af4c9b271903778ab08,GPL-3.0-only,adapted,Original AXI3 frame engine with per-pixel decay from Appletini compositor.c
 hdl/sim/tb_video_frame_engine.sv,Multitini One,,GPL-3.0-only,sim-tested,Original DMA oracle and adverse AXI timing and ownership regression
 tests/host/video_frame_engine_vectors.c,Multitini One,,GPL-3.0-only,host-and-sim-tested,Original full-frame C oracle vector emitter for DMA persistence and spatial effects
 scripts/test_video_frame_engine.py,Multitini One,,GPL-3.0-only,host-and-sim-tested,Original guarded full-frame DMA regression and source-hash evidence runner

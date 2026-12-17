@@ -230,7 +230,7 @@ module multitini_video_frame_engine #(
     end
 
     // Three elastic stages keep FIFO selection, decay multiplication, and
-    // threshold/max separate. Decay uses exactly one 60 Hz step; the ordered
+    // channel maxima separate. Decay uses exactly one 60 Hz step; the ordered
     // scheduler never selects a newer frame in place of an older one.
     reg p0_valid,p1_valid,p2_valid;
     reg [23:0] p0_current,p0_old,p1_current,p2_rgb;
@@ -241,22 +241,60 @@ module multitini_video_frame_engine #(
     reg [1:0] source_lane;
     wire [15:0] source_pixel=source_data[source_lane*16+:16];
     wire [23:0] old_pixel=use_history ? (input_pixels[0]?old_data[55:32]:old_data[23:0]) :24'd0;
-    // Both decay thresholds are powers of two. OR the channel high bits
-    // instead of cascading two magnitude comparisons and byte muxes.
-    wire [7:0] old_channels=old_pixel[7:0] | old_pixel[15:8] | old_pixel[23:16];
-    function automatic [5:0] decay_coefficient(input [1:0] strength,input [7:0] channels);
+    // Appletini 27c9ead row sequence. Reserve 1024 rows per fade step.
+    // The low ten bits of the row index never vanish, even on wrap.
+    // Keep seeds one row ahead so the adder never feeds the XORs directly.
+    localparam [31:0] ROW_STEP=32'h9e3779b9;
+    localparam [31:0] FRAME_STEP=ROW_STEP << 10;
+    function automatic [31:0] next_pattern(input [31:0] value);
+        reg [31:0] v;
         begin
-            case(strength)
-                1:decay_coefficient=channels>=128?14:channels>=32?40:58;
-                2:decay_coefficient=channels>=128?18:channels>=32?48:60;
-                3:decay_coefficient=channels>=128?24:channels>=32?56:61;
-                default:decay_coefficient=0;
-            endcase
+            v=value ^ (value << 13);
+            v=v ^ (v >> 17);
+            next_pattern=v ^ (v << 5);
         end
     endfunction
-    wire [7:0] decayed_r=p1_r[13:6],decayed_g=p1_g[13:6],decayed_b=p1_b[13:6];
-    wire extinct=decayed_r<4 && decayed_g<4 && decayed_b<4;
-    wire [7:0] prior_r=extinct?8'd0:decayed_r,prior_g=extinct?8'd0:decayed_g,prior_b=extinct?8'd0:decayed_b;
+    reg [31:0] pattern,next_row_seed,first_row_seed;
+    // The IIgs captures two columns per 320-mode dot and doubles each row.
+    // Share the rate offset across that spot, keeping four distinct histories.
+    wire iigs_frame=active_width==832 && active_height==496;
+    reg second_dot_row;
+    // Round the clamped 3x2 Blur/Glow footprint of Fill up to whole dots.
+    wire flood_sample=iigs_frame && input_pixels>=832*494 && input_x>=828;
+    wire [1:0] rate=flood_sample ? 2'd2 : pattern[30:29];
+    // OR gives the same power-of-two band as the largest RGB channel.
+    // Test the previous pixel for extinction, before multiplying.
+    wire [7:0] old_channels=old_pixel[7:0] | old_pixel[15:8] | old_pixel[23:16];
+    function automatic [5:0] decay_coefficient(input [1:0] strength,
+                                                input [7:0] channels,input [1:0] choice);
+        reg [5:0] bright,knee,tail;
+        begin
+            // One count changes the first fade from white by four levels.
+            // Double the offset only in the middle band, where the same
+            // change in rate has less effect on the remaining intensity.
+            case(strength)
+                1:begin
+                    bright=choice==0 ? 13 : choice==1 ? 15 : 14;
+                    knee=choice==0 ? 38 : choice==1 ? 42 : 40;
+                    tail=choice==0 ? 57 : choice==1 ? 59 : 58;
+                end
+                2:begin
+                    bright=choice==0 ? 17 : choice==1 ? 19 : 18;
+                    knee=choice==0 ? 46 : choice==1 ? 50 : 48;
+                    tail=choice==0 ? 59 : choice==1 ? 61 : 60;
+                end
+                3:begin
+                    bright=choice==0 ? 23 : choice==1 ? 25 : 24;
+                    knee=choice==0 ? 54 : choice==1 ? 58 : 56;
+                    tail=choice==0 ? 60 : choice==1 ? 62 : 61;
+                end
+                default:begin bright=0;knee=0;tail=0;end
+            endcase
+            decay_coefficient=channels>=128 ? bright : channels>=32 ? knee :
+                              channels>=4 ? tail : 6'd0;
+        end
+    endfunction
+    wire [7:0] prior_r=p1_r[13:6],prior_g=p1_g[13:6],prior_b=p1_b[13:6];
     wire filter_in_ready,filter_out_valid,filter_out_ready,filter_done;
     wire [15:0] filter_out_rgb;
     reg filter_finished;
@@ -268,6 +306,27 @@ module multitini_video_frame_engine #(
     wire p0_ready=!p0_valid || p1_ready;
     wire input_accept=busy && input_pixels<PIXELS && !source_empty &&
                       (!use_history || !old_empty) && p0_ready;
+    wire blend_job=!history_reset && options[1:0]!=0 && incoming_profile==job_profile;
+    always @(posedge clk)begin
+        if(!resetn)begin
+            first_row_seed<=ROW_STEP;
+            pattern<=0;
+            next_row_seed<=0;
+            second_dot_row<=0;
+        end else if(begin_job)begin
+            first_row_seed<=blend_job ? first_row_seed+FRAME_STEP : ROW_STEP;
+            pattern<=next_pattern(first_row_seed);
+            next_row_seed<=iigs_frame ? first_row_seed : first_row_seed+ROW_STEP;
+            second_dot_row<=0;
+        end else if(input_accept)begin
+            if(input_x==active_width-1)begin
+                pattern<=next_pattern(next_row_seed);
+                if(!second_dot_row)next_row_seed<=next_row_seed+ROW_STEP;
+                second_dot_row<=iigs_frame && !second_dot_row;
+            end else if(!iigs_frame || input_x[0])pattern<=next_pattern(pattern);
+        end
+    end
+
     assign source_pop=input_accept && (source_lane==3 || input_x==active_width-1);
     assign old_pop=input_accept && use_history && (input_pixels[0] || input_pixels==PIXELS-1);
     if (ENABLE_FRAME_EFFECTS) begin : spatial_effects
@@ -316,7 +375,7 @@ module multitini_video_frame_engine #(
                 if(input_accept)begin
                     p0_current<={source_pixel[4:0],source_pixel[4:2],source_pixel[10:5],source_pixel[10:9],
                                  source_pixel[15:11],source_pixel[15:13]};
-                    p0_old<=old_pixel;p0_coefficient<=decay_coefficient(job_options[1:0],old_channels);
+                    p0_old<=old_pixel;p0_coefficient<=decay_coefficient(job_options[1:0],old_channels,rate);
                 end
             end
             if(input_accept)begin
@@ -433,7 +492,7 @@ module multitini_video_frame_engine #(
             done<=0;
             if(begin_job)begin
                 busy<=1;error<=0;cycles<=0;job_options<=options;
-                use_history<=!history_reset && options[1:0]!=0 && incoming_profile==job_profile;
+                use_history<=blend_job;
             end else if(busy)begin
                 cycles<=cycles+1'b1;
                 if(filter_finished && input_pixels==PIXELS && persist_pixels==PIXELS && output_pixels==PIXELS &&

@@ -48,6 +48,7 @@ def build_arm():
     for variant in ("neon", "scalar"):
         obj = BUILD / f"{variant}.o"
         extra = [f"-Dmt_video_frame_process=mt_video_frame_process_{variant}",
+                 f"-Dmt_video_frame_process_at=mt_video_frame_process_at_{variant}",
                  f"-Dmt_video_frame_process_scaled=mt_video_frame_process_scaled_{variant}"]
         if variant == "scalar":
             extra += ["-DMT_VIDEO_FRAME_SCALAR=1", "-fno-tree-vectorize"]
@@ -135,9 +136,10 @@ def main():
     cases += [(256, 256, (1, 0, 0, 0), 1, True),
               (31, 7, (0, 3, 3, 3), 64, False),
               (540, 720, (1, 3, 3, 3), 1, False),
+              (832, 496, (1, 3, 0, 0), 1, False),
               (724, 496, (1, 3, 3, 3), 1, False)]
     cases += [(256, 1, (1, strength, 0, 0), steps, False)
-              for strength, bound in ((1, 18), (2, 24), (3, 33))
+              for strength, bound in ((1, 21), (2, 29), (3, 42))
               for steps in (bound-1, bound, 64)]
     cases = [(*case, 3, 2) for case in cases]
     # Every mode runs through vector bodies and scalar tails at both production
@@ -168,6 +170,9 @@ def main():
         for index, color in enumerate((0, 0xffffff, 0x202020, 0x404040, 0x808080, 0xff0040, 0x000303)):
             if index < size:
                 prior[index] = color
+        if options[1] and not reset and size >= 17:
+            pixels[-17:] = [0]*17
+            prior[-17:] = [0x040302, 0x030303, 0x1f1f1f, 0x1f1007]*4 + [0x1f1f1f]
         cpu.mem_write(symbols["pixels"], struct.pack(f"<{size}H", *pixels))
         history = struct.pack(f"<{size}I", *prior)
         for index in range(2):

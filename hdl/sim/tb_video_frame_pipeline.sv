@@ -234,15 +234,12 @@ module tb_video_frame_pipeline;
         end
     end
 
-    // Flat-color frames make the independent oracle compact: every spatial
-    // kernel preserves the color, then bloom adds its documented halo. RGB8
-    // persistence is calculated here without looking at engine internals.
-    reg [23:0] oracle_history=0;
+    // Even a flat field can have different fading trails at each pixel.
     reg [7:0] oracle_options=0;
     reg oracle_valid=0;
-    reg [15:0] expected_pixel[0:255];
+    reg [31:0] fade_step=0;
     integer expected_frame[0:255],jobs=0,last_job_frame=-1,segment_jobs=0;
-    integer seq,source_frame,k,maximum,coefficient,rr,gg,bb,pr,pg,pb,halo_shift;
+    integer seq,source_frame,k;
     reg [15:0] current_word;
     reg [23:0] manual_history[0:PIXELS-1],manual_hblur[0:PIXELS-1],manual_hglow[0:PIXELS-1];
     reg [15:0] expected_native[0:255][0:PIXELS-1];
@@ -256,13 +253,18 @@ module tb_video_frame_pipeline;
     function automatic integer clamp_y(input integer y);
         begin clamp_y=y<0 ? 0:y>=HEIGHT ? HEIGHT-1:y;end
     endfunction
-    task manual_oracle(input integer job_sequence,frame,input [7:0] effect_options,input bit history_reset);
+    task native_oracle(input integer job_sequence,frame,input [7:0] effect_options,input bit history_reset);
         integer x,y,i,ch,tap,weight,radius,denominator,total,filtered,raw,halo;
         integer prior_r,prior_g,prior_b,source_r,source_g,source_b,peak,factor;
         reg [23:0] source,final_rgb;
+        reg [31:0] seed;
         begin
             for(y=0;y<HEIGHT;y=y+1)for(x=0;x<WIDTH;x=x+1)begin
-                i=y*WIDTH+x;source=manual_expand(manual_source(expected_source_word[frame],x,y));
+                if(x==0)seed=32'h9e3779b9*(1024*fade_step+y+1);
+                seed=seed^(seed<<13);seed=seed^(seed>>17);seed=seed^(seed<<5);
+                i=y*WIDTH+x;
+                source=manual_expand(MANUAL_CROP_TEST ?
+                    manual_source(expected_source_word[frame],x,y):expected_source_word[frame]);
                 source_r=source[7:0];source_g=source[15:8];source_b=source[23:16];
                 prior_r=history_reset ? 0:manual_history[i][7:0];
                 prior_g=history_reset ? 0:manual_history[i][15:8];
@@ -274,8 +276,12 @@ module tb_video_frame_pipeline;
                     3:factor=peak>=128 ? 24:peak>=32 ? 56:61;
                     default:factor=0;
                 endcase
+                if(peak<4)factor=0;
+                else if(factor!=0)begin
+                    if(seed[30:29]==0)factor=factor-(peak>=32 && peak<128 ? 2:1);
+                    if(seed[30:29]==1)factor=factor+(peak>=32 && peak<128 ? 2:1);
+                end
                 prior_r=prior_r*factor/64;prior_g=prior_g*factor/64;prior_b=prior_b*factor/64;
-                if(prior_r<4 && prior_g<4 && prior_b<4)begin prior_r=0;prior_g=0;prior_b=0;end
                 if(prior_r>source_r)source_r=prior_r;if(prior_g>source_g)source_g=prior_g;if(prior_b>source_b)source_b=prior_b;
                 manual_history[i]={source_b[7:0],source_g[7:0],source_r[7:0]};
             end
@@ -310,7 +316,7 @@ module tb_video_frame_pipeline;
         end
     endtask
     integer native_check,output_index,history_index;
-    always @(posedge clk)if(resetn && MANUAL_CROP_TEST && dut.engine_done)begin
+    always @(posedge clk)if(resetn && dut.engine_done)begin
         // Hidden rows/columns remain complete native outputs and persisted
         // history in DDR, even though scanout starts at a cropped sample.
         for(native_check=0;native_check<PIXELS;native_check=native_check+1)begin
@@ -336,30 +342,8 @@ module tb_video_frame_pipeline;
             if({memory[idx+1],memory[idx]}!==(MANUAL_CROP_TEST ? manual_source(expected_source_word[source_frame],k%WIDTH,k/WIDTH):current_word))
                 $fatal(1,"Capture frame contains torn or cropped native pixels");
         end
-        if(MANUAL_CROP_TEST)manual_oracle(seq,source_frame,dut.engine_options,dut.engine_history_reset);
-        else begin
-        rr={current_word[15:11],current_word[15:13]};gg={current_word[10:5],current_word[10:9]};bb={current_word[4:0],current_word[4:2]};
-        pr=oracle_history[7:0];pg=oracle_history[15:8];pb=oracle_history[23:16];
-        maximum=pr>pg?pr:pg;if(pb>maximum)maximum=pb;
-        case(dut.engine_options[1:0])
-            1:coefficient=maximum>=128?14:maximum>=32?40:58;
-            2:coefficient=maximum>=128?18:maximum>=32?48:60;
-            3:coefficient=maximum>=128?24:maximum>=32?56:61;
-            default:coefficient=0;
-        endcase
-        if(dut.engine_history_reset)coefficient=0;
-        pr=(pr*coefficient)>>6;pg=(pg*coefficient)>>6;pb=(pb*coefficient)>>6;
-        if(pr<4 && pg<4 && pb<4)begin pr=0;pg=0;pb=0;end
-        if(pr>rr)rr=pr;if(pg>gg)gg=pg;if(pb>bb)bb=pb;
-        oracle_history={bb[7:0],gg[7:0],rr[7:0]};
-        // Every normalized Blur kernel and its blend preserve a flat field
-        // exactly. Glow is independently generated from oracle_history.
-        if(dut.engine_options[5:4]!=0)begin
-            halo_shift=4-dut.engine_options[5:4];rr=rr+(oracle_history[7:0]>>halo_shift);gg=gg+(oracle_history[15:8]>>halo_shift);bb=bb+(oracle_history[23:16]>>halo_shift);
-        end
-        if(rr>255)rr=255;if(gg>255)gg=255;if(bb>255)bb=255;
-        expected_pixel[seq]={rr[7:3],gg[7:2],bb[7:3]};expected_frame[seq]=source_frame;
-        end
+        native_oracle(seq,source_frame,dut.engine_options,dut.engine_history_reset);
+        fade_step=dut.engine_history_reset || dut.engine_options[1:0]==0 ? 0:fade_step+1;
         expected_frame[seq]=source_frame;
         oracle_valid=1;oracle_options=dut.engine_options;last_job_frame=source_frame;
         jobs=jobs+1;segment_jobs=segment_jobs+1;
@@ -391,7 +375,7 @@ module tb_video_frame_pipeline;
             end
             if(display_started && scan_x>=DISPLAY_X0 && scan_x<DISPLAY_X1 && scan_y>=DISPLAY_Y0 && scan_y<DISPLAY_Y1)begin
                 expected_native_index=((scan_y-READER_Y)*READER_DEN/READER_NUM)*WIDTH+((scan_x-READER_X)*READER_DEN/READER_NUM);
-                displayed_expected_pixel=MANUAL_CROP_TEST ? expected_native[frame_sequence][expected_native_index]:expected_pixel[frame_sequence];
+                displayed_expected_pixel=expected_native[frame_sequence][expected_native_index];
                 if(!pixel_use || pixel_rgb565!==displayed_expected_pixel)
                     $fatal(1,"Processed frame pixel mismatch frame%0d xy%0d,%0d seq%0d got%h expected%h use%0d",frame_number,scan_x,scan_y,frame_sequence,pixel_rgb565,displayed_expected_pixel,pixel_use);
                 frame_pixels=frame_pixels+1;checked_pixels=checked_pixels+1;
@@ -401,9 +385,7 @@ module tb_video_frame_pipeline;
             if(!(scan_x>=DISPLAY_X0 && scan_x<DISPLAY_X1 && scan_y>=DISPLAY_Y0 && scan_y<DISPLAY_Y1))begin
                 if(!PROFILE_TEST && !epoch)begin
                     if(dut.reader_i.enabled_pixel && scan_y<BLANK_Y)begin
-                        if(!pixel_use || pixel_rgb565!==(MANUAL_CROP_TEST ?
-                            expected_native[dut.reader_i.value_pixel[31:2]][PIXELS-1] :
-                            expected_pixel[dut.reader_i.value_pixel[31:2]]))
+                        if(!pixel_use || pixel_rgb565!==expected_native[dut.reader_i.value_pixel[31:2]][PIXELS-1])
                             $fatal(1,"Wrong processed flood pixel, sequence %h",dut.reader_i.value_pixel);
                         flood_samples=flood_samples+1;
                     end

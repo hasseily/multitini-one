@@ -116,76 +116,175 @@ static void blur_and_bloom(void)
     }
 }
 
-/* Independent pre-optimization recurrence: always run the requested steps,
- * with no expiration table or call into the production implementation. */
-static uint32_t reference_decay(uint32_t pixel, unsigned strength, unsigned steps)
+/* Independent recurrence. Exhaust every possible next rate at each peak
+ * instead of assuming that one fixed rate always gives the longest fade. */
+static uint32_t reference_decay(uint32_t pixel, unsigned strength, int offset)
 {
-    const unsigned bright[3]={14U,18U,24U}, knee[3]={40U,48U,56U};
-    const unsigned tail[3]={58U,60U,61U};
+    const int bright[3]={14,18,24}, knee[3]={40,48,56}, tail[3]={58,60,61};
     unsigned rgb[3]={pixel&255U,(pixel>>8)&255U,(pixel>>16)&255U};
-    for (unsigned step=0U;step<steps;++step) {
-        unsigned maximum=0U;
-        for (unsigned channel=0U;channel<3U;++channel)
-            if(rgb[channel]>maximum)maximum=rgb[channel];
-        const unsigned factor=maximum>=128U ? bright[strength] :
-            maximum>=32U ? knee[strength] : tail[strength];
-        bool visible=false;
-        for (unsigned channel=0U;channel<3U;++channel) {
-            rgb[channel]=rgb[channel]*factor/64U;
-            visible=visible || rgb[channel]>=4U;
-        }
-        if(!visible)rgb[0]=rgb[1]=rgb[2]=0U;
-    }
+    unsigned peak=0;
+    for (unsigned ch=0;ch<3;ch++) if(rgb[ch]>peak)peak=rgb[ch];
+    if(peak<4U)return 0;
+    unsigned factor=(unsigned)(peak>=128 ? bright[strength]+offset :
+                               peak>=32 ? knee[strength]+2*offset : tail[strength]+offset);
+    for(unsigned ch=0;ch<3;ch++)rgb[ch]=rgb[ch]*factor/64U;
     return rgb[0] | (rgb[1]<<8) | (rgb[2]<<16);
+}
+
+static void reference_row(uint32_t *row, unsigned width, unsigned y,
+                          unsigned strength, uint32_t step)
+{
+    uint32_t seed=UINT32_C(0x9e3779b9)*(y+1U) + UINT32_C(0xdde6e400)*step;
+    for(unsigned x=0;x<width;++x) {
+        seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;
+        int offset=(seed & 0x40000000U) ? 0 : (seed & 0x20000000U) ? 1 : -1;
+        row[x]=reference_decay(row[x],strength,offset);
+    }
 }
 
 static void persistence_extinction(void)
 {
-    const unsigned bright[3]={14U,18U,24U}, knee[3]={40U,48U,56U};
-    const unsigned tail[3]={58U,60U,61U}, bounds[3]={18U,24U,33U};
-    for (unsigned strength=0U;strength<3U;++strength) {
-        unsigned longest=0U;
-        /* Since all channels share a coefficient selected by their maximum,
-         * monotonic floor multiplication makes this exhaustive over every
-         * possible RGB maximum, not just a white test pixel. */
-        for (unsigned maximum=0U;maximum<256U;++maximum) {
-            unsigned value=maximum, steps=0U;
-            do {
-                value=value*(value>=128U ? bright[strength] :
-                    value>=32U ? knee[strength] : tail[strength])/64U;
-                ++steps;
-                if(value<4U)value=0U;
-            } while(value!=0U);
-            if(steps>longest)longest=steps;
-            input[maximum]=(uint16_t)(maximum*257U);
-            history[maximum]=maximum | ((maximum/2U)<<8) | ((maximum/3U)<<16);
+    const unsigned bounds[3]={21U,29U,42U};
+    for (unsigned strength=0;strength<3;++strength) {
+        unsigned lifetime[256]={0}, longest=0;
+        /* Every nonzero peak strictly decreases. The maximum channel
+         * determines the coefficient for all three components. */
+        for(unsigned peak=1;peak<256;peak++) {
+            for(int delta=-1;delta<=1;delta++) {
+                unsigned next=reference_decay(peak,strength,delta);
+                assert(next<peak);
+                if(lifetime[peak]<1+lifetime[next])lifetime[peak]=1+lifetime[next];
+            }
+            if(lifetime[peak]>longest)longest=lifetime[peak];
         }
         assert(longest==bounds[strength]);
         const mt_video_frame_options_t options={1U,(uint8_t)(strength+1U),0U,0U,0U};
-        process(256U,1U,options,bounds[strength],false);
-        assert(memcmp(input,output,256U*sizeof(*input))==0);
-        /* 127 lies below the bright-decay knee and survives longer than
-         * white, so checking only 255 would give unsafe shorter bounds. */
-        input[0]=0U;history[0]=0x007f7f7fU;
-        process(1U,1U,options,bounds[strength]-1U,false);
-        assert(history[0]!=0U); /* The bound is tight. */
-        history[0]=0x007f7f7fU;
-        process(1U,1U,options,bounds[strength],false);
-        assert(history[0]==0U);
-        for (unsigned which=0U;which<3U;++which) {
-            const unsigned steps=which==0U ? bounds[strength]-1U :
-                which==1U ? bounds[strength] : 64U;
+        const unsigned counts[]={0,1,2,7,15,longest-1,longest,64};
+        memset(input,0,256U*sizeof(*input));
+        for(unsigned which=0;which<sizeof(counts)/sizeof(counts[0]);which++) {
             uint32_t expected[256];
-            for(unsigned maximum=0U;maximum<256U;++maximum) {
+            for(unsigned maximum=0;maximum<256;maximum++) {
                 const unsigned shift=(maximum%3U)*8U;
-                history[maximum]=(maximum<<shift) |
+                expected[maximum]=history[maximum]=(maximum<<shift) |
                     ((maximum/2U)<<((shift+8U)%24U)) |
                     ((maximum/3U)<<((shift+16U)%24U));
-                expected[maximum]=reference_decay(history[maximum],strength,steps);
-                input[maximum]=0U;
             }
-            process(256U,1U,options,steps,false);
+            for(unsigned step=0;step<counts[which];step++)
+                reference_row(expected,256,0,strength,step);
+            process(256U,1U,options,counts[which],false);
             assert(memcmp(history,expected,sizeof(expected))==0);
+        }
+    }
+}
+
+static void pixel_trails(void)
+{
+    for(uint8_t level=1;level<=3;level++) {
+        for(uint8_t filters=0;filters<=3;filters+=3) {
+            const mt_video_frame_options_t options={1U,level,filters,filters,0U};
+            uint32_t expected[51];
+            memset(input,0xff,51U*sizeof(*input));
+            process(17,3,options,1,true);
+            memcpy(expected,history,sizeof(expected));
+            memset(input,0,51U*sizeof(*input));
+            for(unsigned draw=0;draw<42;draw++) {
+                for(unsigned y=0;y<3;y++)
+                    reference_row(expected+17*y,17,y,level-1,draw);
+                assert(mt_video_frame_process_at(input,output,history,base,scratch,
+                                                 17,3,&options,draw,1,false));
+                assert(memcmp(history,expected,sizeof(expected))==0);
+            }
+            for(unsigned i=0;i<51;i++)assert(!history[i] && !output[i]);
+        }
+    }
+    /* Guard whole dots covering the clamped Blur and Glow footprint. */
+    enum { W=832, H=496, N=W*H };
+    const mt_video_frame_options_t strong={1U,3U,3U,3U,0U};
+    for(unsigned draw=0;draw<3;draw++) {
+        for(unsigned i=0;i<N;i++){input[i]=0U;history[i]=0x1f1f1fU;}
+        assert(mt_video_frame_process_at(input,output,history,base,scratch,
+                                         W,H,&strong,draw,1,false));
+        for(unsigned y=H-2U;y<H;++y)
+            for(unsigned x=W-4U;x<W;++x)assert(history[y*W+x]==0x1d1d1dU);
+        assert(output[N-1]==(5U<<11 | 10U<<5 | 5U)); /* 29 + floor(29/2) */
+    }
+}
+
+static void iigs_dot_trails(void)
+{
+    enum { W=832, H=496, N=W*H };
+    for(uint8_t level=1;level<=3;level++) {
+        const mt_video_frame_options_t options={1U,level,0U,0U,0U};
+        memset(input,0,N*sizeof(*input));
+        for(unsigned i=0;i<N;i++)history[i]=0xffffffU;
+        /* Compare the doubled image to a single sample per 320-mode dot.
+         * Include the dim tail and a batch spanning several fade steps. */
+        const unsigned steps[]={1,2,5};
+        unsigned elapsed=0;
+        for(unsigned pass=0;pass<3;pass++) {
+            assert(mt_video_frame_process_at(input,output,history,base,scratch,
+                                             W,H,&options,elapsed,steps[pass],false));
+            elapsed+=steps[pass];
+            for(unsigned y=0;y<H;y+=2) {
+                uint32_t row[W/2];
+                for(unsigned col=0;col<W/2;col++)row[col]=0xffffffU;
+                for(unsigned t=0;t<elapsed;t++)reference_row(row,W/2,y/2,level-1,t);
+                for(unsigned x=0;x<W;x+=2) {
+                    if(y==H-2 && x>=W-4)continue; /* Fill tested separately. */
+                    unsigned i=y*W+x;
+                    assert(history[i]==row[x/2] && history[i+1]==row[x/2]);
+                    assert(history[i+W]==row[x/2] && history[i+W+1]==row[x/2]);
+                }
+            }
+        }
+        /* A narrow 640-mode stroke must never light the other half. */
+        memset(history,0,N*sizeof(*history));
+        input[0]=input[W]=0xffffU;
+        process(W,H,options,1,true);
+        input[0]=input[W]=0;
+        process(W,H,options,1,false);
+        assert(output[0] && output[0]==output[W] && !output[1] && !output[W+1]);
+    }
+}
+
+/* Move a white vertical text stroke across black. Inspect actual RGB565
+ * output, since small differences in history can round to the same code. */
+static void moving_stroke(void)
+{
+    enum { W=48, H=32, N=W*H };
+    const unsigned center[]={55,71,95};
+    for(uint8_t level=1;level<=3;level++) {
+        const mt_video_frame_options_t opt={1U,level,0U,0U,0U};
+        uint16_t previous[H]={0};
+        for(unsigned frame=0;frame<32;frame++) {
+            memset(input,0,N*sizeof(*input));
+            for(unsigned y=0;y<H;y++)input[y*W+frame]=0xffffU;
+            assert(mt_video_frame_process_at(input,output,history,base,scratch,W,H,
+                                             &opt,frame ? frame-1 : 0,1,frame==0));
+            unsigned shades=0,changed=0;
+            for(unsigned y=0;y<H;y++) {
+                unsigned i=y*W+frame;
+                assert(output[i]==0xffffU && output[i+1]==0);
+                if(!frame)continue;
+                const unsigned value=history[i-1]&255U, mid=center[level-1];
+                assert(value==mid-4 || value==mid || value==mid+4);
+                assert(history[i-1]==value*0x010101U);
+                assert(output[i-1]==((value>>3)*0x801U | (value>>2)*32U));
+                shades|=value<mid ? 1U : value>mid ? 4U : 2U;
+                changed+=previous[y]!=output[i-1];
+                previous[y]=output[i-1];
+            }
+            if(frame)assert(shades==7 && changed>0);
+        }
+        /* An identical stroke at the same coordinates must vary over
+         * time as well, including across the seed period boundary. */
+        memset(input,0,N*sizeof(*input));
+        for(unsigned pass=0;pass<2;pass++) {
+            for(unsigned i=0;i<N;i++)history[i]=0xffffffU;
+            assert(mt_video_frame_process_at(input,output,history,base,scratch,W,H,
+                                             &opt,0x3fffffU+pass,1,false));
+            if(!pass)memcpy(previous,output,sizeof(previous));
+            else assert(memcmp(previous,output,sizeof(previous))!=0);
         }
     }
 }
@@ -523,8 +622,8 @@ static void fixed_radius_bloom(void)
 
 int main(void)
 {
-    identity(); native_geometry_limits(); uniform_and_edges(); blur_preserves_solid_rgb565(); persistence(); persistence_extinction();
-    blur_and_bloom(); blur_step_strengths(); invalid();
+    identity(); native_geometry_limits(); uniform_and_edges(); blur_preserves_solid_rgb565(); persistence(); persistence_extinction(); pixel_trails();
+    moving_stroke(); iigs_dot_trails(); blur_and_bloom(); blur_step_strengths(); invalid();
     phosphor_reference();scaled_identity();unaffected_bloom_and_history();fixed_radius_bloom();
 
     puts("CPU1 video frame effects passed");

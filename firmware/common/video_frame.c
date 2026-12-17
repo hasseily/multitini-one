@@ -29,19 +29,36 @@ static uint16_t pack565(uint32_t pixel)
                       ((pixel & 0xf80000U) >> 19));
 }
 
-static uint32_t decay_pixel(uint32_t pixel, unsigned strength, uint32_t steps)
+/* Appletini ONE 27c9ead xorshift. Consume one value per dot, including
+ * dark dots. Both samples of an IIgs horizontal pair use the same offset. */
+static int8_t decay_offset(uint32_t *state, bool advance, bool flood)
 {
-    static const uint8_t bright[3] = {14U, 18U, 24U};
-    static const uint8_t knee[3] = {40U, 48U, 56U};
-    static const uint8_t tail[3] = {58U, 60U, 61U};
+    static const int8_t delta[4] = {-1, 1, 0, 0};
+    uint32_t v = *state;
+    if (advance) {
+        v ^= v << 13;
+        v ^= v >> 17;
+        v ^= v << 5;
+        *state = v;
+    }
+    return flood ? 0 : delta[(v >> 29) & 3U];
+}
+
+static const uint8_t bright_rate[3] = {14U, 18U, 24U};
+static const uint8_t knee_rate[3] = {40U, 48U, 56U};
+static const uint8_t tail_rate[3] = {58U, 60U, 61U};
+
+static uint32_t decay_pixel(uint32_t pixel, unsigned level, uint32_t steps,
+                            uint32_t *states, bool advance, bool flood)
+{
     uint32_t r = pixel & 255U, g = (pixel >> 8) & 255U, b = pixel >> 16;
-    while (steps-- != 0U) {
+    for (uint32_t step = 0; step < steps; ++step) {
+        const int delta = decay_offset(&states[step], advance, flood);
         const uint32_t maximum = r > g ? (r > b ? r : b) : (g > b ? g : b);
-        const uint32_t coefficient = maximum >= 128U ? bright[strength - 1U] :
-                                     maximum >= 32U ? knee[strength - 1U] :
-                                                      tail[strength - 1U];
+        const uint32_t coefficient = (uint32_t)(maximum >= 128U ? bright_rate[level] + delta :
+                                                maximum >= 32U ? knee_rate[level] + 2*delta :
+                                                maximum >= 4U ? tail_rate[level] + delta : 0);
         r = r * coefficient >> 6; g = g * coefficient >> 6; b = b * coefficient >> 6;
-        if (r < 4U && g < 4U && b < 4U) { r = g = b = 0U; break; }
     }
     return r | (g << 8) | (b << 16);
 }
@@ -78,21 +95,25 @@ static uint16x8_t pack8(uint8x8x4_t rgb)
                   vmovl_u8(vshr_n_u8(rgb.val[2], 3))));
 }
 
-static uint8x8x4_t decay8(uint8x8x4_t old, unsigned strength, uint32_t steps)
+static uint8x8x4_t decay8(uint8x8x4_t old, unsigned level, uint32_t steps,
+                          uint32_t *states, uint32_t index, uint32_t flood_start, bool iigs)
 {
-    static const uint8_t bright[3] = {14U, 18U, 24U};
-    static const uint8_t knee[3] = {40U, 48U, 56U};
-    static const uint8_t tail[3] = {58U, 60U, 61U};
-    while (steps-- != 0U) {
+    for (uint32_t step = 0; step < steps; ++step) {
+        int8_t offsets[8];
+        for (unsigned k = 0; k < 8; ++k)
+            offsets[k] = decay_offset(&states[step], !iigs || !(k&1U), index+k >= flood_start);
+        const int8x8_t delta = vld1_s8(offsets);
         const uint8x8_t maximum = vmax_u8(vmax_u8(old.val[0], old.val[1]), old.val[2]);
-        const uint8x8_t coefficient = vbsl_u8(vcge_u8(maximum, vdup_n_u8(128)),
-            vdup_n_u8(bright[strength - 1U]), vbsl_u8(vcge_u8(maximum, vdup_n_u8(32)),
-                vdup_n_u8(knee[strength - 1U]), vdup_n_u8(tail[strength - 1U])));
+        const uint8x8_t bright = vcge_u8(maximum, vdup_n_u8(128));
+        const uint8x8_t middle = vbic_u8(vcge_u8(maximum, vdup_n_u8(32)), bright);
+        const int8x8_t rate = vbsl_s8(bright,
+            vdup_n_s8(bright_rate[level]), vbsl_s8(middle,
+                vdup_n_s8(knee_rate[level]), vdup_n_s8(tail_rate[level])));
+        const int8x8_t adjusted = vadd_s8(rate, vbsl_s8(middle, vadd_s8(delta, delta), delta));
+        const uint8x8_t coefficient = vand_u8(vreinterpret_u8_s8(adjusted),
+                                               vcge_u8(maximum, vdup_n_u8(4)));
         for (unsigned c = 0U; c < 3U; ++c)
             old.val[c] = vshrn_n_u16(vmull_u8(old.val[c], coefficient), 6);
-        const uint8x8_t visible = vcge_u8(vmax_u8(vmax_u8(old.val[0], old.val[1]), old.val[2]),
-                                         vdup_n_u8(4));
-        for (unsigned c = 0U; c < 3U; ++c) old.val[c] = vand_u8(old.val[c], visible);
     }
     old.val[3] = vdup_n_u8(0);
     return old;
@@ -260,29 +281,22 @@ static void vertical(const uint32_t *input, uint32_t *rgb_output, uint16_t *outp
     }
 }
 
-bool mt_video_frame_process_scaled(const uint16_t *input, uint16_t *output,
+bool mt_video_frame_process_at(const uint16_t *input, uint16_t *output,
                            uint32_t *history, uint32_t *base, uint32_t *scratch,
                            uint32_t width, uint32_t height,
-                           uint32_t scale_num, uint32_t scale_den,
                            const mt_video_frame_options_t *options,
-                           uint32_t decay_steps, bool reset_history)
+                           uint32_t first_step, uint32_t decay_steps, bool reset_history)
 {
     uint32_t i = 0U;
     if (input == NULL || output == NULL || history == NULL || base == NULL || scratch == NULL ||
         options == NULL || !mt_video_frame_geometry_valid(width, height) ||
-        scale_num == 0U || scale_num > 64U || scale_den == 0U || scale_den > 64U ||
         options->enabled > 1U || options->persistence > 3U || options->blur > 3U ||
         options->bloom > 3U || options->softness > 3U)
         return false;
     const uint32_t pixels = width * height;
-    /* Calibrated Appletini blur is defined in native pixels, independent of enlargement.
-     * The legacy scale arguments remain validated for caller compatibility. */
-    if (decay_steps > 64U) decay_steps = 64U;
-    /* The maximum channel follows the same integer recurrence as the RGB
-     * components. Exhausting all 256 maxima gives these exact extinction
-     * bounds. After a long scheduling gap no old pixel can survive, so avoid
-     * reading history or running dozens of decay rounds for every vector. */
-    static const uint8_t extinction_steps[3] = {18U, 24U, 33U};
+    /* Longest path to black over all 256 prior peaks and all possible
+     * rate choices at every step. See persistence_extinction(). */
+    static const uint8_t extinction_steps[3] = {21U, 29U, 42U};
     if (options->persistence != 0U &&
         decay_steps >= extinction_steps[options->persistence - 1U])
         reset_history = true;
@@ -290,23 +304,42 @@ bool mt_video_frame_process_scaled(const uint16_t *input, uint16_t *output,
         memmove(output, input, (size_t)pixels*sizeof(*input));
         return true;
     }
-#if FRAME_NEON
-    for (; i + 8U <= pixels; i += 8U) {
-        uint8x8x4_t current = expand8(vld1q_u16(input+i));
-        if (options->persistence != 0U && !reset_history) {
-            const uint8x8x4_t prior = decay8(vld4_u8((const uint8_t *)(history+i)),
-                                            options->persistence, decay_steps);
-            for (unsigned c = 0U; c < 3U; ++c) current.val[c] = vmax_u8(current.val[c], prior.val[c]);
+    const bool blend = options->persistence != 0U && !reset_history;
+    const bool iigs = mt_video_frame_iigs_geometry(width, height);
+    /* Advance one row stream per elapsed step. A batch of missed frames
+     * must match the same number of single-step calls on a black input. */
+    uint32_t states[42];
+    for (uint32_t y = 0U; y < height; ++y) {
+        const uint32_t end = i + width;
+        /* IIgs captures 2x2 samples per 320-mode dot. Replay the row
+         * stream on the doubled line. Protect both dots touched by Fill. */
+        const uint32_t dot_y = iigs ? y/2U : y;
+        const uint32_t flood_start = iigs && y >= height-2U ? end-4U : end;
+        if (blend) {
+            for (uint32_t step=0; step<decay_steps; ++step)
+                states[step] = UINT32_C(0x9e3779b9) * (((first_step+step) << 10) + dot_y + 1U);
         }
-        vst4_u8((uint8_t *)(history+i), current);
-        vst4_u8((uint8_t *)(base+i), current);
-    }
+#if FRAME_NEON
+        for (; i + 8U <= end; i += 8U) {
+            uint8x8x4_t current = expand8(vld1q_u16(input+i));
+            if (blend) {
+                const uint8x8x4_t prior = decay8(vld4_u8((const uint8_t *)(history+i)),
+                    options->persistence-1U, decay_steps, states, i, flood_start, iigs);
+                for (unsigned c = 0U; c < 3U; ++c)
+                    current.val[c] = vmax_u8(current.val[c], prior.val[c]);
+            }
+            vst4_u8((uint8_t *)(history+i), current);
+            vst4_u8((uint8_t *)(base+i), current);
+        }
 #endif
-    for (; i < pixels; ++i) {
-        uint32_t current = expand565(input[i]);
-        if (options->persistence != 0U && !reset_history)
-            current = brighter(current, decay_pixel(history[i], options->persistence, decay_steps));
-        history[i] = base[i] = current;
+        for (; i < end; ++i) {
+            uint32_t current = expand565(input[i]);
+            if (blend) {
+                current = brighter(current, decay_pixel(history[i], options->persistence-1U,
+                    decay_steps, states, !iigs || !(i&1U), i >= flood_start));
+            }
+            history[i] = base[i] = current;
+        }
     }
     if (options->blur != 0U) {
         horizontal(history, options->blur >= 2U ? scratch : base, width, height,
@@ -331,6 +364,19 @@ bool mt_video_frame_process_scaled(const uint16_t *input, uint16_t *output,
         for (; i < pixels; ++i) output[i] = pack565(base[i]);
     }
     return true;
+}
+
+bool mt_video_frame_process_scaled(const uint16_t *input, uint16_t *output,
+                           uint32_t *history, uint32_t *base, uint32_t *scratch,
+                           uint32_t width, uint32_t height,
+                           uint32_t scale_num, uint32_t scale_den,
+                           const mt_video_frame_options_t *options,
+                           uint32_t decay_steps, bool reset_history)
+{
+    if (scale_num == 0U || scale_num > 64U || scale_den == 0U || scale_den > 64U)
+        return false;
+    return mt_video_frame_process_at(input, output, history, base, scratch,
+        width, height, options, 0U, decay_steps, reset_history);
 }
 
 bool mt_video_frame_process(const uint16_t *input, uint16_t *output,

@@ -2,6 +2,13 @@
   "schema_version": 1,
   "sources": [
     {
+      "name": "Appletini ONE per-pixel phosphor decay",
+      "url": "https://github.com/hasseily/appletini-one.git",
+      "commit": "27c9eadee08975a38a787af4c9b271903778ab08",
+      "license": "GPL-3.0-only",
+      "use": "ps_sources/frontend/compositor.c (SHA-256 cfbcc78dd95f442c183c93f22439da9dfb4b294d9a4591d2c9f87b04919a0f8b) supplies the xorshift row pattern and nominal decay bands for the FPGA frame engine and firmware/common/video_frame.c reference. Multitini changes the seed each fade step and varies all three bands. The IIgs shares offsets across 2x2 dots and protects the Fill filter footprint."
+    },
+    {
       "name": "Appletini ONE ImageWriter II renderer",
       "url": "https://github.com/hasseily/appletini-one.git",
       "commit": "78fec387fc39da0b631369e1f022650244e76bf7",

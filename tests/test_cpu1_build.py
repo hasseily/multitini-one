@@ -428,9 +428,12 @@ int mt_video_effects_worker_execute(const void *input, uint32_t size,
     ++effects_calls;
     return 0;
 }
-bool mt_video_frame_process(const uint16_t *input, uint16_t *output,
+bool mt_video_frame_process_at(const uint16_t *input, uint16_t *output,
     uint32_t *history, uint32_t *base, uint32_t *scratch, uint32_t width,
-    uint32_t height, const mt_video_frame_options_t *options, uint32_t steps, bool reset) {
+    uint32_t height, const mt_video_frame_options_t *options, uint32_t first, uint32_t steps, bool reset) {
+    static uint32_t next;
+    assert(first == (reset ? 0U : next));
+    next = reset ? 0U : next + steps;
     assert(input != output && history != base && base != scratch);
     assert(options->enabled == 1);
     assert(reset == expected_reset && steps == expected_steps);

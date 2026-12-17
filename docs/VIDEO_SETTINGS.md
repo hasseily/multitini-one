@@ -160,6 +160,40 @@ See [video size and weaker Blur](PHOSPHOR_PHOS3.md) for the current processing o
 and [CPU1 and FPGA video effects](CPU1_VIDEO_EFFECTS.md) for historical
 implementation and acceptance records.
 
+### Persistence and CRT dots
+
+Light, Medium and Strong vary the trail from the first frame after a pixel
+moves. A new pattern on each fade step breaks up the edge of scrolling text
+against black. On the IIgs, each 2×2 group of captured samples shares one
+random offset. This approximates one 320-mode dot across both copies of a
+scanline. The grid starts at the top left of the full 832×496 image and
+stays fixed across mode switches, LCD scaling, cropping and mask changes.
+The four samples retain separate colors and histories, preserving thin
+640-mode strokes. Other frame geometries use one offset per native pixel.
+
+Each pixel uses one rate for all three channels. The engine
+keeps the brighter of the new and faded values per channel, so steady text
+stays steady and a pixel fading to black cannot brighten again. Off bypasses
+decay.
+
+The brightest previous channel selects the fraction retained, in 64ths.
+On average, half the dots use the nominal rate, a quarter fade faster and a quarter
+fade slower.
+
+| Previous peak | Light | Medium | Strong | Variation |
+| --- | ---: | ---: | ---: | ---: |
+| 128–255 | 14 | 18 | 24 | ±1 |
+| 32–127 | 40 | 48 | 56 | ±2 |
+| 4–31 | 58 | 60 | 61 | ±1 |
+| 0–3 | 0 | 0 | 0 | 0 |
+
+Memory stalls do not advance the pattern. The two dots covering the last
+filtered IIgs border sample always use the nominal rate to keep Fill screen
+uniform. The FPGA needs no additional memory transfers.
+
+This change requires a rebuilt FPGA image. IIgs image 4D000933 uses a fixed
+pattern that only affects peaks from 4 through 31.
+
 ## Acceptance
 
 Directed checks cover menu navigation, settings migration and failure recovery,

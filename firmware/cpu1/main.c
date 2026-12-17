@@ -44,6 +44,7 @@ static uint32_t frame_scratch[MT_VIDEO_FRAME_MAX_PIXELS] __attribute__((aligned(
 static mt_video_frame_job_t last_frame;
 static bool frame_history_valid;
 static uint32_t decay_remainder;
+static uint32_t fade_step;
 
 static bool frame_job_valid(const mt_video_frame_job_t *job)
 {
@@ -85,12 +86,13 @@ static int execute_frame(const mt_video_frame_job_t *job, void *output, uint32_t
     for (uint32_t y = 0U; y < job->height; ++y)
         memcpy(frame_input + y * job->width,
                source + y * (job->stride / sizeof(uint16_t)), job->width * sizeof(uint16_t));
-    if (!mt_video_frame_process(frame_input, frame_output, frame_history, frame_base,
+    if (!mt_video_frame_process_at(frame_input, frame_output, frame_history, frame_base,
                                  frame_scratch, job->width, job->height, &job->options,
-                                 decay_steps, reset_history)) {
+                                 reset_history ? 0U : fade_step, decay_steps, reset_history)) {
         frame_history_valid = false;
         return -5;
     }
+    fade_step = reset_history || !job->options.persistence ? 0U : fade_step + decay_steps;
     for (uint32_t y = 0U; y < job->height; ++y)
         memcpy(destination + y * (job->stride / sizeof(uint16_t)),
                frame_output + y * job->width, job->width * sizeof(uint16_t));

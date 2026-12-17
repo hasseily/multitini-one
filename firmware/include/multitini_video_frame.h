@@ -98,8 +98,16 @@ typedef struct {
  * output are RGB565; history/base/scratch are packed 0x00BBGGRR RGB888.
  * History survives calls; base/scratch are disposable. Decay steps count
  * elapsed 60Hz periods, clamped to 0..64. Reset on epoch, geometry, or option
- * changes. No device access is permitted. The convenience entrypoint uses
- * the Vectrex 1080p reference scale of 3/2. */
+ * changes. For a sequence, first_step is zero on the first blend after a
+ * reset. Advance it by decay_steps for each blend. The two convenience
+ * functions below start at step zero. No device access is permitted. */
+bool mt_video_frame_process_at(const uint16_t *input, uint16_t *output,
+                            uint32_t *history, uint32_t *base, uint32_t *scratch,
+                            uint32_t width, uint32_t height,
+                            const mt_video_frame_options_t *options,
+                            uint32_t first_step, uint32_t decay_steps,
+                            bool reset_history);
+
 bool mt_video_frame_process(const uint16_t *input, uint16_t *output,
                             uint32_t *history, uint32_t *base, uint32_t *scratch,
                             uint32_t width, uint32_t height,

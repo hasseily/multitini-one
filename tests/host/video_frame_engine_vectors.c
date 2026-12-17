@@ -37,6 +37,7 @@ int main(int argc,char **argv)
     FILE *config=open_output(argv[3],"options.hex");
     if(!input || !output || !history || !base || !scratch || !inputs || !old || !expected || !persisted || !config)return 3;
     unsigned jobs=exhaustive?260U:1U;
+    uint32_t fade_step=0;
     for(unsigned job=0;job<jobs;++job){
         unsigned bits=exhaustive?(job<256U?job:(252U|(job&3U))):255U;
         bool reset=force_reset || job>=256U;
@@ -51,11 +52,23 @@ int main(int argc,char **argv)
             if(i%8U==1U)history[i]=UINT32_C(0x040302);
             if(i%8U==2U)history[i]=UINT32_C(0x1f1e10);
             if(i%8U==3U)history[i]=UINT32_C(0x800080);
+            /* Force visible decay at the cutoff, in the tail and at the
+             * IIgs Flood sample. Exercise every row through AXI stalls. */
+            if(i%8U==1U || i%8U==2U)input[i]=0U;
+            if(i+1U==count){input[i]=0U;history[i]=UINT32_C(0x1f1f1f);}
+            /* Solid fading strokes across every row pair expose a split
+             * spot, a slipped row seed or a partial Fill guard under stalls. */
+            if(mt_video_frame_iigs_geometry(width,height) &&
+               (i%width<32U || i%width>=width-4U)){
+                input[i]=0U;
+                history[i]=UINT32_C(0xffffff);
+            }
             fprintf(inputs,"%04x\n",(unsigned)input[i]);
             fprintf(old,"%08" PRIx32 "\n",history[i]);
         }
-        if(!mt_video_frame_process_scaled(input,output,history,base,scratch,width,height,
-                                          scale_num,scale_den,&options,1U,reset))return 4;
+        if(!mt_video_frame_process_at(input,output,history,base,scratch,width,height,
+                                      &options,fade_step,1U,reset))return 4;
+        fade_step=reset || !options.persistence ? 0U : fade_step+1U;
         for(uint32_t i=0;i<count;++i){
             fprintf(expected,"%04x\n",(unsigned)output[i]);
             fprintf(persisted,"%08" PRIx32 "\n",history[i]);
