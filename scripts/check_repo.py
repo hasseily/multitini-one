@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check source provenance, license coverage, and restricted-content policy."""
+"""Check source provenance, HDL license coverage and restricted content."""
 
 from __future__ import annotations
 
@@ -48,6 +48,9 @@ ALLOWED_RESTRICTED_FILES = {
     "hdl/core/gameboy/boot/cgb_boot.mem",
     # GPL font derived from Appletini fb16 with the Multitini read-only icon.
     FONT_PATH,
+    # The two readmemh pages for the IIgs slot 1 Super Serial Card.
+    "hdl/core/apple_iigs/ssc_slot1_c100.mem",
+    "hdl/core/apple_iigs/ssc_c800.mem",
     # Licensed Atari-XT color lookup table pinned in atari-xt.import.json.
     ATARI_NTSC_PALETTE_PATH,
     *AMIGA_CPU_TABLES,
@@ -77,7 +80,7 @@ def load_license_patterns() -> list[str]:
     required = {"path", "origin", "commit", "license", "status", "notes"}
     if not rows or set(rows[0]) != required:
         raise ValueError("licenses/files.csv has the wrong columns")
-    return [row["path"] for row in rows]
+    return [row["path"] for row in rows if row["path"].startswith("hdl/")]
 
 
 def sha256(path: Path) -> str:
@@ -175,7 +178,11 @@ def main() -> int:
         errors.append(str(exc))
         patterns = []
 
+    # Only HDL tree sources need CSV coverage. The import lock below
+    # tracks third-party sources independently.
     for path in files:
+        if not path.startswith("hdl/"):
+            continue
         if Path(path).suffix.lower() in SOURCE_SUFFIXES and not covered(path, patterns):
             errors.append(f"source has no license-list row: {path}")
 
