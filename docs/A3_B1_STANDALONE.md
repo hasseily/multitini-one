@@ -55,7 +55,7 @@ firmware's PL partition and regenerates the manifest CRC.
 
 ## Release inputs
 
-The ARM version is `M0.9.1`, build `4D000901`, ABI 0.28.
+The ARM version is `M0.9.2`, build `4D000902`, ABI 0.28.
 The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 
 | Image | FPGA ID | ABI |
@@ -64,30 +64,33 @@ The FPGA feature IDs and claimed ABIs follow the selected machine sources.
 | C64 PAL and NTSC, four-clock CPU | 4D00C906 | 0.28 |
 | Game Boy Color, Vectrex, Genesis PAL and NTSC | 4D000300 | 0.21 |
 | NES | 4D000501 | 0.22 |
-| Apple IIgs | 4D000925 | 0.28 |
+| Apple IIgs | 4D000934 | 0.28 |
 | ZX Spectrum | 4D000867 | 0.28 |
 | Atari 800XL, 320XE, 320XE VCOUNT compatible | 4D00086A, 4D000869, 4D00086B | 0.28 |
 | Amiga ECS and AGA | 4D000871 | 0.28 |
 | Amiga AGA with AP68040 | 4D00A947 | 0.28 |
 
-Use Python 3.11 or newer and AMD Vivado, Vitis and Bootgen 2025.2.
-M0.9.1 retains the M0.9.0 supervisor and 14 SD images. The IIgs comes
-from GS925. Use the sealed per-image sources for FPGA rebuilds. The
+Use Python 3.11 or newer, ACME and AMD Vivado, Vitis and Bootgen 2025.2.
+M0.9.2 retains the M0.9.1 supervisor and 14 SD images. The IIgs comes
+from GS934. Use the sealed per-image sources for FPGA rebuilds. The
 release manifest records SHA-256 hashes for the original input archives.
 
 Build the ARM applications with `scripts/create_vitis_workspace.py` using
 the supervisor XSA in `MULTITINI_XSA`, `MULTITINI_VITIS_WORKSPACE` set to
-the absolute path of `build/r91v`, `MULTITINI_SD_SYNC_PROFILE=0` and
-`MULTITINI_SKIP_GOLDEN=1`. Run `python scripts/test_b1_runtime.py --out build/r91q`
+the absolute path of `build/p92v`, `MULTITINI_SD_SYNC_PROFILE=0` and
+`MULTITINI_SKIP_GOLDEN=1`. Run `python scripts/test_b1_runtime.py --out build/p92q`
 with `--appletini` pointing to Appletini ONE commit
 `1667c119ead9dc14dc0fce82b486201cadf6d7d2`. Place the host CTest log in
-`build/r91q/host-regressions.log` and the Golden asset in `build/r91q/golden`.
+`build/p92q/host-regressions.log` and the Golden asset in `build/p92q/golden`.
 The release uses `build/Multitini-083.zip` for B1 negative controls.
 
-Run `python scripts/package_m091.py` with `firmware`, `finalize` and then
-`audit`. The script pins the M0.9.0 evidence ZIP in `build` and the two
-GS925 archives in `build/s1`. Use `--supervisor` and `--checkpoint` to
-select the extracted supervisor directory and the routed IIgs checkpoint.
+Build the SmartPort ROM with
+`python scripts/build_apple_iigs_smartport_rom.py --asset-dir build/p92q/smartport`.
+Run `python scripts/package_m092.py` with `firmware`, `finalize` and then
+`audit`. The script pins the M0.9.1 evidence ZIP and both GS934 archives
+in `build`. Use `--supervisor` to select the extracted supervisor directory
+and `--checkpoint build/g934/p/apple-iigs/multitini_one_impl.dcp` to select
+the routed IIgs checkpoint.
 
 Each FPGA evidence directory contains the sealed sources, build settings,
 logs, routed reports, final checkpoint, bitstream and XSA. To repeat the

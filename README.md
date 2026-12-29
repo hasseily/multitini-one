@@ -30,14 +30,14 @@ Multitini runs the card as a standalone computer. You can use it without an Appl
 - An SD card and a computer that can copy files to it.
 - Your own games, programs, and operating system disks. Some machines also need a system ROM. For example, an Amiga needs the Kickstart ROM for the model you select. See the [Kickstart file guide](sd/multitini/cores/amiga/roms/readme.txt).
 
-## Install Multitini 0.9.1
+## Install Multitini 0.9.2
 
 Golden Boot is the card’s startup and recovery program. These steps assume your card has Golden Boot with multiboot support. If you need to check or update Golden Boot, see the [multiboot guide](docs/MULTIBOOT.md).
 
 1. Back up the files on your SD card, including your saved games.
-2. Download [Multitini-091.zip](https://github.com/hasseily/multitini-one/releases/download/M0.9.1/Multitini-091.zip). The installer contains `FIRMWARE-MULTITINI.BIN` and an `sd` folder.
+2. Download [Multitini-092.zip](https://github.com/hasseily/multitini-one/releases/download/M0.9.2/Multitini-092.zip). The installer contains `FIRMWARE-MULTITINI.BIN` and an `sd` folder.
 3. Extract the ZIP on your computer.
-4. Copy the **contents** of `sd` to the top level of the SD card. Merge the `multitini` folders if your card already has one. Keep your media, saves, and settings.
+4. Copy the **contents** of `sd` to the top level of the SD card. Merge the `multitini` folders and replace the packaged files. Keep your own ROMs, media, saves, and settings. For the IIgs, update `core.cfg`, `apple-iigs-native.bin`, and `roms/hdd.rom` together with the firmware.
 5. Check that `FIRMWARE-MULTITINI.BIN` and the `multitini` folder are side by side on the card.
 6. Open the folder for your machine under `multitini/cores/`. Follow its `roms` instructions if the machine needs system ROMs.
 7. Copy your game or disk images into that machine’s `media` folder. For example, a Game Boy Color cartridge goes in `multitini/cores/gbc/media/`.
@@ -45,7 +45,13 @@ Golden Boot is the card’s startup and recovery program. These steps assume you
 9. Turn on the card. Golden Boot installs Multitini. After a successful update, it renames the firmware file to `FIRMWARE-MULTITINI.OK`.
 10. If the card starts in Appletini, open **Boot Settings**. Select **Switch to Multitini**.
 
-**Optional Golden Boot update.** The [release](https://github.com/hasseily/multitini-one/releases/tag/M0.9.1) includes Golden Boot B2.0.8 separately. To update from Multitini, copy `BOOT.BIN` to the SD card root. Open **F12 → About → Update Golden Boot...** and follow the prompts. Keep power connected until the update finishes.
+**Optional Golden Boot update.** The [release](https://github.com/hasseily/multitini-one/releases/tag/M0.9.2) includes Golden Boot B2.0.8 separately. To update from Multitini, copy `BOOT.BIN` to the SD card root. Open **F12 → About → Update Golden Boot...** and follow the prompts. Keep power connected until the update finishes.
+
+## Adjust the IIgs display
+
+Start the Apple IIgs core and open **F12 → Options**. Choose **Default border** to set the color for the next IIgs startup. **System** follows the IIgs Control Panel. Turn on **Fill screen** to extend the border into the margins without stretching the picture.
+
+Under **F12 → Effects → Persistence**, try **Light**, **Medium**, or **Strong** to adjust how long the trails behind moving text and graphics remain visible.
 
 ## Set up IIgs networking and printing
 

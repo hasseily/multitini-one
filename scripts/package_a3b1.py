@@ -455,13 +455,14 @@ def finalize(args):
     archive_release(args, images, "M0.9.0", "4D000900")
 
 
-def archive_release(args, images, version, build_id, *, retained_inputs=None):
+def archive_release(args, images, version, build_id, *, retained_inputs=None,
+                    classification="release; hardware acceptance pending"):
     out = args.stage
     runtime_digest = archive_evidence(args)
     files = release.inventory(out)
     for generated in ("manifest.json", "SHA256SUMS.txt"):
         files.pop(generated, None)
-    manifest = {"schema": 1, "classification": "release; hardware acceptance pending",
+    manifest = {"schema": 1, "classification": classification,
                 "created_utc": datetime.now(timezone.utc).isoformat(),
                 "firmware_version": version, "firmware_id": "0x" + build_id, "abi": "0.28",
                 "images": images, "M0.8.3_source_archive_sha256": matrix.RELEASE_SHA,
